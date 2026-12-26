@@ -35,6 +35,7 @@ also enables AddressSanitizer and UndefinedBehaviorSanitizer.
 | --- | --- | --- |
 | `LHIEW_WARNINGS_AS_ERRORS` | `ON` | Fail first-party compilation on warnings |
 | `LHIEW_FAST_RELEASE` | `ON` | GCC `-Ofast`; Clang `-O3 -ffast-math -fstrict-aliasing`, in Release only |
+| `LHIEW_LTO` | `ON` | GCC link-time optimization of LHiew's own code, in Release only |
 | `LHIEW_SANITIZERS` | `OFF` | Instrument LHiew and its C tests with ASan/UBSan; stop on undefined behavior |
 | `BUILD_TESTING` | `ON` | Build/register unit, fixture and terminal tests |
 
@@ -50,6 +51,12 @@ symbols, writable string literals, qualifier/alignment casts, pointer arithmetic
 variable-length arrays, null dereferences and double promotion. Formatted
 message helpers carry compiler format annotations. Fix a warning's cause before
 adding casts; annotate intentional, range-checked narrowing conversions.
+
+GCC Release builds use link-time optimization so that calls between LHiew's source
+files can be inlined. The text and hex views draw in less than half the time,
+because they append every cell through `append_buffer.c`. Linking takes longer;
+set `-DLHIEW_LTO=OFF` for quicker rebuilds. Vendored decoders are not included,
+and a GCC without LTO support builds without it.
 
 `-Ofast` is aggressive optimization, not a stricter language-conformance check:
 it relaxes some C semantics. The editor and parsers use integer/byte arithmetic,
