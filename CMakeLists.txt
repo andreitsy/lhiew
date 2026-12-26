@@ -37,6 +37,25 @@ elseif(LHIEW_SANITIZERS OR LHIEW_FAST_RELEASE)
     message(FATAL_ERROR "LHiew optimization/sanitizer options require GCC or Clang")
 endif()
 
+# FTLC defines __GNUC__, so CMake reports it as GNU and the policy above applies.
+# Only its own macro identifies it.
+include(CheckSymbolExists)
+check_symbol_exists(__FTLC__ "" LHIEW_COMPILER_IS_FTLC)
+if(LHIEW_COMPILER_IS_FTLC)
+    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64")
+        message(FATAL_ERROR "LHiew supports the FTLC compiler on x86-64 Linux only")
+    endif()
+    message(STATUS "FTLC support is experimental; GCC and Clang are the supported compilers")
+    if(LHIEW_SANITIZERS)
+        message(FATAL_ERROR "FTLC has no AddressSanitizer; use GCC or Clang with LHIEW_SANITIZERS")
+    endif()
+    # Its -Wall suggests reordering struct members to save a few bytes of padding.
+    target_compile_options(lhiew_options INTERFACE -Wno-padding)
+    # Its C library omits these Linux lseek constants. Without them, backups
+    # silently fall back to reading every hole in a sparse file.
+    target_compile_definitions(lhiew_options INTERFACE SEEK_DATA=3 SEEK_HOLE=4)
+endif()
+
 # --- Zydis submodule ---
 option(ZYDIS_BUILD_TOOLS "" OFF)
 option(ZYDIS_BUILD_EXAMPLES "" OFF)

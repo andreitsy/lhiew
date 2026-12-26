@@ -30,6 +30,7 @@ ctest --test-dir build/sanitize --output-on-failure
 Set `CMAKE_C_COMPILER=gcc` or `clang` in a fresh build directory to switch
 compilers. CI tests both compilers in Debug and Release; the Clang Debug job
 also enables AddressSanitizer and UndefinedBehaviorSanitizer.
+[FTLC](#experimental-ftlc-build) support is experimental.
 
 | CMake option | Default | Purpose |
 | --- | --- | --- |
@@ -58,6 +59,39 @@ but passing tests is not a guarantee for every input or compiler. Set
 equivalent flags avoid its `-Ofast` deprecation diagnostic. See the official
 [GCC optimization reference](https://gcc.gnu.org/onlinedocs/gcc/Optimize-Options.html)
 and [Clang optimization reference](https://clang.llvm.org/docs/CommandGuide/clang.html).
+
+## Experimental FTLC build
+
+[FTLC](https://rysana.com/ftlc) can build LHiew on x86-64 Linux. This is an
+experiment: CI does not cover it, and GCC and Clang remain the supported
+compilers. It is used only when selected, and configuration stops on any other
+platform. Install it in `~/.local/bin`, then select it in a fresh build directory:
+
+```sh
+curl -fsSL https://ftlc.sh | FTLC_INSTALL="$HOME/.local" bash
+cmake -S . -B build/ftlc -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=ftlc
+cmake --build build/ftlc --parallel
+ctest --test-dir build/ftlc --output-on-failure
+```
+
+FTLC defines `__GNUC__`, so CMake reports it as GNU; `CMakeLists.txt` recognizes
+it by `__FTLC__`. It differs from GCC and Clang in ways that matter here:
+
+- It accepts most of the strict warnings above but does not implement them.
+  Always check changes with GCC and Clang as well.
+- It has no AddressSanitizer, so `LHIEW_SANITIZERS` is rejected.
+- `-Ofast` means `-O3`, so `LHIEW_FAST_RELEASE` does not change the program.
+- Programs are static and need an AVX2 CPU (2013 or later). Configure with
+  `-DCMAKE_C_FLAGS=-march=x86-64` to run on any x86-64 CPU.
+- It is not faster overall. With version 0.4.25, disassembling an x86-64 ELF file
+  took twice as long as with GCC; other operations ranged from 1.4 times slower
+  to twice as fast.
+- It generates machine code when linking. Clean builds are faster than with GCC,
+  but changing one file recompiles every program that contains it.
+- Object files hold source text and absolute paths, and only FTLC can link them.
+  Share the linked program, not the build directory.
+- Its C library omits `SEEK_DATA` and `SEEK_HOLE`. The build supplies them;
+  without them, backing up a sparse file reads all of its holes.
 
 ## Shared implementation
 
