@@ -100,6 +100,7 @@ add_library(lhiew_core STATIC
     src/executable_linear.c
     src/executable_nlm.c
     src/executable_browser.c
+    src/cli.c
 )
 
 target_include_directories(lhiew_core PUBLIC include)
@@ -154,7 +155,7 @@ if(UNIX)
         add_test(NAME architecture_fixture_integrity
             COMMAND ${Python3_EXECUTABLE}
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/architecture_fixtures/generate.py --check)
-        foreach(test terminal_resize hex_editor executable_browser search_ui job_control)
+        foreach(test terminal_resize hex_editor executable_browser search_ui job_control cli)
             add_test(NAME ${test}
                 COMMAND ${Python3_EXECUTABLE}
                     ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_${test}.py

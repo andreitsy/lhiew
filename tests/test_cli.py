@@ -1,0 +1,470 @@
+"""Exercise the command line, and check that it shows what the viewer shows.
+
+Usage: python3 tests/test_cli.py build/lhiew
+Commands run without a terminal. The parity tests also drive the viewer through
+a pseudo-terminal and compare its rows with what the commands print.
+"""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import unittest
+
+from import_fixtures import all_fixtures, pe_fixture
+from test_terminal_resize import Viewer
+
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+ARCHITECTURES = Path(__file__).resolve().parent / "architecture_fixtures"
+ELF = FIXTURES / "minimal_exit_x86_64.elf"
+F3 = b"\x1bOR"
+F5 = b"\x1b[15~"
+F9 = b"\x1b[20~"
+
+
+class CliTestCase(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix="lhiew-cli-")
+        self.addCleanup(directory.cleanup)
+        self.directory = Path(directory.name)
+
+    def file(self, data, name="sample.bin"):
+        path = self.directory / name
+        path.write_bytes(data)
+        return path
+
+    def run_cli(self, *arguments, status=0, **options):
+        options = {"stdin": subprocess.DEVNULL, "stdout": subprocess.PIPE, **options}
+        result = subprocess.run([self.binary, *map(str, arguments)], stderr=subprocess.PIPE,
+                                text=True, timeout=10, cwd=self.directory, **options)
+        self.assertEqual(result.returncode, status, result)
+        self.assertNotIn("\x1b", (result.stdout or "") + result.stderr)
+        return result
+
+    def lines(self, *arguments):
+        return self.run_cli(*arguments).stdout.splitlines()
+
+    def json(self, *arguments, status=0):
+        result = self.run_cli(*arguments, "--json", status=status)
+        if status != 2:
+            self.assertEqual(result.stderr, "")
+        return json.loads(result.stdout)
+
+    def error(self, *arguments):
+        """Run a command that must fail with one line on stderr and no output."""
+        result = self.run_cli(*arguments, status=2)
+        self.assertEqual(result.stdout, "")
+        self.assertRegex(result.stderr, r"\Alhiew: [^\n]+\n\Z")
+        return result.stderr
+
+
+class ViewerParityTests(CliTestCase):
+    def test_hex_and_text_rows(self):
+        data = bytes(range(256)) * 16
+        path = self.file(data)
+        for columns in (24, 40, 80, 120):
+            with self.subTest(columns=columns), Viewer(self.binary, path, columns, 24) as viewer:
+                for command in ("text", "hex"):
+                    frame = viewer.expect_mode(command, 0, len(data))
+                    rows = [line.rstrip() for line in frame.lines[:-2]]
+                    shown = self.lines(command, path, "--width", columns, "--count", len(data))
+                    self.assertEqual([line.rstrip() for line in shown[:len(rows)]], rows)
+                    viewer.press(b"m")
+                viewer.quit()
+
+    def test_disassembly_rows(self):
+        cases = (("elf_x86_64_branch.bin", 0x106), ("elf_aarch64.bin", 0x104),
+                 ("elf_thumb_it.bin", 0x104), ("elf_riscv64.bin", 0x105),
+                 ("macho_ppc64.bin", 0x100), ("elf_unknown.bin", 0x10))
+        for name, offset in cases:
+            path = ARCHITECTURES / name
+            for columns, rows in ((100, 24), (40, 9)):
+                with (self.subTest(name=name, columns=columns),
+                      Viewer(self.binary, path, columns, rows) as viewer):
+                    viewer.expect_mode("text", 0, path.stat().st_size)
+                    viewer.press(b"g%x\r\r" % offset)
+                    frame = viewer.expect_mode("asm", offset, path.stat().st_size)
+                    viewed = [line.rstrip() for line in frame.lines[:-2] if line.strip() != "~"]
+                    self.assertEqual(self.lines("disasm", path, "--around", hex(offset),
+                                                "--count", rows - 2, "--width", columns), viewed)
+                    # Listing forward from a displayed row repeats the rows below it.
+                    first = len(viewed) // 2
+                    start = "0x" + viewed[first].split()[0]
+                    self.assertEqual(self.lines("disasm", path, "--offset", start, "--width", columns,
+                                                "--count", len(viewed) - first), viewed[first:])
+                    viewer.quit()
+
+    def test_executable_tables(self):
+        for fixture in all_fixtures():
+            path = self.file(fixture.data)
+            with (self.subTest(format=fixture.format),
+                  Viewer(self.binary, path, 100, 24) as viewer):
+                viewer.expect_mode("text", 0, len(fixture.data))
+                viewer.press(b"b")
+                for command, title in (("imports", "Imports"), ("headers", "Headers")):
+                    frame = viewer.expect(lambda frame: title in frame.lines[0], title)
+                    rows = [line[2:].rstrip() for line in frame.lines[1:-2] if line.strip()]
+                    self.assertEqual(self.lines(command, path), rows)
+                    viewer.press(b"\t")
+                viewer.quit()
+
+    def test_search_positions(self):
+        path = self.file(b"PK..PKPK" + bytes(40) + b"PK")
+        rows = self.json("search", path, "--text", "PK")["rows"]
+        self.assertEqual([row["offset"] for row in rows], ["0x0", "0x4", "0x6", "0x30"])
+        with Viewer(self.binary, path, 80, 24) as viewer:
+            viewer.expect_mode("text", 0, 50)
+            viewer.press(b"ms504b\r")
+            for row in rows:
+                viewer.expect_mode("hex", int(row["offset"], 16), 50)
+                viewer.press(b"n")
+            viewer.expect(lambda frame: "not found" in frame.lines[-1], "no further match")
+            viewer.quit()
+
+    def test_patch_equals_typing(self):
+        data = bytes(range(64))
+        typed, patched = self.file(data, "typed.bin"), self.file(data, "patched.bin")
+        with Viewer(self.binary, typed, 80, 24) as viewer:
+            viewer.expect_mode("text", 0, len(data))
+            viewer.press(F3 + F5 + b"10\rbeef\tHi" + F9)
+            viewer.expect(lambda frame: frame.lines[-1].startswith("Saved 4 bytes"), "saved edit")
+            viewer.quit()
+        shown = self.lines("patch", patched, "--offset", "0x10", "--hex", "be ef", "--text", "Hi")
+        self.assertEqual(shown[-1], "Saved 4 bytes")
+        self.assertEqual(patched.read_bytes(), data[:16] + b"\xbe\xefHi" + data[20:])
+        self.assertEqual(patched.read_bytes(), typed.read_bytes())
+        for path in (typed, patched):
+            self.assertEqual(Path(f"{path}.backup").read_bytes(), data)
+
+
+class ViewingTests(CliTestCase):
+    def test_info(self):
+        self.assertEqual(self.json("info", ELF),
+                         {"size": 132, "detected": "ELF", "architecture": "x86-64",
+                          "selection": "auto", "entry": "0x78"})
+        self.assertEqual(self.lines("info", ELF),
+                         ["size: 132", "detected: ELF", "architecture: x86-64 (auto)", "entry: 0x78"])
+        raw = self.json("info", FIXTURES / "raw_x86_64.bin")
+        self.assertEqual((raw["architecture"], raw["selection"], raw["entry"]),
+                         ("x86-32", "auto/raw", None))
+        unknown = self.json("info", ARCHITECTURES / "elf_unknown.bin")
+        self.assertEqual((unknown["detected"], unknown["architecture"]),
+                         ("Unsupported header/CPU", "unsupported"))
+
+    def test_disassembly_starts_at_the_entry_with_runtime_addresses(self):
+        listing = self.json("disasm", ELF)
+        self.assertEqual(listing["rows"], [
+            {"offset": "0x78", "address": "0x400078", "bytes": "b83c000000", "text": "mov $0x3C, %eax"},
+            {"offset": "0x7d", "address": "0x40007d", "bytes": "bf2a000000", "text": "mov $0x2A, %edi"},
+            {"offset": "0x82", "address": "0x400082", "bytes": "0f05", "text": "syscall"}])
+        self.assertIsNone(listing["next_offset"])
+        self.assertEqual(self.json("disasm", ELF, "--offset", "entry"), listing)
+        first = self.json("disasm", ELF, "--offset", "0", "--count", 1)
+        self.assertEqual(first["rows"][0]["offset"], "0x0")
+
+    def test_offsets_name_the_entry_and_the_last_byte(self):
+        self.assertEqual(self.json("hex", ELF, "--offset", "entry")["rows"][0]["offset"], "0x78")
+        self.assertEqual(self.json("hex", ELF, "--offset", "end")["rows"],
+                         [{"offset": "0x83", "bytes": "05", "text": "."}])
+        # One past the last byte is where a finished listing continues.
+        self.assertEqual(self.json("hex", ELF, "--offset", "0x84"), {"rows": [], "next_offset": None})
+
+    def test_manual_architecture(self):
+        path = FIXTURES / "raw_x86_16.bin"
+        self.assertIn("mov $0x1234, %ax", self.lines("disasm", path, "--arch", "X86_16")[0])
+        self.assertNotIn("mov $0x1234, %ax", self.lines("disasm", path)[0])
+        # Auto keeps the detected architecture.
+        self.assertEqual(self.lines("disasm", ELF, "--arch", "auto"), self.lines("disasm", ELF))
+
+    def test_every_listed_architecture_decodes(self):
+        listed = re.search(r"Architecture IDs:\n(.*?)\n\n", self.run_cli("help").stdout, re.S)
+        names = listed.group(1).split()
+        self.assertGreater(len(names), 30)
+        path = self.file(bytes(64))
+        for name in names:
+            with self.subTest(architecture=name):
+                self.assertEqual(len(self.lines("disasm", path, "--arch", name, "--count", 2)), 2)
+
+    def test_pages_join_into_the_whole_file(self):
+        data = bytes((value * 7 + value // 256) & 255 for value in range(1000))
+        path = self.file(data)
+        for command, count in (("hex", 160), ("text", 160), ("disasm", 60)):
+            with self.subTest(command=command):
+                whole = self.json(command, path, "--offset", "0", "--count", 5000)
+                self.assertIsNone(whole["next_offset"])
+                self.assertEqual(b"".join(bytes.fromhex(row["bytes"]) for row in whole["rows"]), data)
+                rows, offset = [], "0"
+                while offset is not None:
+                    page = self.json(command, path, "--offset", offset, "--count", count)
+                    rows += page["rows"]
+                    offset = page["next_offset"]
+                self.assertEqual(rows, whole["rows"])
+
+    def test_default_limit_says_where_to_continue(self):
+        path = self.file(bytes(8192))
+        for command, limit in (("hex", 256), ("text", 1024), ("disasm", 64)):
+            with self.subTest(command=command):
+                result = self.run_cli(command, path)
+                self.assertIn(f"--offset {limit:#x} ", result.stderr)
+                self.assertEqual(self.run_cli(command, path, "--count", 16).stderr, "")
+                self.assertEqual(self.json(command, path)["next_offset"], f"{limit:#x}")
+
+    def test_long_listing_is_written_in_full(self):
+        data = os.urandom(200_000)
+        rows = self.json("hex", self.file(data), "--count", len(data))["rows"]
+        self.assertEqual(b"".join(bytes.fromhex(row["bytes"]) for row in rows), data)
+
+    def test_offsets_beyond_four_gib(self):
+        path = self.directory / "sparse.bin"
+        with path.open("wb") as sparse:
+            sparse.seek(0x100000010)
+            sparse.write(b"END!")
+        self.assertTrue(self.lines("hex", path, "--offset", "0x100000010")[0]
+                        .startswith("100000010  45 4e 44 21 "))
+        found = self.json("search", path, "--text", "END!", "--backward", "--count", 1)
+        self.assertEqual(found["rows"][0]["offset"], "0x100000010")
+
+
+class SearchTests(CliTestCase):
+    def offsets(self, *arguments):
+        rows = self.json("search", self.path, *arguments)["rows"]
+        return [int(row["offset"], 16) for row in rows]
+
+    def test_directions_starts_and_overlapping_matches(self):
+        self.path = self.file(b"aaaXbbbXccc" + bytes(20) + b"aaa")
+        self.assertEqual(self.offsets("--text", "aa"), [0, 1, 31, 32])
+        self.assertEqual(self.offsets("--hex", "61 61", "--backward"), [32, 31, 1, 0])
+        self.assertEqual(self.offsets("--text", "X", "--offset", "0x4"), [7])
+        self.assertEqual(self.offsets("--text", "X", "--offset", "0x4", "--backward"), [3])
+        self.assertTrue(self.lines("search", self.path, "--text", "bbb")[0]
+                        .startswith("00000004  62 62 62 58 63 63 63 "))
+
+    def test_limited_results_continue(self):
+        self.path = self.file(b"a" * 150)
+        page = self.json("search", self.path, "--text", "a")
+        self.assertEqual((len(page["rows"]), page["next_offset"]), (100, "0x64"))
+        self.assertIn("--offset 0x64 ", self.run_cli("search", self.path, "--text", "a").stderr)
+        self.assertEqual(self.offsets("--text", "a", "--offset", "0x64"), list(range(100, 150)))
+        page = self.json("search", self.path, "--text", "a", "--backward", "--count", 1)
+        self.assertEqual((page["rows"][0]["offset"], page["next_offset"]), ("0x95", "0x94"))
+        page = self.json("search", self.path, "--text", "a", "--offset", "end", "--count", 1)
+        self.assertEqual((page["rows"][0]["offset"], page["next_offset"]), ("0x95", None))
+
+    def test_search_stops_at_the_last_requested_match(self):
+        path = self.directory / "sparse.bin"
+        with path.open("wb") as sparse:
+            sparse.write(b"FIRST")
+            sparse.truncate(1 << 40)
+        # Reading on through a terabyte of zeros would run into the time limit.
+        page = self.json("search", path, "--text", "FIRST", "--count", 1)
+        self.assertEqual((page["rows"][0]["offset"], page["next_offset"]), ("0x0", "0x1"))
+
+    def test_no_match_has_its_own_status(self):
+        path = self.file(b"abc")
+        result = self.run_cli("search", path, "--text", "x", status=1)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("not found", result.stderr)
+        self.assertEqual(self.json("search", path, "--text", "x", status=1),
+                         {"rows": [], "next_offset": None})
+
+
+class EditingTests(CliTestCase):
+    def assert_untouched(self, path, data):
+        self.assertEqual(path.read_bytes(), data)
+        self.assertEqual(list(self.directory.iterdir()), [path])
+
+    def test_patch_previews_then_saves_with_a_backup(self):
+        data = bytes(range(64))
+        path = self.file(data)
+        arguments = ("patch", path, "--offset", "0x4", "--hex", "dead", "--text", "Hi",
+                     "--offset=0x20", "--hex=ff")
+        preview = self.json(*arguments, "--dry-run")
+        self.assert_untouched(path, data)
+        self.assertEqual((preview["changed"], preview["saved"]), (5, False))
+        self.assertEqual([(row["offset"], row["bytes"]) for row in preview["before"]],
+                         [("0x4", "0405"), ("0x6", "0607"), ("0x20", "20")])
+        self.assertEqual([row["bytes"] for row in preview["after"]], ["dead", "4869", "ff"])
+
+        self.assertEqual(self.json(*arguments), {**preview, "saved": True})
+        self.assertEqual(path.read_bytes(),
+                         data[:4] + b"\xde\xadHi" + data[8:32] + b"\xff" + data[33:])
+        self.assertEqual(self.json(*arguments)["changed"], 0)
+        self.run_cli("patch", path, "--offset", "0", "--hex", "aa")
+        self.assertEqual(Path(f"{path}.backup").read_bytes(), data)
+
+    def test_patch_shows_rows_before_and_after(self):
+        path = self.file(bytes(32))
+        shown = self.lines("patch", path, "--offset", "0x1", "--hex", "41" * 17, "--dry-run")
+        self.assertEqual([re.split(r"  +", line)[0] for line in shown[:-1]],
+                         ["- 00000001", "- 00000011", "+ 00000001", "+ 00000011"])
+        self.assertTrue(shown[2].endswith("|" + "A" * 16 + "|"))
+        self.assertEqual(shown[-1], "Dry run: 17 bytes would change")
+
+    def test_rejected_patches_leave_no_trace(self):
+        data = bytes(16)
+        path = self.file(data)
+        cases = ((("--hex", "00"), "needs --offset"),
+                 (("--offset", "0x1"), "needs --hex or --text"),
+                 (("--offset", "0x1", "--hex", "abc"), "complete byte pairs"),
+                 (("--offset", "0x1", "--text", ""), "is empty"),
+                 (("--offset", "0xf", "--hex", "0102"), "past the end of the file at 0x10"),
+                 (("--offset", "0", "--hex", "01", "--offset", "0x99", "--hex", "02"),
+                  "Invalid offset"))
+        for arguments, message in cases:
+            with self.subTest(arguments=arguments):
+                self.assertIn(message, self.error("patch", path, *arguments))
+                self.assert_untouched(path, data)
+        path.chmod(0o444)
+        self.assertIn("read-only", self.error("patch", path, "--offset", "0", "--hex", "01"))
+        self.assert_untouched(path, data)
+
+    def test_unsafe_backup_prevents_the_patch(self):
+        path = self.file(bytes(16))
+        Path(f"{path}.backup").mkdir()
+        self.assertIn(".backup", self.error("patch", path, "--offset", "0", "--hex", "01"))
+        self.assertEqual(path.read_bytes(), bytes(16))
+
+    def test_closed_streams_never_reach_the_file(self):
+        data = bytes(range(64))
+        for closed in ("<&-", ">&-", "2>&-", "<&- >&-", ">&- 2>&-", "<&- >&- 2>&-"):
+            with self.subTest(closed=closed):
+                path = self.file(data)
+                result = subprocess.run(
+                    ["sh", "-c", f'exec "$0" "$@" {closed}', self.binary,
+                     "patch", path, "--offset", "0x4", "--hex", "beef"],
+                    stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+                # The lost output is an error, but only after a complete edit.
+                self.assertEqual(result.returncode, 2 if ">&-" in closed.split() else 0, result)
+                self.assertEqual(path.read_bytes(), data[:4] + b"\xbe\xef" + data[6:])
+                self.assertEqual(Path(f"{path}.backup").read_bytes(), data)
+
+    def test_import_edits_in_every_format(self):
+        for fixture in all_fixtures():
+            with self.subTest(format=fixture.format):
+                path = self.file(fixture.data, fixture.format)
+                rows = self.json("imports", path)["rows"]
+                self.assertEqual(rows[fixture.symbol_choice]["name"], fixture.symbol.decode())
+                self.json("edit-import", path, "--offset", hex(fixture.module_record),
+                          "--name", fixture.new_module.decode())
+                self.json("edit-import", path, "--offset", hex(fixture.symbol_record),
+                          "--name", fixture.new_symbol.decode())
+                ordinal = None
+                if fixture.ordinal_choice is not None:
+                    ordinal = 42
+                    record = rows[fixture.ordinal_choice]
+                    edit = self.json("edit-import", path, "--offset", record["offset"],
+                                     "--ordinal", ordinal)
+                    # A PE ordinal is changed in the lookup and the address table.
+                    self.assertEqual(len(edit["after"]), 2 if fixture.mirror_offset else 1)
+                self.assertEqual(path.read_bytes(),
+                                 fixture.expected(module=True, symbol=True, ordinal=ordinal))
+                self.assertEqual(Path(f"{path}.backup").read_bytes(), fixture.data)
+
+    def test_rejected_import_edits_leave_no_trace(self):
+        fixture = pe_fixture()
+        path = self.file(fixture.data)
+        symbol, ordinal = hex(fixture.symbol_record), hex(fixture.ordinal_offset)
+        cases = ((("--offset", symbol, "--name", "Short"), "exactly 11 bytes"),
+                 (("--offset", symbol, "--ordinal", "1"), "use --name"),
+                 (("--offset", ordinal, "--name", "Name"), "use --ordinal"),
+                 (("--offset", ordinal, "--ordinal", "65536"), "0..65535"),
+                 (("--offset", "0x1", "--ordinal", "1"), "0 import records at 0x1"),
+                 (("--offset", symbol), "either --name or --ordinal"),
+                 (("--name", "OtherSymbol"), "needs --offset"))
+        for arguments, message in cases:
+            with self.subTest(arguments=arguments):
+                self.assertIn(message, self.error("edit-import", path, *arguments))
+                self.assert_untouched(path, fixture.data)
+        self.run_cli("edit-import", path, "--offset", symbol, "--name", "OtherSymbol", "--dry-run")
+        self.assert_untouched(path, fixture.data)
+
+    def test_incomplete_tables_list_what_they_hold(self):
+        unsupported = self.json("imports", ELF, status=2)
+        self.assertEqual((unsupported["status"], unsupported["rows"]), ("unsupported", []))
+        self.assertIn("supports PE", self.error("imports", ELF))
+        # Cut inside the import tables: the header is still readable.
+        path = self.file(pe_fixture().data[:0x282])
+        malformed = self.json("headers", path, status=2)
+        self.assertEqual((malformed["format"], malformed["status"]), ("PE32", "malformed"))
+        self.assertEqual([row["kind"] for row in malformed["rows"]], ["header"])
+        self.assertIn(malformed["message"], self.run_cli("headers", path, status=2).stderr)
+
+
+class InvocationTests(CliTestCase):
+    def test_help_and_version(self):
+        text = self.run_cli("help").stdout
+        self.assertLessEqual(max(map(len, text.splitlines())), 100)
+        for arguments in (("--help",), ("-h",), ("hex", "--help")):
+            self.assertEqual(self.run_cli(*arguments).stdout, text)
+        self.assertRegex(self.run_cli("--version").stdout, r"\ALHiew \d+\.\d+\.\d+\n\Z")
+
+    def test_mistakes_are_explained(self):
+        raw = self.file(b"\x90" * 8)
+        cases = ((("hex",), "hex needs a FILE"),
+                 (("hex", ELF, raw), "takes one FILE"),
+                 (("hex", ELF, "--arch", "arm-le"), "hex does not take '--arch'"),
+                 (("hex", ELF, "-n", "5"), "hex does not take '-n'"),
+                 (("hex", ELF, "--count"), "--count needs a value"),
+                 (("hex", ELF, "--count", "0"), "positive number"),
+                 (("hex", ELF, "--count", "-5"), "positive number"),
+                 (("hex", ELF, "--count", "9" * 30), "positive number"),
+                 (("hex", ELF, "--json=yes"), "--json takes no value"),
+                 (("hex", ELF, "--width", "23"), "24 to 65535"),
+                 (("hex", ELF, "--offset", "10"), "needs a 0x prefix"),
+                 (("hex", ELF, "--offset", "0x85"), "Invalid offset; enter hex from 0 to 84"),
+                 (("hex", raw, "--offset", "entry"), "No entry point"),
+                 (("disasm", ELF, "--offset", "0", "--around", "0"), "either --offset or --around"),
+                 (("disasm", ELF, "--around", "0", "--count", "65536"), "at most 65535"),
+                 (("disasm", ELF, "--arch", "z80"), "unknown architecture 'z80'"),
+                 (("search", ELF), "either --hex or --text"),
+                 (("search", ELF, "--hex", "00", "--text", "a"), "either --hex or --text"),
+                 (("search", ELF, "--hex", "4"), "complete hex byte pairs"),
+                 (("search", ELF, "--text", "a" * 65), "longer than 64 bytes"),
+                 (("hex", "missing.bin"), "cannot open 'missing.bin': No such file"),
+                 (("hex", self.directory), "Not a regular file"),
+                 (("hexx", ELF), "'hexx' is not a command"),
+                 (("--unknown",), "'--unknown' is not a command"),
+                 ((), "the viewer needs a terminal"),
+                 ((ELF,), "the viewer needs a terminal"))
+        for arguments, message in cases:
+            with self.subTest(arguments=arguments):
+                self.assertIn(message, self.error(*arguments))
+
+    def test_file_named_like_a_command(self):
+        self.file(b"\x90" * 8, "hex")
+        previous = Path.cwd()
+        os.chdir(self.directory)
+        self.addCleanup(os.chdir, previous)
+        with Viewer(self.binary, "hex", 80, 24) as viewer:
+            viewer.expect_mode("text", 0, 8)
+            viewer.quit()
+        # With a FILE after it the same word is a command, on a terminal too.
+        master, slave = os.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        self.assertEqual(self.run_cli("hex", "hex", stdin=slave).stdout,
+                         "00000000  " + "90 " * 8 + "   " * 8 + " |" + "?" * 8 + " " * 8 + "|\n")
+
+    def test_failed_output_is_an_error(self):
+        if not Path("/dev/full").exists():
+            self.skipTest("/dev/full is not available")
+        with open("/dev/full", "w") as full:
+            self.assertIn("cannot write output",
+                          self.run_cli("info", ELF, status=2, stdout=full).stderr)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", type=Path)
+    parser.add_argument("arguments", nargs="*")
+    options = parser.parse_args()
+    CliTestCase.binary = options.binary.resolve()
+    unittest.main(argv=["test_cli.py"] + options.arguments)
+
+
+if __name__ == "__main__":
+    main()

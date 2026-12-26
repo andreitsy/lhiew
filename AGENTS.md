@@ -3,8 +3,9 @@
 ## Project
 
 LHiew is a Linux terminal binary viewer and hex editor inspired by Hiew. It views
-files in text, hex, or disassembly modes and can overwrite existing bytes. It is
-a C17 program built with CMake that uses raw-mode
+files in text, hex, or disassembly modes and can overwrite existing bytes. The
+same operations are available as non-interactive commands; see `docs/cli.md`.
+It is a C17 program built with CMake that uses raw-mode
 termios I/O (no curses). Zydis handles x86 with AT&T syntax; Capstone 5.0.9 handles
 the other supported CPUs. Linux is the target platform. See
 `docs/architectures.md` for the support matrix, design, source specifications,
@@ -69,18 +70,19 @@ below are the contracts the headers do not state.
 - **types** — all type definitions and the `global_cfg` definition.
 - **append_buffer** — initialize with `ABUF_INIT`; freeing resets it for reuse.
 - **terminal** — termios raw mode, `terminal_suspend` job-control stop and resume, escape-sequence key decoding, `die_safely`.
-- **file_buffer** — read-only private `mmap` into `global_cfg.file`. Reload replaces the mapping without copying the whole file.
-- **hex_edit** — writable reopen with file identity checks, mandatory backup before edit enable, private copy-on-write editing. `hex_edit_patch` validates and reserves an entire group of field changes before staging any bytes. Saves verify file identity/version and expected original bytes; failed saves retain pending records. Discard remaps the originally opened file. See `docs/hex-editing.md` for limits and failure semantics.
+- **file_buffer** — read-only private `mmap` into `global_cfg.file`. Reload replaces the mapping without copying the whole file. `open_file` reports a failure and keeps the current view; `open_file_to_view` exits instead.
+- **hex_edit** — writable reopen with file identity checks, mandatory backup before edit enable, private copy-on-write editing. `hex_edit_patch` validates and reserves an entire group of field changes before staging any bytes. `hex_edit_preview` stages without a backup and refuses to save. Saves verify file identity/version and expected original bytes; failed saves retain pending records. Discard remaps the originally opened file. See `docs/hex-editing.md` for limits and failure semantics.
 - **file_backup** — preserves an existing independent regular backup; source changes or backup failures prevent editing. Flushes the copy and parent directory before editing begins.
 - **executable** (plus `executable_{pe,ne,linear,nlm}.c`) — bounded PE32/PE32+, NE, LE/LX and i386 NLM v4 parsers, independent of editor state. Errors disable all structured edits. Initialize `executableInfo` to zero and release its rows with `executable_free`.
 - **executable_browser** — uses the existing hex edit transaction/save/discard path; paired PE lookup/IAT changes stage together. See `docs/executable-imports.md` for format limits.
 - **editor** — `switch_mode` recomputes `cx`/`cy`/`numrows` from `cur_byte` with overflow-safe row arithmetic.
 - **input** — `editor_process_keypress` dispatches every key, including quit (`Ctrl-Q` or `Ctrl-C`) and suspend (`Ctrl-Z`).
-- **render** — per-mode row drawing, status/message bars, scrolling, `editor_refresh_screen`.
+- **render** — per-mode row drawing, status/message bars, scrolling, `editor_refresh_screen`. `draw_text_at`, `draw_hex_at` and `draw_instruction` draw one row for both the viewer and the command line.
 - **binary** — bounded ELF, PE/TE, DOS MZ, thin Mach-O and i386 NLM v4 parsing. Distinguishes raw, detected, unsupported and malformed files, without heap allocation. NLM uses file offsets because its load base is not encoded.
 - **search** — `search_compile` rejects incomplete hexadecimal pairs and caps patterns at `SEARCH_PATTERN_MAX`; `search_find` scans without changing editor state. The prompt, repeat and status handling live in the same module and move `cur_byte` through `switch_mode()`.
-- **architecture** — decoder profiles, detection, manual overrides and entry navigation. Static detection metadata is valid only for the currently detected mapping; `binary_detected`, its pointer and size gate access.
-- **disassembler** — wraps Zydis/Capstone. `disassemble_block(cur_byte)` fills `global_cfg.disassembler_buffer`, centering the instruction containing `cur_byte`. A single forward decoding pass retains preceding rows in a ring, preserving Thumb IT state. Bounded lookback respects cached boundaries, known entry points, instruction alignment and mapped region ends.
+- **architecture** — decoder profiles, detection, manual overrides and entry navigation. Profile IDs are command-line values; keep them stable. Static detection metadata is valid only for the currently detected mapping; `binary_detected`, its pointer and size gate access.
+- **disassembler** — wraps Zydis/Capstone. `disassemble_block(cur_byte)` fills `global_cfg.disassembler_buffer`, centering the instruction containing `cur_byte`. A single forward decoding pass retains preceding rows in a ring, preserving Thumb IT state. Bounded lookback respects cached boundaries, known entry points, instruction alignment and mapped region ends. `disassemble_from` lists forward from an exact offset with the same lookback.
+- **cli** — reads arguments and prints, nothing else. Each command calls the function behind the matching key; put behavior in that shared module. A new viewer operation also needs a command, a row in `docs/cli.md` and a test in `tests/test_cli.py`.
 
 ### Modes and coordinates
 

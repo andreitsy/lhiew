@@ -80,6 +80,10 @@ and [Clang optimization reference](https://clang.llvm.org/docs/CommandGuide/clan
   hex digits directly.
   Cursor coordinates are derived from `cur_byte`; redundant coordinate state
   and unused conversion APIs have been removed.
+- `cli` reads arguments and prints. Every command calls the function behind the
+  matching key, and rows come from the same drawing functions without a cursor, so
+  a change to either shows in both. `disassemble_from` lists any number of
+  instructions in one pass with the decoder state the centered view would have.
 - Forward search uses `memchr` to skip to candidate first bytes; both directions
   preserve overlapping matches and stop at file boundaries without wrapping.
 - `append_buffer` grows capacity geometrically, checks addition overflow and
@@ -112,5 +116,6 @@ decoder under test. Python integration tests drive real pseudo-terminals for
 resize, editing, import-browser, search and job-control workflows.
 [`tests/test_job_control.py`](../tests/test_job_control.py) gives the viewer its
 own process group, because an orphaned group discards the stop signal Ctrl-Z
-raises. Keep generated builds, temporary files and test snapshots out of
-commits.
+raises. [`tests/test_cli.py`](../tests/test_cli.py) runs every command and compares
+listings and edits with what the viewer shows and saves. Keep generated builds,
+temporary files and test snapshots out of commits.

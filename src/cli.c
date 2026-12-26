@@ -1,0 +1,740 @@
+#include "lhiew/types.h"
+#include "lhiew/cli.h"
+#include "lhiew/append_buffer.h"
+#include "lhiew/architecture.h"
+#include "lhiew/disassembler.h"
+#include "lhiew/editor.h"
+#include "lhiew/executable_browser.h"
+#include "lhiew/file_buffer.h"
+#include "lhiew/hex_edit.h"
+#include "lhiew/input.h"
+#include "lhiew/render.h"
+#include "lhiew/search.h"
+#include "lhiew/terminal.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <stdarg.h>
+#include <string.h>
+#include <unistd.h>
+
+/* This module only reads arguments and prints. Commands do what the viewer does
+   for the matching keys by calling the same functions; keep it that way. */
+
+#if defined(__GNUC__) || defined(__clang__)
+#define PRINTF_LIKE __attribute__((format(printf, 1, 2)))
+#else
+#define PRINTF_LIKE
+#endif
+
+#define FLUSH_SIZE (64 * 1024)
+#define HELP_COLUMNS 78
+#define BIT(option) (1u << (option))
+
+enum { CLI_OK = 0, CLI_NO_MATCH = 1, CLI_ERROR = 2 };
+
+typedef enum cliArgument {
+    OPT_OFFSET = 0, OPT_AROUND, OPT_COUNT, OPT_ARCH, OPT_WIDTH, OPT_HEX, OPT_TEXT,
+    OPT_BACKWARD, OPT_NAME, OPT_ORDINAL, OPT_DRY_RUN, OPT_JSON, OPT_HELP, OPT_LIMIT,
+    ARG_FILE, ARG_END, ARG_INVALID
+} cliArgument;
+
+typedef struct cliOption {
+    const char *name;
+    const char *value;           /* Placeholder in the help; NULL for a switch. */
+    const char *help;
+} cliOption;
+
+static const cliOption option_table[OPT_LIMIT] = {
+    [OPT_OFFSET] = {"--offset", "OFFSET", "0x and hex digits, 0, entry, or end (the last byte)"},
+    [OPT_AROUND] = {"--around", "OFFSET", "Center the rows on the instruction holding OFFSET"},
+    [OPT_COUNT] = {"--count", "N", "Bytes, instructions or matches to show"},
+    [OPT_ARCH] = {"--arch", "ID", "Decode for this architecture, not the detected one"},
+    [OPT_WIDTH] = {"--width", "COLUMNS", "Fit rows to this width, as a terminal does"},
+    [OPT_HEX] = {"--hex", "BYTES", "Hexadecimal byte pairs, such as \"de ad be ef\""},
+    [OPT_TEXT] = {"--text", "TEXT", "The bytes of TEXT, without escape sequences"},
+    [OPT_BACKWARD] = {"--backward", NULL, "Search toward offset 0, by default from the end"},
+    [OPT_NAME] = {"--name", "NAME", "New import name, exactly as long as the old one"},
+    [OPT_ORDINAL] = {"--ordinal", "N", "New import ordinal, in decimal"},
+    [OPT_DRY_RUN] = {"--dry-run", NULL, "Show the change without writing FILE or a backup"},
+    [OPT_JSON] = {"--json", NULL, "Print one JSON object"},
+    [OPT_HELP] = {"--help", NULL, "Show this help"},
+};
+
+typedef struct cliOptions {
+    const struct cliCommand *command;
+    char **arguments;            /* What follows the command, NULL-terminated. */
+    const char *values[OPT_LIMIT]; /* As typed, "" for a switch, NULL if absent. */
+    size_t count;
+} cliOptions;
+
+typedef struct cliCommand {
+    const char *name;
+    int (*run)(const cliOptions *options);
+    editorMode mode;
+    unsigned options;
+    size_t count;                /* Default --count; zero without that option. */
+    const char *help;
+} cliCommand;
+
+static append_buffer out;
+static int output_error;         /* errno of the first failed write. */
+static int json;
+static size_t json_rows;         /* Rows in the open JSON array. */
+static executableInfo records;
+
+/* --- Output --- */
+
+/* Print a line on stderr. Returns CLI_ERROR for callers that stop here. */
+PRINTF_LIKE static int report(const char *format, ...) {
+    va_list arguments;
+    va_start(arguments, format);
+    fputs("lhiew: ", stderr);
+    vfprintf(stderr, format, arguments);
+    fputc('\n', stderr);
+    va_end(arguments);
+    return CLI_ERROR;
+}
+
+static int report_status(void) {
+    return report("%s", global_cfg.statusmsg);
+}
+
+static void put_text(const char *text) {
+    append_to_buffer(&out, text, strlen(text));
+}
+
+/* For short fields only: longer results are cut. */
+PRINTF_LIKE static void put(const char *format, ...) {
+    char text[256];
+    va_list arguments;
+    va_start(arguments, format);
+    vsnprintf(text, sizeof(text), format, arguments);
+    va_end(arguments);
+    put_text(text);
+}
+
+static void put_json_string(const char *text, size_t length) {
+    put_text("\"");
+    for (size_t i = 0; i < length; ++i) {
+        unsigned char byte = (unsigned char)text[i];
+        if (byte < 32 || byte >= 127)
+            put("\\u%04x", byte);
+        else
+            put(byte == '"' || byte == '\\' ? "\\%c" : "%c", byte);
+    }
+    put_text("\"");
+}
+
+static void flush_output(void) {
+    if (!output_error && !terminal_write(out.buffer, out.len))
+        output_error = errno;
+    out.len = 0;
+}
+
+/* Listings are written as they grow; zero once that fails. Edits are not, so
+   that a failed edit leaves stdout empty. */
+static int keep_listing(void) {
+    if (out.len >= FLUSH_SIZE)
+        flush_output();
+    return !output_error;
+}
+
+static void begin_rows(const char *before) {
+    if (json)
+        put("%s[", before);
+    json_rows = 0;
+}
+
+static void begin_json_row(size_t offset) {
+    put("%s{\"offset\":\"0x%zx\"", json_rows++ ? ",\n" : "\n", offset);
+}
+
+/* Print file bytes, and the instruction they encode if there is one, exactly as
+   the current view draws them, or as a JSON object. */
+static void put_row(size_t start, size_t length, const disassemblerRow *instruction) {
+    if (!json) {
+        if (instruction)
+            draw_instruction(&out, instruction, NO_CURSOR);
+        else if (global_cfg.mode == TEXT_MODE)
+            draw_text_at(&out, start, length);
+        else
+            draw_hex_at(&out, start, length, NO_CURSOR);
+        put_text("\n");
+        return;
+    }
+    begin_json_row(start);
+    if (instruction)
+        put(",\"address\":\"0x%" PRIx64 "\"", instruction->address);
+    put_text(",\"bytes\":\"");
+    for (size_t i = 0; i < length; ++i)
+        put("%02x", global_cfg.file[start + i]);
+    put_text("\",\"text\":");
+    if (instruction) {
+        put_json_string(instruction->diss_str, strlen(instruction->diss_str));
+    } else {
+        append_buffer text = ABUF_INIT;
+        draw_text_at(&text, start, length);
+        put_json_string(text.buffer, text.len);
+        free_append_buffer(&text);
+    }
+    put_text("}");
+}
+
+/* The bytes from the cursor that fit in one row and in limit. */
+static size_t row_length(size_t limit) {
+    size_t length = global_cfg.num_bytes - global_cfg.cur_byte;
+    if (length > global_cfg.cur_screencols)
+        length = global_cfg.cur_screencols;
+    return length < limit ? length : limit;
+}
+
+/* End a listing. If there is more, it starts at the cursor. */
+static int finish_rows(const cliOptions *options, int more) {
+    if (json) {
+        put_text("\n],\"next_offset\":");
+        if (more)
+            put("\"0x%zx\"}\n", global_cfg.cur_byte);
+        else
+            put_text("null}\n");
+    } else if (more && !options->values[OPT_COUNT]) {
+        flush_output();
+        if (!output_error)
+            report("stopped after %zu; continue with --offset 0x%zx or set --count",
+                   options->count, global_cfg.cur_byte);
+    }
+    return CLI_OK;
+}
+
+/* --- Viewing --- */
+
+/* An offset without 0x could be meant as decimal, so it is refused. */
+static int go_to(const char *text) {
+    int moved = 1;
+    if (!strcmp(text, "entry")) {
+        moved = editor_goto_entry();
+    } else if (!strcmp(text, "end")) {
+        editor_move_cursor(CTRL_END);
+    } else if (strncmp(text, "0x", 2) && strcmp(text, "0")) {
+        report("offset '%s' needs a 0x prefix, unless it is 0, entry or end", text);
+        return 0;
+    } else {
+        moved = editor_goto(text, strlen(text));
+    }
+    if (!moved)
+        report("offset '%s': %s", text, global_cfg.statusmsg);
+    return moved;
+}
+
+static int run_info(const cliOptions *options) {
+    (void)options;
+    const architectureProfile *profile = architecture_active_profile();
+    put(json ? "{\"size\":%zu" : "size: %zu\n", global_cfg.num_bytes);
+    put(json ? ",\"detected\":\"%s\"" : "detected: %s\n", architecture_detection_label());
+    put(json ? ",\"architecture\":\"%s\",\"selection\":\"%s\"" : "architecture: %s (%s)\n",
+        profile ? profile->id : "unsupported", architecture_selection_label());
+    if (architecture_jump_to_entry())
+        put(json ? ",\"entry\":\"0x%zx\"}\n" : "entry: 0x%zx\n", global_cfg.cur_byte);
+    else
+        put_text(json ? ",\"entry\":null}\n" : "entry: none\n");
+    return CLI_OK;
+}
+
+static int run_bytes(const cliOptions *options) {
+    begin_rows("{\"rows\":");
+    size_t length;
+    for (size_t left = options->count; (length = row_length(left)) && keep_listing();
+         left -= length) {
+        put_row(global_cfg.cur_byte, length, NULL);
+        global_cfg.cur_byte += length;
+    }
+    return finish_rows(options, global_cfg.cur_byte < global_cfg.num_bytes);
+}
+
+static int put_instruction(const disassemblerRow *row, void *context) {
+    size_t *left = context;
+    put_row(row->start_byte, row->end_byte - row->start_byte, row);
+    global_cfg.cur_byte = row->end_byte;
+    return --*left && keep_listing();
+}
+
+static int run_disasm(const cliOptions *options) {
+    size_t left = options->count;
+    if (options->values[OPT_AROUND]) {
+        if (options->values[OPT_OFFSET])
+            return report("use either --offset or --around");
+        if (left > UINT16_MAX)
+            return report("--around shows at most %d instructions", UINT16_MAX);
+        /* The viewer centers the cursor in as many rows as it has. */
+        editor_resize(left + 2, global_cfg.screencols);
+        disassemble_block(global_cfg.cur_byte);
+    }
+    begin_rows("{\"rows\":");
+    if (options->values[OPT_AROUND]) {
+        for (size_t i = 0; i < global_cfg.screenrows; ++i) {
+            const disassemblerRow *row = &global_cfg.disassembler_buffer[i];
+            if (row->start_byte < row->end_byte)
+                put_instruction(row, &left);
+        }
+    } else {
+        disassemble_from(global_cfg.cur_byte, put_instruction, &left);
+    }
+    return finish_rows(options, global_cfg.cur_byte < global_cfg.num_bytes);
+}
+
+static int run_search(const cliOptions *options) {
+    const char *text = options->values[OPT_TEXT];
+    const char *pattern = text ? text : options->values[OPT_HEX];
+    int backward = options->values[OPT_BACKWARD] != NULL;
+    if (!pattern || (text && options->values[OPT_HEX]))
+        return report("search needs either --hex or --text");
+    if (!search_set_pattern(pattern, strlen(pattern), text != NULL))
+        return report_status();
+    if (backward && !options->values[OPT_OFFSET])
+        global_cfg.cur_byte = global_cfg.num_bytes;
+
+    int found = search_run(global_cfg.cur_byte, backward);
+    int status = found ? CLI_OK : CLI_NO_MATCH;
+    if (!found && !json)
+        report_status();
+    begin_rows("{\"rows\":");
+    for (size_t left = options->count; found && keep_listing(); found = search_repeat(backward)) {
+        put_row(global_cfg.cur_byte, row_length(SIZE_MAX), NULL);
+        /* Stop at the last match: looking for another could read a huge file. */
+        if (!--left)
+            break;
+    }
+    size_t next;
+    int more = found && search_repeat_start(backward, &next) && next < global_cfg.num_bytes;
+    if (more)
+        global_cfg.cur_byte = next;
+    finish_rows(options, more);
+    return status;
+}
+
+/* --- Executable tables --- */
+
+static void put_record(const executableRow *row) {
+    static const char *const kinds[] = {"header", "region", "module", "import"};
+    if (!json) {
+        executable_draw_row(&out, row, SIZE_MAX);
+        put_text("\n");
+        return;
+    }
+    begin_json_row(row->offset);
+    put(",\"length\":%zu,\"kind\":\"%s\",\"text\":", row->length, kinds[row->kind]);
+    put_json_string(row->label, strlen(row->label));
+    if (row->name_offset != SIZE_MAX) {
+        put_text(",\"name\":");
+        put_json_string((const char *)global_cfg.file + row->name_offset, row->name_length);
+    }
+    if (row->ordinal_offset != SIZE_MAX)
+        put(",\"ordinal\":%" PRIu32, row->ordinal);
+    put(",\"editable\":%s}", row->editable ? "true" : "false");
+}
+
+/* A table that ends early still lists what it holds, but as an error. */
+static int list_records(int imports) {
+    static const char *const statuses[] = {"ok", "unsupported", "malformed", "limit"};
+    size_t shown = 0;
+    executable_parse(global_cfg.file, global_cfg.num_bytes, &records);
+    if (json) {
+        put("{\"format\":\"%s\",\"status\":\"%s\",\"message\":", records.format,
+            statuses[records.status]);
+        put_json_string(records.message, strlen(records.message));
+    }
+    begin_rows(",\"rows\":");
+    for (size_t i = 0; i < records.count && keep_listing(); ++i) {
+        if (executable_row_is_import(&records.rows[i]) != imports)
+            continue;
+        put_record(&records.rows[i]);
+        shown++;
+    }
+    if (json)
+        put_text("\n]}\n");
+    flush_output();
+    if (records.status != EXE_OK)
+        return report("%s", records.message);
+    if (!json && !shown)
+        report("%s", imports ? "no imports" : "no header records");
+    if (!json && records.message[0])
+        report("%s", records.message);
+    return CLI_OK;
+}
+
+static int run_imports(const cliOptions *options) {
+    (void)options;
+    return list_records(1);
+}
+
+static int run_headers(const cliOptions *options) {
+    (void)options;
+    return list_records(0);
+}
+
+/* --- Editing --- */
+
+static void put_patches(const hexPatch *patches, size_t count, char sign) {
+    for (size_t i = 0; i < count; ++i) {
+        size_t left = patches[i].length;
+        global_cfg.cur_byte = patches[i].offset;
+        while (left) {
+            size_t length = row_length(left);
+            if (!json)
+                put("%c ", sign);
+            put_row(global_cfg.cur_byte, length, NULL);
+            global_cfg.cur_byte += length;
+            left -= length;
+        }
+    }
+}
+
+/* Stage and save the patches, showing their bytes before and after. */
+static int apply_patches(const cliOptions *options, const hexPatch *patches, size_t count) {
+    int dry_run = options->values[OPT_DRY_RUN] != NULL;
+    if (!(dry_run ? hex_edit_preview() : hex_edit_begin()))
+        return report_status();
+    begin_rows("{\"before\":");
+    put_patches(patches, count, '-');
+    if (!hex_edit_patch(patches, count))
+        return report_status();
+    begin_rows("\n],\"after\":");
+    put_patches(patches, count, '+');
+
+    size_t changed = hex_edit_dirty_count();
+    if (!dry_run && !hex_edit_save())
+        return report_status();
+    if (json)
+        put("\n],\"changed\":%zu,\"saved\":%s}\n", changed, dry_run ? "false" : "true");
+    else if (dry_run)
+        put("Dry run: %zu byte%s would change\n", changed, changed == 1 ? "" : "s");
+    else
+        put("%s\n", global_cfg.statusmsg);
+    return CLI_OK;
+}
+
+static cliArgument read_argument(const cliCommand *command, char ***next, const char **value);
+
+/* Collect the patches in argument order. Each value moves the cursor past its
+   bytes, as typing them does. Returns how many there are, or zero on an error. */
+static size_t collect_patches(const cliOptions *options, hexPatch *patches, uint8_t *bytes) {
+    char **next = options->arguments;
+    const char *value;
+    size_t count = 0;
+    int positioned = 0;
+    cliArgument argument;
+    while ((argument = read_argument(options->command, &next, &value)) != ARG_END) {
+        if (argument == OPT_OFFSET && !go_to(value))
+            return 0;
+        positioned |= argument == OPT_OFFSET;
+        if (argument != OPT_HEX && argument != OPT_TEXT)
+            continue;
+        size_t typed = strlen(value), length = typed;
+        if (argument == OPT_TEXT)
+            memcpy(bytes, value, typed);
+        else if (!editor_parse_hex(value, typed, bytes, typed / 2, &length))
+            length = 0;
+        if (!length) {
+            report(argument == OPT_TEXT ? "--text '%s' is empty"
+                                        : "--hex '%s' is not complete byte pairs", value);
+            return 0;
+        }
+        if (!positioned) {
+            report("patch needs --offset before --hex or --text");
+            return 0;
+        }
+        if (length > global_cfg.num_bytes - global_cfg.cur_byte) {
+            report("the patch at 0x%zx ends at 0x%zx, past the end of the file at 0x%zx",
+                   global_cfg.cur_byte, global_cfg.cur_byte + length, global_cfg.num_bytes);
+            return 0;
+        }
+        patches[count++] = (hexPatch){global_cfg.cur_byte, bytes, length};
+        bytes += length;
+        global_cfg.cur_byte += length;
+    }
+    if (!count)
+        report("patch needs --hex or --text");
+    return count;
+}
+
+static int run_patch(const cliOptions *options) {
+    /* The arguments bound both the number of patches and their bytes. */
+    size_t arguments = 0, characters = 0;
+    while (options->arguments[arguments])
+        characters += strlen(options->arguments[arguments++]);
+    hexPatch *patches = calloc(arguments, sizeof(*patches));
+    uint8_t *bytes = malloc(characters);
+    int status = CLI_ERROR;
+    if (!patches || !bytes) {
+        report("not enough memory");
+    } else {
+        size_t count = collect_patches(options, patches, bytes);
+        if (count)
+            status = apply_patches(options, patches, count);
+    }
+    free(bytes);
+    free(patches);
+    return status;
+}
+
+static int run_edit_import(const cliOptions *options) {
+    const char *name = options->values[OPT_NAME];
+    const char *value = name ? name : options->values[OPT_ORDINAL];
+    if (!options->values[OPT_OFFSET] || !value || (name && options->values[OPT_ORDINAL]))
+        return report("edit-import needs --offset and either --name or --ordinal");
+    executable_parse(global_cfg.file, global_cfg.num_bytes, &records);
+    if (records.status != EXE_OK)
+        return report("%s", records.message);
+    const executableRow *row = NULL;
+    size_t matches = 0;
+    for (size_t i = 0; i < records.count; ++i) {
+        if (executable_row_is_import(&records.rows[i]) &&
+            records.rows[i].offset == global_cfg.cur_byte) {
+            row = &records.rows[i];
+            matches++;
+        }
+    }
+    if (!row || matches > 1)
+        return report("%zu import records at 0x%zx; 'lhiew imports' lists their offsets",
+                      matches, global_cfg.cur_byte);
+    if ((row->name_offset != SIZE_MAX) != (name != NULL))
+        return report("this import has %s", name ? "an ordinal; use --ordinal"
+                                                 : "a name; use --name");
+    executableEdit edit;
+    if (!executable_encode_edit(row, value, strlen(value), &edit))
+        return report_status();
+    return apply_patches(options, edit.patches, edit.count);
+}
+
+/* --- Arguments --- */
+
+#define LISTING (BIT(OPT_OFFSET) | BIT(OPT_COUNT) | BIT(OPT_WIDTH) | BIT(OPT_JSON))
+#define EDITING (BIT(OPT_OFFSET) | BIT(OPT_DRY_RUN) | BIT(OPT_JSON))
+
+static const cliCommand commands[] = {
+    {"info", run_info, HEX_MODE, BIT(OPT_JSON), 0,
+     "Show the size, detected format, architecture and entry point"},
+    {"hex", run_bytes, HEX_MODE, LISTING, 256,
+     "Show bytes in hexadecimal and as text"},
+    {"text", run_bytes, TEXT_MODE, LISTING, 1024,
+     "Show bytes as text"},
+    {"disasm", run_disasm, DISASSEMBLER_MODE, LISTING | BIT(OPT_AROUND) | BIT(OPT_ARCH), 32,
+     "Show instructions, by default from the entry point"},
+    {"search", run_search, HEX_MODE,
+     LISTING | BIT(OPT_HEX) | BIT(OPT_TEXT) | BIT(OPT_BACKWARD), 100,
+     "Find bytes or text; each row starts at a match"},
+    {"imports", run_imports, HEX_MODE, BIT(OPT_JSON), 0,
+     "List imported modules and symbols (PE, NE, LE, LX, NLM)"},
+    {"headers", run_headers, HEX_MODE, BIT(OPT_JSON), 0,
+     "List headers, sections and segments (PE, NE, LE, LX, NLM)"},
+    {"patch", run_patch, HEX_MODE, EDITING | BIT(OPT_HEX) | BIT(OPT_TEXT), 0,
+     "Overwrite bytes; repeat --offset, --hex and --text to write more"},
+    {"edit-import", run_edit_import, HEX_MODE, EDITING | BIT(OPT_NAME) | BIT(OPT_ORDINAL), 0,
+     "Rename or renumber the import that 'imports' lists at --offset"},
+};
+
+static const cliCommand *find_command(const char *name) {
+    for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); ++i)
+        if (!strcmp(commands[i].name, name))
+            return &commands[i];
+    return NULL;
+}
+
+static int show_help(void) {
+    put_text("LHiew " EDITOR_VERSION ", a binary viewer and hex editor\n\n"
+             "  lhiew [FILE]                  Open the interactive viewer\n"
+             "  lhiew COMMAND FILE [OPTIONS]  Run one command; needs no terminal\n\n"
+             "Commands:\n");
+    for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); ++i) {
+        put("  %-12s %s\n%-14s", commands[i].name, commands[i].help, "");
+        for (unsigned option = 0; option < OPT_LIMIT; ++option)
+            if (commands[i].options & BIT(option))
+                put(" %s", option_table[option].name);
+        if (commands[i].count)
+            put(" (--count %zu)", commands[i].count);
+        put_text("\n");
+    }
+    put_text("\nOptions:\n");
+    for (size_t i = 0; i < OPT_LIMIT; ++i) {
+        const char *value = option_table[i].value ? option_table[i].value : "";
+        put("  %-10s %-8s %s\n", option_table[i].name, value, option_table[i].help);
+    }
+    put_text("\nArchitecture IDs:");
+    size_t column = HELP_COLUMNS;
+    for (size_t i = 0; i < architecture_profile_count(); ++i) {
+        const char *id = architecture_profile(i)->id;
+        if (column + strlen(id) >= HELP_COLUMNS) {
+            put_text("\n ");
+            column = 1;
+        }
+        put(" %s", id);
+        column += strlen(id) + 1;
+    }
+    put_text("\n\n"
+             "Edits overwrite bytes in place and first keep the original in FILE.backup.\n"
+             "Exit status: 0 success, 1 search found nothing, 2 error.\n\n"
+             "Examples:\n"
+             "  lhiew disasm a.out --offset entry --count 10\n"
+             "  lhiew search a.out --text GLIBC --json\n"
+             "  lhiew patch a.out --offset 0x10 --hex \"90 90\" --dry-run\n");
+    return CLI_OK;
+}
+
+/* Read the argument at *next and step past it. Returns an option with its value,
+   ARG_FILE for an operand, ARG_END, or ARG_INVALID after reporting why. */
+static cliArgument read_argument(const cliCommand *command, char ***next, const char **value) {
+    const char *argument = **next;
+    if (!argument)
+        return ARG_END;
+    ++*next;
+    *value = argument;
+    if (argument[0] != '-')
+        return ARG_FILE;
+    size_t length = strcspn(argument, "=");
+    const char *attached = argument[length] ? argument + length + 1 : NULL;
+    cliArgument option = 0;
+    while (option < OPT_LIMIT && (strncmp(option_table[option].name, argument, length) ||
+                                  option_table[option].name[length]))
+        option++;
+    if (option == OPT_LIMIT || !((command->options | BIT(OPT_HELP)) & BIT(option))) {
+        report("%s does not take '%s'; see 'lhiew help'", command->name, argument);
+        return ARG_INVALID;
+    }
+    if (!option_table[option].value) {
+        if (attached) {
+            report("%s takes no value", option_table[option].name);
+            return ARG_INVALID;
+        }
+        *value = "";
+    } else if (attached) {
+        *value = attached;
+    } else if (**next) {
+        *value = *(*next)++;
+    } else {
+        report("%s needs a value", option_table[option].name);
+        return ARG_INVALID;
+    }
+    return option;
+}
+
+static int read_number(const char *text, size_t *number) {
+    char *end;
+    int hex = text[0] == '0' && (text[1] == 'x' || text[1] == 'X');
+    errno = 0;
+    unsigned long long value = strtoull(text, &end, hex ? 16 : 10);
+    if (text[0] < '0' || text[0] > '9' || *end || errno || !value || (size_t)value != value)
+        return 0;
+    *number = (size_t)value;
+    return 1;
+}
+
+static int read_options(cliOptions *options, const char **file) {
+    char **next = options->arguments;
+    const char *value;
+    cliArgument argument;
+    while ((argument = read_argument(options->command, &next, &value)) != ARG_END) {
+        if (argument == ARG_INVALID)
+            return 0;
+        if (argument != ARG_FILE) {
+            options->values[argument] = value;
+        } else if (*file) {
+            report("%s takes one FILE, not '%s' too", options->command->name, value);
+            return 0;
+        } else {
+            *file = value;
+        }
+    }
+    json = options->values[OPT_JSON] != NULL;
+    options->count = options->command->count;
+    value = options->values[OPT_COUNT];
+    if (value && !read_number(value, &options->count)) {
+        report("--count '%s' is not a positive number", value);
+        return 0;
+    }
+    return 1;
+}
+
+/* Reach the state the viewer has after opening file and choosing a view. */
+static int open_view(const cliOptions *options, const char *file) {
+    /* Instruction text is never cut by default. */
+    size_t width = options->command->mode == DISASSEMBLER_MODE ? 256 : 80, profile = 0;
+    const char *value = options->values[OPT_WIDTH];
+    if (value && (!read_number(value, &width) || width < SCREENCOLS_MIN || width > UINT16_MAX)) {
+        report("--width '%s' is not from %d to %d", value, SCREENCOLS_MIN, UINT16_MAX);
+        return 0;
+    }
+    const char *architecture = options->values[OPT_ARCH];
+    if (architecture && !architecture_find(architecture, &profile)) {
+        report("unknown architecture '%s'; 'lhiew help' lists the IDs", architecture);
+        return 0;
+    }
+    init_editor(24, width);
+    if (!open_file(file)) {
+        report("cannot open '%s': %s", file,
+               errno == EINVAL ? "Not a regular file" : strerror(errno));
+        return 0;
+    }
+    if (architecture)
+        architecture_select(profile);
+    editor_change_mode(options->command->mode);
+    value = options->values[OPT_AROUND] ? options->values[OPT_AROUND]
+                                        : options->values[OPT_OFFSET];
+    return !value || go_to(value);
+}
+
+static int run_command(int argc, char *argv[]) {
+    const char *name = argc > 1 ? argv[1] : "";
+    if (!strcmp(name, "help") || !strcmp(name, "--help") || !strcmp(name, "-h"))
+        return show_help();
+    if (!strcmp(name, "--version")) {
+        put_text("LHiew " EDITOR_VERSION "\n");
+        return CLI_OK;
+    }
+    cliOptions options = {.command = find_command(name)};
+    if (!options.command) {
+        if (argc < 2 || access(name, F_OK) == 0)
+            return report("the viewer needs a terminal; 'lhiew help' lists commands that do not");
+        return report("'%s' is not a command, and opening it as a file fails: %s; "
+                      "see 'lhiew help'", name, strerror(errno));
+    }
+    const char *file = NULL;
+    options.arguments = argv + 2;
+    if (!read_options(&options, &file))
+        return CLI_ERROR;
+    if (options.values[OPT_HELP])
+        return show_help();
+    if (!file)
+        return report("%s needs a FILE; see 'lhiew help'", name);
+    return open_view(&options, file) ? options.command->run(&options) : CLI_ERROR;
+}
+
+int cli_requested(int argc, char *argv[]) {
+    if (!isatty(STDIN_FILENO))
+        return 1;
+    if (argc < 2)
+        return 0;
+    /* An existing file opens in the viewer even if it is named like a command,
+       unless the arguments after it can only belong to that command. */
+    return access(argv[1], F_OK) != 0 || (argc > 2 && find_command(argv[1]));
+}
+
+/* Occupy closed standard streams. A file opened for editing would otherwise get
+   such a descriptor, and the output meant for the stream would overwrite it. */
+static int reserve_standard_streams(void) {
+    for (int stream = STDIN_FILENO; stream <= STDERR_FILENO; ++stream)
+        if (fcntl(stream, F_GETFD) < 0 && open("/dev/null", O_RDONLY) != stream)
+            return 0;
+    return 1;
+}
+
+int cli_main(int argc, char *argv[]) {
+    if (!reserve_standard_streams())
+        return report("cannot open /dev/null: %s", strerror(errno));
+    int status = run_command(argc, argv);
+    if (status != CLI_ERROR)
+        flush_output();
+    free_append_buffer(&out);
+    if (output_error)
+        status = report("cannot write output: %s", strerror(output_error));
+    return status;
+}

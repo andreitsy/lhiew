@@ -1,0 +1,130 @@
+# Command line
+
+`lhiew COMMAND FILE [OPTIONS]` performs one operation of the viewer, prints the
+result and exits. It needs no terminal and prints no escape sequences, so scripts
+and LLM agents can use it. `lhiew help` lists every command, option, default and
+architecture ID.
+
+```console
+$ lhiew info exit.elf
+size: 132
+detected: ELF
+architecture: x86-64 (auto)
+entry: 0x78
+$ lhiew disasm exit.elf
+00000078  b83c000000                      mov $0x3C, %eax
+0000007d  bf2a000000                      mov $0x2A, %edi
+00000082  0f05                            syscall
+$ lhiew patch exit.elf --offset 0x7e --hex 07
+- 0000007e  2a                                               |*               |
++ 0000007e  07                                               |.               |
+Saved 1 byte
+```
+
+The file is a copy of [`minimal_exit_x86_64.elf`](../tests/fixtures/README.md),
+which now exits with status 7 instead of 42.
+
+## Commands for the viewer's keys
+
+Commands run the same code as the keys, so both show the same rows and make the
+same edits.
+
+| In the viewer | On the command line |
+|---|---|
+| Text, hex and assembly views: `m`, `Ctrl-M` | `text`, `hex`, `disasm` |
+| Status bar | `info` |
+| Goto: `F5`, `g` | `--offset 0x100` |
+| Entry point: `e` | `--offset entry` |
+| First and last byte: `Ctrl-Home`, `Ctrl-End` | `--offset 0`, `--offset end` |
+| Arrows, `PgUp`, `PgDn`, `Home`, `End` | `--offset` and `--count`; `disasm --around` also shows the instructions before an offset |
+| Terminal width | `--width` |
+| Architecture: `Shift-F1`, `a`, `o` | `disasm --arch ID` |
+| Search: `F7`, `s`, then `Tab` for text | `search --hex`, `search --text` |
+| Repeat a search: `n`, `N`, `Shift-F7` | `search` lists every match; `--backward` reverses the order |
+| Executable browser: `F8`, `b`, then `Tab` | `imports`, `headers` |
+| Bytes of a record: `Enter` in the browser | `hex --offset` with the record's offset |
+| Edit an import: `F3` in the browser | `edit-import` |
+| Edit bytes and save: `F3`, `Tab`, `F9` | `patch --hex`, `patch --text` |
+| Try an edit, then discard it: `d` | `--dry-run` |
+
+## Offsets and long listings
+
+Offsets are file offsets, as in the viewer. Write them in hexadecimal with `0x`:
+other numbers are refused because they could be meant as decimal. `0`, `entry`
+and `end`, the last byte, also work. The first row starts exactly at `--offset`.
+
+A listing stops after a default number of bytes, instructions or matches. The
+JSON field `next_offset`, or a note on stderr with text output, says where the
+next one starts; `null` means that nothing is left. Listing from there repeats
+and skips nothing. `search` stops reading at the last match it was asked for, so
+there may be no further match from `next_offset` on.
+
+## JSON
+
+`--json` prints one object. Offsets and addresses are hexadecimal strings, and any
+`offset` can be passed to `--offset`; other numbers are JSON numbers.
+
+| Command | Fields |
+|---|---|
+| `info` | `size`, `detected`, `architecture`, `selection`, `entry` or `null` |
+| `text`, `hex`, `disasm`, `search` | `rows`, each with `offset`, `bytes`, `text` and, for `disasm`, `address`; `next_offset` |
+| `imports`, `headers` | `format`, `status`, `message`; `rows`, each with `offset`, `length`, `kind`, `text`, `editable` and, for imports, `name` or `ordinal` |
+| `patch`, `edit-import` | `before` and `after` rows, `changed` bytes, `saved` |
+
+- `bytes` is exact. `text` is what the viewer draws, with `.`, `@` or `?` for
+  bytes that are not printable ASCII. `name` writes those as `\u0000` to `\u00ff`.
+- `architecture` is an ID that `--arch` accepts, or `unsupported`. `selection` is
+  `auto`, or `auto/raw` for a file without a known header, which decodes as x86-32
+  unless `--arch` says otherwise.
+- `status` is `ok`, `unsupported`, `malformed` or `limit`. `kind` is `module` or
+  `import`, or for headers `header` or `region`.
+- `address` is the runtime address of the instruction. Branch operands show the
+  target's runtime address, or on RISC-V its distance from `address`. A target in
+  the same section is at file offset `offset + target - address`.
+
+## Editing
+
+`patch` and `edit-import` follow the rules of [hex editing](hex-editing.md) and
+[import editing](executable-imports.md): they overwrite bytes, never change the
+file size, and first save the original as `FILE.backup`, keeping a backup that is
+already there. `--dry-run` makes the same checks and prints the same rows, but
+writes neither the file nor a backup.
+
+Each `--hex` or `--text` writes at the current position and moves past its bytes,
+as typing does; `--offset` moves that position. All of them are checked before
+the first is written:
+
+```sh
+lhiew patch a.out --offset 0x10 --hex "90 90" --text ABC --offset 0x40 --hex ff
+```
+
+`edit-import` takes the `offset` that `imports` lists. A `--name` must be as long as
+the old one, and an `--ordinal` must fit the existing field:
+
+```sh
+lhiew edit-import app.exe --offset 0x280 --name OtherSymbol
+```
+
+Repeating an edit is safe: bytes that already hold the new value do not count as
+changed.
+
+## Exit status
+
+| Status | Meaning |
+|---|---|
+| 0 | Success |
+| 1 | `search` found nothing |
+| 2 | An error, explained in one line on stderr |
+
+After an error nothing is printed on stdout, except that `imports` and `headers`
+still list the records they could read. A rejected edit leaves the file unchanged
+and creates no backup. Two errors come later: `cannot write output` follows an edit
+that is already saved, and a save that a disk error interrupts can be partial, so
+repeat the edit or restore the backup.
+
+## Viewer or command
+
+LHiew opens the viewer when standard input is a terminal and the first argument
+is an existing file, or there is no argument. A file named like a command, such as
+`hex`, therefore opens with `lhiew hex`, while `lhiew hex FILE` runs the command.
+Write a file name that starts with `-` as `./-name`.

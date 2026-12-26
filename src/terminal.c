@@ -52,10 +52,14 @@ int terminal_write(const char *data, size_t length) {
     return 1;
 }
 
+/* Set once the viewer owns the terminal; command-line output is never cleared. */
+static int raw_mode;
+
 _Noreturn void die_safely(const char *s) {
     int error = errno;
     /* Clearing a failing terminal is best effort; report the original error. */
-    (void)terminal_write("\x1b[2J\x1b[H", 7);
+    if (raw_mode)
+        (void)terminal_write("\x1b[2J\x1b[H", 7);
     errno = error;
     perror(s);
     exit(EXIT_FAILURE);
@@ -82,6 +86,7 @@ static void apply_raw_mode(void) {
     raw.c_cc[VTIME] = 1;
     if (!set_terminal_mode(&raw))
         die_safely("tcsetattr");
+    raw_mode = 1;
 }
 
 void enable_raw_mode(void) {
