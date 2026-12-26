@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 static char test_path[64];
@@ -108,6 +109,27 @@ static void test_reopen_owned_filename(void) {
     ASSERT_EQ(memcmp(global_cfg.file, "abc", 3), 0);
 }
 
+static void test_failed_open_keeps_the_current_view(void) {
+    ASSERT(open_bytes("abc", 3, 24));
+    const uint8_t *mapping = global_cfg.file;
+    const FILE *stream = global_cfg.fp;
+    ASSERT(!open_file("/tmp/lhiew-missing-directory/file"));
+    ASSERT_EQ(errno, ENOENT);
+    ASSERT(!open_file("/"));
+    ASSERT_EQ(errno, EINVAL);
+    /* Nothing writes to this FIFO, so opening it would never return. */
+    char fifo[sizeof(test_path) + 5];
+    snprintf(fifo, sizeof(fifo), "%s.fifo", test_path);
+    ASSERT_EQ(mkfifo(fifo, 0600), 0);
+    int opened = open_file(fifo), error = errno;
+    unlink(fifo);
+    ASSERT(!opened);
+    ASSERT_EQ(error, EINVAL);
+    ASSERT_EQ(global_cfg.file, mapping);
+    ASSERT_EQ(global_cfg.fp, stream);
+    ASSERT_STR_EQ(global_cfg.filename, test_path);
+}
+
 int main(void) {
     printf("test_file_buffer:\n");
     RUN_TEST(test_open_file);
@@ -116,6 +138,7 @@ int main(void) {
     RUN_TEST(test_reload_grows_and_empties_mapping);
     RUN_TEST(test_failed_reload_preserves_mapping);
     RUN_TEST(test_reopen_owned_filename);
+    RUN_TEST(test_failed_open_keeps_the_current_view);
     cleanup();
     TEST_REPORT();
 }

@@ -345,6 +345,43 @@ static void test_pages_and_row_boundaries_clamp_without_overflow(void) {
     ASSERT_EQ(global_cfg.cur_byte, (size_t)0);
 }
 
+static void test_hex_pairs_respect_separators_and_capacity(void) {
+    uint8_t bytes[3] = {0};
+    size_t count = 9;
+    ASSERT(editor_parse_hex(" de AD\tbe ", 10, bytes, sizeof(bytes), &count));
+    ASSERT_EQ(count, (size_t)3);
+    ASSERT_EQ(bytes[0], 0xde);
+    ASSERT_EQ(bytes[1], 0xad);
+    ASSERT_EQ(bytes[2], 0xbe);
+    static const char *const invalid[] = {"deadbeef", "d e", "dea", "0xde", "zz"};
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+        count = 9;
+        ASSERT(!editor_parse_hex(invalid[i], strlen(invalid[i]), bytes, sizeof(bytes), &count));
+        ASSERT_EQ(count, (size_t)0);
+    }
+    ASSERT(editor_parse_hex("", 0, bytes, 0, &count));
+    ASSERT_EQ(count, (size_t)0);
+}
+
+static void test_goto_moves_only_to_offsets_in_the_file(void) {
+    setup_text_mode(0x120, 16);
+    ASSERT(editor_goto("0x11F", 5));
+    ASSERT_EQ(global_cfg.cur_byte, (size_t)0x11f);
+    ASSERT_EQ(global_cfg.cy, (size_t)0x11);
+    ASSERT_EQ(global_cfg.cx, (size_t)0xf);
+    /* One past the last byte is a valid cursor. */
+    ASSERT(editor_goto("120", 3));
+    static const char *const invalid[] = {"", "0x", "x1", "1g", "-1", "121", "10000000000000000"};
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+        ASSERT(!editor_goto(invalid[i], strlen(invalid[i])));
+        ASSERT_STR_EQ(global_cfg.statusmsg, "Invalid offset; enter hex from 0 to 120");
+        ASSERT_EQ(global_cfg.cur_byte, (size_t)0x120);
+    }
+    ASSERT(!editor_goto_entry());
+    ASSERT_STR_EQ(global_cfg.statusmsg, "No entry point in this file");
+    ASSERT_EQ(global_cfg.cur_byte, (size_t)0x120);
+}
+
 int main(void) {
     printf("test_input:\n");
     RUN_TEST(test_move_right);
@@ -367,5 +404,7 @@ int main(void) {
     RUN_TEST(test_prompt_editing_respects_capacity_and_controls);
     RUN_TEST(test_menu_navigation_clamps_empty_stale_and_huge_choices);
     RUN_TEST(test_pages_and_row_boundaries_clamp_without_overflow);
+    RUN_TEST(test_hex_pairs_respect_separators_and_capacity);
+    RUN_TEST(test_goto_moves_only_to_offsets_in_the_file);
     TEST_REPORT();
 }

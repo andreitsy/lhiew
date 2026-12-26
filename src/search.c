@@ -21,33 +21,7 @@ int search_compile(const char *text, size_t text_length, int ascii,
         *length = text_length;
         return 1;
     }
-    int high = -1;
-    size_t count = 0;
-    for (size_t i = 0; i < text_length; ++i) {
-        unsigned char c = (unsigned char)text[i];
-        if (c == ' ' || c == '\t') {
-            /* A separator may only fall between complete bytes. */
-            if (high >= 0)
-                return 0;
-            continue;
-        }
-        int digit = editor_hex_digit(c);
-        if (digit < 0)
-            return 0;
-        if (high < 0) {
-            high = digit;
-            continue;
-        }
-        if (count == SEARCH_PATTERN_MAX)
-            return 0;
-        pattern[count++] = (uint8_t)(high << 4 | digit);
-        high = -1;
-    }
-    /* A trailing single digit is an incomplete byte, not a one-nibble pattern. */
-    if (high >= 0)
-        return 0;
-    *length = count;
-    return 1;
+    return editor_parse_hex(text, text_length, pattern, SEARCH_PATTERN_MAX, length);
 }
 
 int search_find(const uint8_t *data, size_t size, const uint8_t *pattern,
@@ -89,8 +63,25 @@ void search_open_prompt(void) {
     global_cfg.search_input[global_cfg.search_input_length] = '\0';
 }
 
-/* Run the compiled pattern and report the outcome. */
-static int run_search(size_t from, int backward) {
+int search_set_pattern(const char *text, size_t length, int ascii) {
+    uint8_t pattern[SEARCH_PATTERN_MAX];
+    size_t pattern_length = 0;
+    if (!search_compile(text, length, ascii, pattern, &pattern_length)) {
+        editor_set_status_message(ascii ? "Text is longer than %d bytes"
+                                        : "Enter complete hex byte pairs (max %d)",
+                                  SEARCH_PATTERN_MAX);
+        return 0;
+    }
+    if (!pattern_length) {
+        editor_set_status_message("Enter bytes to search for");
+        return 0;
+    }
+    memcpy(global_cfg.search_pattern, pattern, pattern_length);
+    global_cfg.search_pattern_length = pattern_length;
+    return 1;
+}
+
+int search_run(size_t from, int backward) {
     if (!global_cfg.search_pattern_length) {
         editor_set_status_message("Enter bytes to search for");
         return 0;
@@ -113,28 +104,27 @@ static int run_search(size_t from, int backward) {
     return 1;
 }
 
+int search_repeat_start(int backward, size_t *from) {
+    size_t cursor = global_cfg.cur_byte;
+    if (backward ? !cursor : cursor >= global_cfg.num_bytes)
+        return 0;
+    *from = backward ? cursor - 1 : cursor + 1;
+    return 1;
+}
+
 int search_repeat(int backward) {
     global_cfg.search_backward = backward != 0;
     if (!global_cfg.search_pattern_length) {
         editor_set_status_message("No previous search; F7 enters a pattern");
         return 0;
     }
-    size_t from = global_cfg.cur_byte;
-    if (backward) {
-        if (!from) {
-            editor_set_status_message("Pattern not found before offset 0");
-            return 0;
-        }
-        from--;
-    } else {
-        /* Advance so a repeat leaves the match the cursor already sits on. */
-        if (from >= global_cfg.num_bytes) {
-            editor_set_status_message("Pattern not found after offset %zx", from);
-            return 0;
-        }
-        from++;
+    size_t from;
+    if (!search_repeat_start(backward, &from)) {
+        editor_set_status_message("Pattern not found %s offset %zx",
+                                  backward ? "before" : "after", global_cfg.cur_byte);
+        return 0;
     }
-    return run_search(from, backward);
+    return search_run(from, backward);
 }
 
 void search_keypress(int key) {
@@ -149,25 +139,12 @@ void search_keypress(int key) {
         return;
     }
     if (key == '\r' || key == '\n') {
-        uint8_t pattern[SEARCH_PATTERN_MAX];
-        size_t length = 0;
-        if (!search_compile(global_cfg.search_input, global_cfg.search_input_length,
-                            global_cfg.search_ascii, pattern, &length)) {
-            editor_set_status_message(global_cfg.search_ascii
-                                      ? "Text is longer than %d bytes"
-                                      : "Enter complete hex byte pairs (max %d)",
-                                      SEARCH_PATTERN_MAX);
+        if (!search_set_pattern(global_cfg.search_input, global_cfg.search_input_length,
+                                global_cfg.search_ascii))
             return;
-        }
-        if (!length) {
-            editor_set_status_message("Enter bytes to search for");
-            return;
-        }
-        memcpy(global_cfg.search_pattern, pattern, length);
-        global_cfg.search_pattern_length = length;
         global_cfg.search_prompt = 0;
         /* Search from the cursor so a pattern under it is reported in place. */
-        run_search(global_cfg.cur_byte, global_cfg.search_backward);
+        search_run(global_cfg.cur_byte, global_cfg.search_backward);
         return;
     }
     size_t room = global_cfg.search_ascii ? SEARCH_PATTERN_MAX

@@ -3,44 +3,45 @@
 #include "lhiew/editor.h"
 #include "lhiew/render.h"
 
+#include <ctype.h>
 #include <string.h>
 
-#define PROFILE(label, arch, endian) {label, {arch, MODE_LONG_COMPAT_32, endian}}
+#define PROFILE(id, label, arch, endian) {id, label, {arch, MODE_LONG_COMPAT_32, endian}}
 
 static const architectureProfile profiles[] = {
-    PROFILE("Auto (file header)", ARCH_UNKNOWN, 0),
-    {"x86 real 16", {ARCH_X86, REAL, 0}},
-    {"x86 16", {ARCH_X86, MODE_LONG_COMPAT_16, 0}},
-    {"x86 32", {ARCH_X86, MODE_LONG_COMPAT_32, 0}},
-    {"x86 64", {ARCH_X86, MODE_LONG_COMPAT_64, 0}},
-    PROFILE("ARM LE", ARCH_ARM, 0),
-    PROFILE("ARM BE", ARCH_ARM, 1),
-    PROFILE("Thumb LE", ARCH_THUMB, 0),
-    PROFILE("Thumb BE", ARCH_THUMB, 1),
-    PROFILE("AArch64", ARCH_AARCH64, 0),
-    PROFILE("RISC-V32 + C", ARCH_RISCV32, 0),
-    PROFILE("RISC-V64 + C", ARCH_RISCV64, 0),
-    PROFILE("MIPS32 LE", ARCH_MIPS32, 0),
-    PROFILE("MIPS32 BE", ARCH_MIPS32, 1),
-    PROFILE("MIPS64 LE", ARCH_MIPS64, 0),
-    PROFILE("MIPS64 BE", ARCH_MIPS64, 1),
-    PROFILE("PowerPC32 LE", ARCH_PPC32, 0),
-    PROFILE("PowerPC32 BE", ARCH_PPC32, 1),
-    PROFILE("PowerPC64 LE", ARCH_PPC64, 0),
-    PROFILE("PowerPC64 BE", ARCH_PPC64, 1),
-    PROFILE("SPARC32 BE", ARCH_SPARC32, 1),
-    PROFILE("SPARC V9 BE", ARCH_SPARC64, 1),
-    PROFILE("SystemZ BE", ARCH_SYSTEMZ, 1),
-    PROFILE("M68K 68040", ARCH_M68K, 1),
-    PROFILE("eBPF LE", ARCH_EBPF, 0),
-    PROFILE("eBPF BE", ARCH_EBPF, 1),
-    PROFILE("SuperH SH4 LE", ARCH_SH, 0),
-    PROFILE("SuperH SH4 BE", ARCH_SH, 1),
-    PROFILE("TriCore 1.6.2", ARCH_TRICORE, 0),
-    PROFILE("XCore", ARCH_XCORE, 0),
-    PROFILE("TMS320C64x", ARCH_TMS320C64X, 0),
-    PROFILE("Motorola 6809", ARCH_M680X, 1),
-    PROFILE("MOS 6502", ARCH_MOS65XX, 0),
+    PROFILE("auto", "Auto (file header)", ARCH_UNKNOWN, 0),
+    {"x86-real16", "x86 real 16", {ARCH_X86, REAL, 0}},
+    {"x86-16", "x86 16", {ARCH_X86, MODE_LONG_COMPAT_16, 0}},
+    {"x86-32", "x86 32", {ARCH_X86, MODE_LONG_COMPAT_32, 0}},
+    {"x86-64", "x86 64", {ARCH_X86, MODE_LONG_COMPAT_64, 0}},
+    PROFILE("arm-le", "ARM LE", ARCH_ARM, 0),
+    PROFILE("arm-be", "ARM BE", ARCH_ARM, 1),
+    PROFILE("thumb-le", "Thumb LE", ARCH_THUMB, 0),
+    PROFILE("thumb-be", "Thumb BE", ARCH_THUMB, 1),
+    PROFILE("aarch64", "AArch64", ARCH_AARCH64, 0),
+    PROFILE("riscv32", "RISC-V32 + C", ARCH_RISCV32, 0),
+    PROFILE("riscv64", "RISC-V64 + C", ARCH_RISCV64, 0),
+    PROFILE("mips32-le", "MIPS32 LE", ARCH_MIPS32, 0),
+    PROFILE("mips32-be", "MIPS32 BE", ARCH_MIPS32, 1),
+    PROFILE("mips64-le", "MIPS64 LE", ARCH_MIPS64, 0),
+    PROFILE("mips64-be", "MIPS64 BE", ARCH_MIPS64, 1),
+    PROFILE("ppc32-le", "PowerPC32 LE", ARCH_PPC32, 0),
+    PROFILE("ppc32-be", "PowerPC32 BE", ARCH_PPC32, 1),
+    PROFILE("ppc64-le", "PowerPC64 LE", ARCH_PPC64, 0),
+    PROFILE("ppc64-be", "PowerPC64 BE", ARCH_PPC64, 1),
+    PROFILE("sparc32", "SPARC32 BE", ARCH_SPARC32, 1),
+    PROFILE("sparc64", "SPARC V9 BE", ARCH_SPARC64, 1),
+    PROFILE("systemz", "SystemZ BE", ARCH_SYSTEMZ, 1),
+    PROFILE("m68k", "M68K 68040", ARCH_M68K, 1),
+    PROFILE("ebpf-le", "eBPF LE", ARCH_EBPF, 0),
+    PROFILE("ebpf-be", "eBPF BE", ARCH_EBPF, 1),
+    PROFILE("sh4-le", "SuperH SH4 LE", ARCH_SH, 0),
+    PROFILE("sh4-be", "SuperH SH4 BE", ARCH_SH, 1),
+    PROFILE("tricore", "TriCore 1.6.2", ARCH_TRICORE, 0),
+    PROFILE("xcore", "XCore", ARCH_XCORE, 0),
+    PROFILE("tms320c64x", "TMS320C64x", ARCH_TMS320C64X, 0),
+    PROFILE("m6809", "Motorola 6809", ARCH_M680X, 1),
+    PROFILE("mos6502", "MOS 6502", ARCH_MOS65XX, 0),
 };
 
 static binaryInfo detected;
@@ -53,6 +54,20 @@ size_t architecture_profile_count(void) {
 
 const architectureProfile *architecture_profile(size_t index) {
     return index < architecture_profile_count() ? &profiles[index] : NULL;
+}
+
+int architecture_find(const char *id, size_t *index) {
+    for (size_t i = 0; i < architecture_profile_count(); ++i) {
+        const char *known = profiles[i].id;
+        size_t at = 0;
+        while (known[at] && known[at] == (id[at] == '_' ? '-' : tolower((unsigned char)id[at])))
+            at++;
+        if (!known[at] && !id[at]) {
+            *index = i;
+            return 1;
+        }
+    }
+    return 0;
 }
 
 const binaryInfo *architecture_binary_info(void) {
@@ -105,9 +120,14 @@ size_t architecture_current_profile(void) {
     return global_cfg.architecture_manual ? matching_profile() : 0;
 }
 
-const char *architecture_current_name(void) {
+const architectureProfile *architecture_active_profile(void) {
     size_t index = matching_profile();
-    return index ? profiles[index].name : "Unsupported";
+    return index ? &profiles[index] : NULL;
+}
+
+const char *architecture_current_name(void) {
+    const architectureProfile *profile = architecture_active_profile();
+    return profile ? profile->name : "Unsupported";
 }
 
 const char *architecture_detection_label(void) {
@@ -119,6 +139,13 @@ const char *architecture_detection_label(void) {
     if (info->status == BINARY_UNSUPPORTED)
         return "Unsupported header/CPU";
     return binary_format_name(info->format);
+}
+
+const char *architecture_selection_label(void) {
+    if (global_cfg.architecture_manual)
+        return "manual";
+    const binaryInfo *info = architecture_binary_info();
+    return !info || info->status == BINARY_RAW ? "auto/raw" : "auto";
 }
 
 void architecture_select(size_t index) {
@@ -137,12 +164,13 @@ void architecture_select(size_t index) {
                               architecture_current_name(), architecture_detection_label());
 }
 
-void architecture_jump_to_entry(void) {
+int architecture_jump_to_entry(void) {
     const binaryInfo *info = architecture_binary_info();
-    if (info && info->has_entry && info->entry_offset < global_cfg.num_bytes) {
-        global_cfg.cur_byte = info->entry_offset;
-        switch_mode();
-    }
+    if (!info || !info->has_entry || info->entry_offset >= global_cfg.num_bytes)
+        return 0;
+    global_cfg.cur_byte = info->entry_offset;
+    switch_mode();
+    return 1;
 }
 
 int architecture_region(size_t offset, binaryRegion *region) {

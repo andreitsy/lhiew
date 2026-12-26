@@ -78,7 +78,7 @@ int editor_update_window_size(void) {
     return 1;
 }
 
-void init_editor(void) {
+void init_editor(size_t rows, size_t cols) {
     /* Raw mode was enabled before initialization; retain its restoration data. */
     global_cfg = (editorConfig){
         .disassembler_mode = MODE_LONG_COMPAT_32,
@@ -88,10 +88,6 @@ void init_editor(void) {
         .cur_screencols = 1,
         .orig_termios = global_cfg.orig_termios,
     };
-
-    size_t rows, cols;
-    if (get_window_size(&rows, &cols) == -1)
-        die_safely("getWindowSize");
     editor_resize(rows, cols);
     atexit(free_disassembler_buffer);
 }

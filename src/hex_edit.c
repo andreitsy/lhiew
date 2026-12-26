@@ -48,6 +48,7 @@ static byteChange *changes;
 static size_t change_count;
 static size_t change_capacity;
 static int edit_fd = -1;
+static int preview_only;
 static struct stat baseline;
 
 static int validate_file(void) {
@@ -82,7 +83,7 @@ static void refresh_metadata(void) {
     switch_mode();
 }
 
-int hex_edit_begin(void) {
+static int begin_editing(int preview) {
     if (global_cfg.editing)
         return 1;
     if (!global_cfg.fp || !global_cfg.filename || !global_cfg.file ||
@@ -115,7 +116,7 @@ int hex_edit_begin(void) {
         editor_set_status_message("File changed; reopen before editing");
         return 0;
     }
-    if (!file_backup_ensure(global_cfg.filename, fd)) {
+    if (!preview && !file_backup_ensure(global_cfg.filename, fd)) {
         int saved_errno = errno;
         close(fd);
         editor_set_status_message("Cannot create safe .backup: %s; editing refused", strerror(saved_errno));
@@ -135,12 +136,21 @@ int hex_edit_begin(void) {
         return 0;
     }
     edit_fd = fd;
+    preview_only = preview;
     baseline = opened;
     global_cfg.editing = 1;
     global_cfg.edit_ascii = 0;
     global_cfg.edit_nibble = 0;
     editor_set_status_message("Edit: Tab hex/text, F9 save, Esc exit");
     return 1;
+}
+
+int hex_edit_begin(void) {
+    return begin_editing(0);
+}
+
+int hex_edit_preview(void) {
+    return begin_editing(1);
 }
 
 static size_t find_change(size_t offset) {
@@ -256,6 +266,10 @@ static int save_error(int error) {
 int hex_edit_save(void) {
     if (!global_cfg.editing || edit_fd < 0) {
         editor_set_status_message("Enter hex editing first");
+        return 0;
+    }
+    if (preview_only) {
+        editor_set_status_message("Preview only; changes cannot be saved");
         return 0;
     }
     if (!validate_file())

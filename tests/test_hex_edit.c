@@ -521,6 +521,30 @@ static void test_failed_patch_growth_preserves_pending_edits(void) {
     ASSERT_EQ(disk_byte(100), 7);
 }
 
+static void test_preview_stages_without_backup_and_never_saves(void) {
+    const uint8_t bytes[] = {1, 2, 3}, replacement[] = {9};
+    const hexPatch patch = {1, replacement, sizeof(replacement)};
+    char backup[96];
+    ASSERT(open_bytes(bytes, sizeof(bytes)));
+    snprintf(backup, sizeof(backup), "%s.backup", test_path);
+    ASSERT(hex_edit_preview());
+    ASSERT(hex_edit_patch(&patch, 1));
+    ASSERT_EQ(global_cfg.file[1], 9);
+    ASSERT_EQ(hex_edit_dirty_count(), 1u);
+    ASSERT(!hex_edit_save());
+    ASSERT_EQ(disk_byte(1), 2);
+    ASSERT_EQ(write_calls, 0);
+    ASSERT_NE(access(backup, F_OK), 0);
+    /* Editing after a preview is an ordinary session again. */
+    hex_edit_cancel();
+    ASSERT_EQ(global_cfg.file[1], 2);
+    ASSERT(hex_edit_begin());
+    ASSERT_EQ(access(backup, F_OK), 0);
+    ASSERT(hex_edit_patch(&patch, 1));
+    ASSERT(hex_edit_save());
+    ASSERT_EQ(disk_byte(1), 9);
+}
+
 int main(void) {
     printf("test_hex_edit:\n");
     RUN_TEST(test_private_edits_save_only_changed_bytes);
@@ -544,6 +568,7 @@ int main(void) {
     RUN_TEST(test_overlapping_patches_preserve_sorted_edits);
     RUN_TEST(test_reedit_after_failed_sync_preserves_original_until_retry);
     RUN_TEST(test_failed_patch_growth_preserves_pending_edits);
+    RUN_TEST(test_preview_stages_without_backup_and_never_saves);
     cleanup();
     TEST_REPORT();
 }

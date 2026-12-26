@@ -7,6 +7,8 @@
    Save failures retain pending edits, but writes already made are not rolled back.
    Cancel reloads the current disk contents; on reload failure editing stays open. */
 int hex_edit_begin(void);
+/* Begin with the same checks but no backup: edits can be staged, never saved. */
+int hex_edit_preview(void);
 /* Before reading mapped bytes, detect external replacement/truncation while
    editing. Returns one outside an edit session or when the file is unchanged. */
 int hex_edit_check_file(void);

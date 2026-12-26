@@ -7,7 +7,10 @@
 
 int main(int argc, char *argv[]) {
     enable_raw_mode();
-    init_editor();
+    size_t rows, cols;
+    if (get_window_size(&rows, &cols) == -1)
+        die_safely("getWindowSize");
+    init_editor(rows, cols);
     if (argc >= 2) {
         open_file_to_view(argv[1]);
         switch_mode();

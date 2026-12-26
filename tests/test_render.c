@@ -477,6 +477,35 @@ static void test_long_prompts_scroll_and_sanitize_input(void) {
     free(global_cfg.disassembler_buffer);
 }
 
+static void test_rows_highlight_only_the_given_cursor(void) {
+    const uint8_t data[] = "0123456789abcdef";
+    ASSERT(setup_file_data(data, 16));
+    global_cfg.cur_screencols = 8;
+    /* The view's own cursor must not leak into a row drawn without one. */
+    global_cfg.cur_byte = 5;
+    const disassemblerRow instruction = {5, 7, 5, "nop"};
+    append_buffer ab = ABUF_INIT;
+    draw_hex_at(&ab, 5, 3, NO_CURSOR);
+    draw_instruction(&ab, &instruction, NO_CURSOR);
+    draw_text_at(&ab, 5, 3);
+    append_to_buffer(&ab, "", 1);
+    ASSERT_STR_EQ(ab.buffer,
+                  "00000005  35 36 37                 |567     |"
+                  "00000005  3536                            nop567");
+    free_append_buffer(&ab);
+
+    draw_hex_at(&ab, 5, 3, 6);
+    append_to_buffer(&ab, "", 1);
+    ASSERT_STR_EQ(ab.buffer, "00000005  35 \x1b[7m36\x1b[m 37 "
+                             "                |5\x1b[7m6\x1b[m7     |");
+    free_append_buffer(&ab);
+    draw_instruction(&ab, &instruction, 6);
+    append_to_buffer(&ab, "", 1);
+    ASSERT(strstr(ab.buffer, "\x1b[7mnop\x1b[m") != NULL);
+    free_append_buffer(&ab);
+    teardown();
+}
+
 int main(void) {
     printf("test_render:\n");
     RUN_TEST(test_draw_row_text_printable);
@@ -494,5 +523,6 @@ int main(void) {
     RUN_TEST(test_status_and_messages_sanitize_control_bytes);
     RUN_TEST(test_edit_cursor_and_prompts_fit_after_resize);
     RUN_TEST(test_long_prompts_scroll_and_sanitize_input);
+    RUN_TEST(test_rows_highlight_only_the_given_cursor);
     TEST_REPORT();
 }

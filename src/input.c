@@ -18,6 +18,38 @@ int editor_hex_digit(int key) {
     return -1;
 }
 
+int editor_parse_hex(const char *text, size_t length, uint8_t *bytes,
+                     size_t capacity, size_t *count) {
+    int high = -1;
+    size_t parsed = 0;
+    *count = 0;
+    for (size_t i = 0; i < length; ++i) {
+        unsigned char c = (unsigned char)text[i];
+        if (c == ' ' || c == '\t') {
+            /* A separator may only fall between complete bytes. */
+            if (high >= 0)
+                return 0;
+            continue;
+        }
+        int digit = editor_hex_digit(c);
+        if (digit < 0)
+            return 0;
+        if (high < 0) {
+            high = digit;
+            continue;
+        }
+        if (parsed == capacity)
+            return 0;
+        bytes[parsed++] = (uint8_t)(high << 4 | digit);
+        high = -1;
+    }
+    /* A trailing single digit is an incomplete byte, not a one-nibble value. */
+    if (high >= 0)
+        return 0;
+    *count = parsed;
+    return 1;
+}
+
 int editor_prompt_key(char *text, size_t *length, size_t capacity, int key) {
     if (!text || !length || !capacity)
         return 0;
@@ -220,7 +252,7 @@ void editor_move_cursor(int key) {
     switch_mode();
 }
 
-static void change_mode(editorMode mode) {
+void editor_change_mode(editorMode mode) {
     global_cfg.mode = mode;
     if (mode == DISASSEMBLER_MODE && !global_cfg.cur_byte)
         architecture_jump_to_entry();
@@ -293,29 +325,41 @@ static void open_goto_prompt(void) {
     global_cfg.statusmsg[0] = '\0';
 }
 
+int editor_goto(const char *text, size_t length) {
+    size_t start = length > 1 && text[0] == '0' && (text[1] == 'x' || text[1] == 'X') ? 2 : 0;
+    size_t offset = 0;
+    int valid = length > start;
+    for (size_t i = start; valid && i < length; ++i) {
+        int digit = editor_hex_digit((unsigned char)text[i]);
+        if (digit < 0 || offset > (SIZE_MAX - (size_t)digit) / 16)
+            valid = 0;
+        else
+            offset = offset * 16 + (size_t)digit;
+    }
+    if (!valid || offset > global_cfg.num_bytes) {
+        editor_set_status_message("Invalid offset; enter hex from 0 to %zx", global_cfg.num_bytes);
+        return 0;
+    }
+    global_cfg.cur_byte = offset;
+    switch_mode();
+    return 1;
+}
+
+int editor_goto_entry(void) {
+    if (architecture_jump_to_entry())
+        return 1;
+    editor_set_status_message("No entry point in this file");
+    return 0;
+}
+
 static void goto_keypress(int key) {
     if (key == '\x1b') {
         global_cfg.goto_prompt = 0;
     } else if (key == '\r' || key == '\n') {
-        const char *input = global_cfg.goto_input;
-        size_t start = input[0] == '0' && (input[1] == 'x' || input[1] == 'X') ? 2 : 0;
-        size_t offset = 0;
-        int valid = global_cfg.goto_length > start;
-        for (size_t i = start; valid && i < global_cfg.goto_length; ++i) {
-            int digit = editor_hex_digit((unsigned char)input[i]);
-            if (digit < 0 || offset > (SIZE_MAX - (size_t)digit) / 16)
-                valid = 0;
-            else
-                offset = offset * 16 + (size_t)digit;
-        }
-        if (!valid || offset > global_cfg.num_bytes) {
-            editor_set_status_message("Invalid offset; enter hex from 0 to %zx", global_cfg.num_bytes);
+        if (!editor_goto(global_cfg.goto_input, global_cfg.goto_length))
             return;
-        }
         global_cfg.goto_prompt = 0;
         global_cfg.statusmsg[0] = '\0';
-        global_cfg.cur_byte = offset;
-        switch_mode();
     } else if (editor_hex_digit(key) >= 0 || key == 'x' || key == 'X' ||
                key == 127 || key == CTRL_KEY('h') || key == CTRL_KEY('u')) {
         if (editor_prompt_key(global_cfg.goto_input, &global_cfg.goto_length,
@@ -447,7 +491,7 @@ void editor_process_keypress(void) {
                 global_cfg.edit_nibble = 0;
                 if (global_cfg.cur_byte == global_cfg.num_bytes && global_cfg.num_bytes)
                     global_cfg.cur_byte--;
-                change_mode(HEX_MODE);
+                editor_change_mode(HEX_MODE);
             }
             break;
         case F5_KEY:
@@ -468,26 +512,20 @@ void editor_process_keypress(void) {
             search_repeat(1);
             break;
         case CTRL_KEY('m'):
-            change_mode(global_cfg.mode == 0 ? DISASSEMBLER_MODE : global_cfg.mode - 1);
+            editor_change_mode(global_cfg.mode == 0 ? DISASSEMBLER_MODE : global_cfg.mode - 1);
             break;
         case 'm':
-            change_mode((global_cfg.mode + 1) % 3);
+            editor_change_mode((global_cfg.mode + 1) % 3);
             break;
         case SHIFT_F1:
         case 'a':
             global_cfg.architecture_menu = 1;
             global_cfg.architecture_choice = architecture_current_profile();
             break;
-        case 'e': {
-            const binaryInfo *info = architecture_binary_info();
-            if (info && info->has_entry) {
-                architecture_jump_to_entry();
-                change_mode(DISASSEMBLER_MODE);
-            } else {
-                editor_set_status_message("No entry point in this file");
-            }
+        case 'e':
+            if (editor_goto_entry())
+                editor_change_mode(DISASSEMBLER_MODE);
             break;
-        }
         case 'o': {
             if (global_cfg.architecture != ARCH_X86) {
                 editor_set_status_message("Use a / Shift-F1 to select architecture");
