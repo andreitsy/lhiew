@@ -88,5 +88,5 @@ int open_file(const char *filename) {
 
 void open_file_to_view(const char *filename) {
     if (!open_file(filename))
-        die_safely(filename);
+        die_safely(errno == EINVAL ? "Cannot map regular file" : filename);
 }
