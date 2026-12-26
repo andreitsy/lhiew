@@ -238,7 +238,8 @@ ctest --test-dir build --output-on-failure
 ```
 
 Release enables GCC `-Ofast`, or Clang's equivalent
-`-O3 -ffast-math -fstrict-aliasing`. Warnings are errors for LHiew and its C tests.
+`-O3 -ffast-math -fstrict-aliasing`. GCC Release builds also use link-time
+optimization. Warnings are errors for LHiew and its C tests.
 For Debug, sanitizers, or standards-preserving Release optimization, see
 [the build options](docs/development.md#build-and-test).
 

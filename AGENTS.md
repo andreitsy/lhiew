@@ -22,7 +22,8 @@ directory for command-line work.
 
 `lhiew_options` shares strict first-party warnings, including conversions,
 prototypes, format strings, shadowing and `-Werror`. Release uses GCC `-Ofast`
-or Clang's documented equivalent. `LHIEW_SANITIZERS=ON` enables ASan/UBSan.
+or Clang's documented equivalent; GCC Release also uses LTO for first-party code.
+`LHIEW_SANITIZERS=ON` enables ASan/UBSan.
 See [development.md](docs/development.md) for the full build matrix and options.
 Keep these policies out of vendored targets. There is no formatter configuration.
 

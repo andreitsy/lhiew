@@ -7,6 +7,7 @@ set(CMAKE_C_EXTENSIONS OFF)
 
 option(LHIEW_WARNINGS_AS_ERRORS "Treat LHiew compiler warnings as errors" ON)
 option(LHIEW_FAST_RELEASE "Use aggressive optimization in Release builds" ON)
+option(LHIEW_LTO "Use link-time optimization in GCC Release builds" ON)
 option(LHIEW_SANITIZERS "Enable address and undefined-behavior sanitizers" OFF)
 
 # Share first-party policy without imposing warnings on vendored decoders.
@@ -64,6 +65,19 @@ add_subdirectory(deps/capstone)
 # Third-party headers contain extensions such as the high-bit cs_mode enum.
 set_property(TARGET capstone_static PROPERTY INTERFACE_SYSTEM_INCLUDE_DIRECTORIES
     "${CMAKE_CURRENT_SOURCE_DIR}/deps/capstone/include")
+
+# --- Link-time optimization ---
+# Set after the vendored targets, so it covers only LHiew's own code. Rendering
+# gains most: it appends every cell through a call into append_buffer.c.
+if(LHIEW_LTO AND CMAKE_C_COMPILER_ID STREQUAL "GNU")
+    include(CheckIPOSupported)
+    check_ipo_supported(RESULT LHIEW_LTO_SUPPORTED LANGUAGES C)
+    if(LHIEW_LTO_SUPPORTED)
+        set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
+    else()
+        message(STATUS "This GCC has no link-time optimization support; building without it")
+    endif()
+endif()
 
 # --- Core library (everything except main) ---
 add_library(lhiew_core STATIC
