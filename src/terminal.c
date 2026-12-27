@@ -137,6 +137,14 @@ int editor_read_key(void) {
             return ALT_N;
         if (introducer == 'N')
             return SHIFT_ALT_N;
+        if (introducer == 'i' || introducer == 'I')
+            return ALT_I;
+        if (introducer == '?')
+            return ALT_QUESTION;
+        if (introducer == 's')
+            return ALT_S;
+        if (introducer == 'S')
+            return SHIFT_ALT_S;
         if (introducer != '[' && introducer != 'O')
             return 0;
         char seq[32];
@@ -166,6 +174,8 @@ int editor_read_key(void) {
             (introducer == 'O' && !strcmp(seq, "3Q"))) return ALT_F2;
         if ((introducer == 'O' && !strcmp(seq, "R")) ||
             (introducer == '[' && !strcmp(seq, "13~"))) return F3_KEY;
+        if ((introducer == 'O' && !strcmp(seq, "S")) ||
+            (introducer == '[' && !strcmp(seq, "14~"))) return F4_KEY;
         if (introducer == '[') {
             if (!strcmp(seq, "15~")) return F5_KEY;
             if (!strcmp(seq, "15;5~") || !strcmp(seq, "15^")) return CTRL_F5;
@@ -199,6 +209,12 @@ int editor_read_key(void) {
             if (!strcmp(seq, "27;3;110~") || !strcmp(seq, "110;3u")) return ALT_N;
             if (!strcmp(seq, "27;4;78~") || !strcmp(seq, "27;4;110~") ||
                 !strcmp(seq, "78;4u") || !strcmp(seq, "110;4u")) return SHIFT_ALT_N;
+            if (!strcmp(seq, "27;3;105~") || !strcmp(seq, "105;3u")) return ALT_I;
+            if (!strcmp(seq, "27;3;63~") || !strcmp(seq, "63;3u") ||
+                !strcmp(seq, "27;4;63~") || !strcmp(seq, "63;4u")) return ALT_QUESTION;
+            if (!strcmp(seq, "27;3;115~") || !strcmp(seq, "115;3u")) return ALT_S;
+            if (!strcmp(seq, "27;4;83~") || !strcmp(seq, "27;4;115~") ||
+                !strcmp(seq, "83;4u") || !strcmp(seq, "115;4u")) return SHIFT_ALT_S;
         }
         if (!strcmp(seq, "H")) return HOME_KEY;
         if (!strcmp(seq, "F")) return END_KEY;

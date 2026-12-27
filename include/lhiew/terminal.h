@@ -15,6 +15,7 @@ enum editorKey {
     CTRL_F2,
     ALT_F2,
     F3_KEY,
+    F4_KEY,
     F5_KEY,
     CTRL_F5,
     F6_KEY,
@@ -54,6 +55,10 @@ enum editorKey {
     ALT_F8,
     CTRL_LEFT,
     CTRL_RIGHT,
+    ALT_I,
+    ALT_QUESTION,
+    ALT_S,
+    SHIFT_ALT_S,
 };
 
 _Noreturn void die_safely(const char *s);

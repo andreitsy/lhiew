@@ -42,8 +42,9 @@ same edits.
 | Terminal width | `--width` |
 | Architecture: `Shift-F1`, `a`, `o` | `disasm --arch ID` |
 | x86 syntax toggle: `i` (in Disassembler mode) | `disasm --syntax intel` or `--syntax att` |
-| Search: `F7`, `s`, then `Tab` for text | `search --hex`, `search --text` |
+| Search: `F7`, `s`, `Tab` text, `F4` scope, `F6`/`Alt-I` case, `Alt-?` `??`, `Alt-S`/`Shift-Alt-S` yank | `search --hex`, `search --text`, `--ignore-case` |
 | Repeat a search: `n`, `N`, `Shift-F7` | `search` lists every match; `--backward` reverses the order |
+| Search and replace | `replace --hex`/`--text` with `--replace-hex`/`--replace-text` |
 | Extract strings: `Alt-F6`, `Tab`, `f`/`/` | `strings --min-len`, `strings --utf16`, `strings --filter` |
 | Executable browser: `F8`, `b`, then `Tab` | `imports`, `headers` |
 | Bytes of a record: `Enter` in the browser | `hex --offset` with the record's offset |
@@ -85,6 +86,7 @@ there may be no further match from `next_offset` on.
 | `strings` | `rows`, each with `offset`, `length`, `byte_length`, `encoding` (`ascii` or `utf16le`), `text`; `next_offset` |
 | `imports`, `headers` | `format`, `status`, `message`; `rows`, each with `offset`, `length`, `kind`, `text`, `editable` and, for imports, `name` or `ordinal` |
 | `patch`, `edit-import`, `crypt`, `fill` | `before` and `after` rows, `changed` bytes, `saved` |
+| `replace` | `before` and `after` rows, `matches`, `changed` bytes, `saved` |
 | `extract` | `offset`, `count`, `output`, `dest_offset` (`0x...` or `"append"`), `written` |
 | `calc` | `hex`, `unsigned`, `signed`, `octal`, `binary` |
 
@@ -118,7 +120,7 @@ With `--json` there is no note; `detected` in `info` names the format. `imports`
 
 ## Editing
 
-`patch`, `edit-import`, `crypt`, and `fill` follow the rules of [hex editing](hex-editing.md) and
+`patch`, `edit-import`, `crypt`, `fill`, and `replace` follow the rules of [hex editing](hex-editing.md) and
 [import editing](executable-imports.md): they overwrite bytes, never change the
 file size, and first save the original as `FILE.backup`, keeping a backup that is
 already there. `--dry-run` makes the same checks and prints the same rows, but
@@ -166,6 +168,17 @@ lhiew fill a.out --offset 0x78 --count 10 --nop --dry-run
 lhiew fill data.bin --offset 0x0 --count 16 --hex "de ad"
 ```
 
+`replace` finds non-overlapping occurrences of a `--hex` (supporting `??`
+single-byte wildcards) or `--text` pattern starting at `--offset` (default `0`),
+optionally case-insensitively (`--ignore-case`) and bounded by `--count`
+replacements, and overwrites each match with equal-length `--replace-hex` or
+`--replace-text` bytes:
+
+```sh
+lhiew replace app.bin --text "DEBUG" --replace-text "RELSE" --ignore-case --dry-run
+lhiew replace app.bin --hex "90 ?? 90" --replace-hex "90 90 90" --count 2
+```
+
 Repeating an edit is safe: bytes that already hold the new value do not count as
 changed.
 
@@ -174,7 +187,7 @@ changed.
 | Status | Meaning |
 |---|---|
 | 0 | Success |
-| 1 | `search` found nothing |
+| 1 | `search` or `replace` found nothing |
 | 2 | An error, explained in one line on stderr |
 
 After an error nothing is printed on stdout, except that `imports` and `headers`

@@ -308,6 +308,52 @@ class SearchTests(CliTestCase):
         self.assertEqual(self.json("search", path, "--text", "x", status=1),
                          {"rows": [], "next_offset": None})
 
+    def test_search_ignore_case_and_wildcards(self):
+        self.path = self.file(b"HeLLo\x00\x01\xaa\x03hello\x00\x01\xbb\x03HELLO")
+        self.assertEqual(self.offsets("--text", "hello"), [9])
+        self.assertEqual(self.offsets("--text", "hello", "--ignore-case"), [0, 9, 18])
+        self.assertEqual(self.offsets("--hex", "00 01 ?? 03"), [5, 14])
+        self.assertEqual(self.offsets("--hex", "00 01 ?? 03", "--backward"), [14, 5])
+
+    def test_replace_dry_run_save_wildcards_and_errors(self):
+        data = b"Foo bar FOO baz foo!"
+        path = self.file(data)
+
+        # Dry-run leaves file and backup untouched
+        preview = self.json("replace", path, "--text", "foo", "--replace-text", "QUX",
+                            "--ignore-case", "--count", "2", "--dry-run")
+        self.assertEqual(path.read_bytes(), data)
+        self.assertFalse(Path(f"{path}.backup").exists())
+        self.assertEqual((preview["matches"], preview["changed"], preview["saved"]), (2, 6, False))
+
+        # Save replacement with backup
+        saved = self.json("replace", path, "--text", "foo", "--replace-text", "QUX",
+                          "--ignore-case", "--count", "2")
+        self.assertEqual((saved["matches"], saved["changed"], saved["saved"]), (2, 6, True))
+        self.assertEqual(path.read_bytes(), b"QUX bar QUX baz foo!")
+        self.assertEqual(Path(f"{path}.backup").read_bytes(), data)
+
+        # Wildcard hex replace with --offset
+        wres = self.json("replace", path, "--offset", "0xc",
+                         "--hex", "66 ?? 6f", "--replace-hex", "45 4e 44")
+        self.assertEqual((wres["matches"], wres["saved"]), (1, True))
+        self.assertEqual(path.read_bytes(), b"QUX bar QUX baz END!")
+
+        # No match returns exit status 1 and valid JSON
+        nomatch = self.json("replace", path, "--text", "NONE", "--replace-text", "XXXX", status=1)
+        self.assertEqual((nomatch["matches"], nomatch["changed"], nomatch["saved"]), (0, 0, False))
+
+        # Validation errors leave untouched file clean
+        untouched = self.file(b"abcdef", "untouched.bin")
+        self.assertIn("must match pattern length",
+                      self.error("replace", untouched, "--text", "abc", "--replace-text", "xy"))
+        self.assertIn("either --hex or --text",
+                      self.error("replace", untouched, "--replace-text", "xyz"))
+        self.assertIn("either --replace-hex or --replace-text",
+                      self.error("replace", untouched, "--text", "abc"))
+        self.assertEqual(untouched.read_bytes(), b"abcdef")
+        self.assertFalse(Path(f"{untouched}.backup").exists())
+
 
 class LargeFileTests(CliTestCase):
     """Files are read through small windows, whatever their size."""
@@ -729,7 +775,7 @@ class InvocationTests(CliTestCase):
                  (("search", ELF), "either --hex or --text"),
                  (("search", ELF, "--hex", "00", "--text", "a"), "either --hex or --text"),
                  (("search", ELF, "--hex", "4"), "complete hex byte pairs"),
-                 (("search", ELF, "--text", "a" * 65), "longer than 64 bytes"),
+                 (("search", ELF, "--text", "a" * 513), "longer than 512 bytes"),
                  (("hex", "missing.bin"), "cannot open 'missing.bin': No such file"),
                  (("hex", self.directory), "Not a regular file"),
                  (("hexx", ELF), "'hexx' is not a command"),

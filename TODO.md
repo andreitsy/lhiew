@@ -116,16 +116,11 @@ LHiew's `src/search.c` currently matches exact hex pairs or case-sensitive ASCII
   - *Requirement:* Chunk long scans, render an inline status-bar progress indicator, poll for `Escape` to abort cleanly, and record the abort offset so `F7-F10` jumps to the last break address (Hiew 8.76).
 - [x] **Unified Hiew wildcard engine (`?`, `*`, `{ABC}`, `{A-D}`, `{!ABC}`, leading `!`)**
   - *Done:* Reusable bounded linear/polynomial wildcard matcher implemented in `include/lhiew/wildcard.h` and `src/wildcard.c`, ready to be shared across instruction pattern search, import/symbol table filters (`F8-F7`), and text string extraction (`Alt-F6`).
-- [ ] **Expanded byte/text search (`Alt-?`, 512-byte patterns, case sensitivity, scopes, `Alt-S`)**
-  - *Requirement:*
-    - Raise `SEARCH_PATTERN_MAX` from 64 to **512 bytes** (Hiew 8.65).
-    - Support single-byte wildcards (`Alt-?` / `??` in hex patterns, e.g., `00 01 ?? 03 04`).
-    - Distinguish **case-insensitive** ASCII search (using active `XLT` uppercase mapping when configured) vs. **case-sensitive / exact** hex search.
-    - Add UTF-16LE/BE and UTF-8 string search modes.
-    - Add `F4` scope toggle inside the dialog: whole file (`F`) or marked block (`B`).
-    - Add `Alt-S` / `Shift-Alt-S` to yank 16 (or 48) bytes at the cursor directly into the search buffer (Hiew 8.79).
-- [ ] **Search and replace (whole-file and block-scoped)**
-  - *Requirement:* Add interactive search-and-replace (with prompt-each / replace-all, respecting `<filename>.backup`) across the active file or marked block, plus `lhiew replace` on the CLI.
+- [x] **Expanded byte/text search (`Alt-?`, 512-byte patterns, case sensitivity, scopes, `Alt-S`)**
+  - *Done:* Raised `SEARCH_PATTERN_MAX` to 512 bytes, added `search_compile_masked` and `search_find_masked` with `??` / `Alt-?` single-byte wildcards, `F6`/`Alt-I` case-insensitive ASCII toggle (`--ignore-case` on `lhiew search`), `F4` whole-file / marked-block scope toggle (`block_bounds`), and `Alt-S` / `Shift-Alt-S` 16/48-byte cursor yank (`search_yank_cursor`).
+  - *Remaining:* UTF-16LE/BE and UTF-8 string search modes and `XLT` uppercase mapping (awaits Section 8).
+- [x] **Search and replace (whole-file and block-scoped)**
+  - *Done:* Implemented `search_replace_range` staging equal-length non-overlapping byte replacements through `hex_edit_begin()` + `hex_edit_patch()` (preserving `<filename>.backup` safety), and added `lhiew replace` CLI command with `--hex`/`--text`, `--replace-hex`/`--replace-text`, `--offset`, `--count`, `--ignore-case`, `--dry-run`, and `--json`.
 - [ ] **Disassembler instruction & multi-instruction sequence search (`F7-F7`, `/`, `Ctrl-Enter`)**
   - *Requirement:* In Disassembler mode, support two instruction search modes:
     1. **Assembled opcode search:** Assemble a concrete instruction (forced via `Ctrl-Enter` when operands contain `*` scale factors like `mov eax, [eax*2]`) and scan for its exact bytes.

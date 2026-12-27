@@ -15,7 +15,7 @@
 #define SCREENCOLS_MIN     24
 #define SCREENROWS_MIN     5
 /* Longest byte pattern a search accepts; the typed form needs twice the room. */
-#define SEARCH_PATTERN_MAX  64
+#define SEARCH_PATTERN_MAX  512
 #define BOOKMARK_COUNT      8
 #define BOOKMARK_MODE_COUNT 3
 #define CALC_INPUT_MAX      256
@@ -144,9 +144,13 @@ typedef struct editorConfig {
     int               search_prompt;
     int               search_ascii;
     int               search_backward;
+    int               search_ignore_case;
+    int               search_block_only;
+    int               search_has_mask;
     size_t            search_input_length;
     char              search_input[2 * SEARCH_PATTERN_MAX + 1];
     uint8_t           search_pattern[SEARCH_PATTERN_MAX];
+    uint8_t           search_mask[SEARCH_PATTERN_MAX];
     size_t            search_pattern_length;
     int               block_state;
     size_t            block_start;

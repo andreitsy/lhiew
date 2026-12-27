@@ -491,6 +491,12 @@ static void edit_keypress(int key) {
         case CTRL_F7:
             search_find_other_byte(global_cfg.search_backward);
             return;
+        case ALT_S:
+            search_yank_cursor(16);
+            return;
+        case SHIFT_ALT_S:
+            search_yank_cursor(48);
+            return;
         case F8_KEY:
             executable_browser_open();
             return;
@@ -709,6 +715,12 @@ void editor_process_keypress(void) {
             break;
         case CTRL_F7:
             search_find_other_byte(global_cfg.search_backward);
+            break;
+        case ALT_S:
+            search_yank_cursor(16);
+            break;
+        case SHIFT_ALT_S:
+            search_yank_cursor(48);
             break;
         case 'i':
             if (global_cfg.mode == DISASSEMBLER_MODE)

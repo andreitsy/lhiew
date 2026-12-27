@@ -36,12 +36,13 @@
 
 #define FLUSH_SIZE (64 * 1024)
 #define HELP_COLUMNS 78
-#define BIT(option) (1u << (option))
+#define BIT(option) (UINT64_C(1) << (option))
 
 enum { CLI_OK = 0, CLI_NO_MATCH = 1, CLI_ERROR = 2 };
 
 typedef enum cliArgument {
     OPT_OFFSET = 0, OPT_AROUND, OPT_COUNT, OPT_ARCH, OPT_BASE, OPT_SYNTAX, OPT_WIDTH, OPT_HEX, OPT_TEXT,
+    OPT_REPLACE_HEX, OPT_REPLACE_TEXT, OPT_IGNORE_CASE,
     OPT_BACKWARD, OPT_NAME, OPT_ORDINAL, OPT_EXPR, OPT_PROGRAM, OPT_SCRIPT, OPT_XOR,
     OPT_OUTPUT, OPT_DEST_OFFSET, OPT_NOP, OPT_RANDOM,
     OPT_MIN_LEN, OPT_FILTER, OPT_UTF16,
@@ -58,13 +59,16 @@ typedef struct cliOption {
 static const cliOption option_table[OPT_LIMIT] = {
     [OPT_OFFSET] = {"--offset", "OFFSET", "0x hex, 0, Nt dec, +/-rel, .VA, entry/OEP, or end"},
     [OPT_AROUND] = {"--around", "OFFSET", "Center the rows on the instruction holding OFFSET"},
-    [OPT_COUNT] = {"--count", "N", "Bytes, instructions or matches to show"},
+    [OPT_COUNT] = {"--count", "N", "Bytes, instructions, matches or max replacements"},
     [OPT_ARCH] = {"--arch", "ID", "Decode for this architecture, not the detected one"},
     [OPT_BASE] = {"--base", "ADDR", "Rebase disassembly addresses (hex or *ADDR for cursor)"},
     [OPT_SYNTAX] = {"--syntax", "STYLE", "x86 disassembly syntax: att (default) or intel"},
     [OPT_WIDTH] = {"--width", "N", "Terminal width in columns, or unit width (1, 2, 4, 8) for crypt"},
-    [OPT_HEX] = {"--hex", "BYTES", "Hexadecimal byte pairs, such as \"de ad be ef\""},
+    [OPT_HEX] = {"--hex", "BYTES", "Hex byte pairs (or ?? wildcard in search/replace)"},
     [OPT_TEXT] = {"--text", "TEXT", "The bytes of TEXT, without escape sequences"},
+    [OPT_REPLACE_HEX] = {"--replace-hex", "BYTES", "Replacement hex byte pairs (equal length to pattern)"},
+    [OPT_REPLACE_TEXT] = {"--replace-text", "TEXT", "Replacement literal text (equal length to pattern)"},
+    [OPT_IGNORE_CASE] = {"--ignore-case", NULL, "Match ASCII letters case-insensitively"},
     [OPT_BACKWARD] = {"--backward", NULL, "Search toward offset 0, by default from the end"},
     [OPT_NAME] = {"--name", "NAME", "New import name, exactly as long as the old one"},
     [OPT_ORDINAL] = {"--ordinal", "N", "New import ordinal, in decimal"},
@@ -95,7 +99,7 @@ typedef struct cliCommand {
     const char *name;
     int (*run)(const cliOptions *options);
     editorMode mode;
-    unsigned options;
+    uint64_t options;
     size_t count;                /* Default --count; zero without that option. */
     const char *help;
 } cliCommand;
@@ -325,6 +329,7 @@ static int run_search(const cliOptions *options) {
         return report("search needs either --hex or --text");
     if (!search_set_pattern(pattern, strlen(pattern), text != NULL))
         return report_status();
+    global_cfg.search_ignore_case = options->values[OPT_IGNORE_CASE] != NULL;
     if (backward && !options->values[OPT_OFFSET])
         global_cfg.cur_byte = global_cfg.num_bytes;
 
@@ -830,6 +835,124 @@ static int run_fill(const cliOptions *options) {
     return CLI_OK;
 }
 
+static int run_replace(const cliOptions *options) {
+    const char *pat_text = options->values[OPT_TEXT];
+    const char *pat_hex = options->values[OPT_HEX];
+    if ((!pat_text && !pat_hex) || (pat_text && pat_hex))
+        return report("replace needs either --hex or --text");
+    const char *repl_text = options->values[OPT_REPLACE_TEXT];
+    const char *repl_hex = options->values[OPT_REPLACE_HEX];
+    if ((!repl_text && !repl_hex) || (repl_text && repl_hex))
+        return report("replace needs either --replace-hex or --replace-text");
+
+    uint8_t pat[SEARCH_PATTERN_MAX];
+    uint8_t mask[SEARCH_PATTERN_MAX];
+    size_t pat_len = 0;
+    const char *pat_arg = pat_text ? pat_text : pat_hex;
+    if (!search_compile_masked(pat_arg, strlen(pat_arg), pat_text != NULL,
+                               pat, mask, &pat_len))
+        return report(pat_text ? "Text is longer than %d bytes"
+                               : "Enter complete hex byte pairs or ?? (max %d)",
+                      SEARCH_PATTERN_MAX);
+    if (!pat_len)
+        return report("Enter bytes to search for");
+
+    uint8_t repl[SEARCH_PATTERN_MAX];
+    size_t repl_len = 0;
+    const char *repl_arg = repl_text ? repl_text : repl_hex;
+    if (!search_compile(repl_arg, strlen(repl_arg), repl_text != NULL,
+                        repl, &repl_len)) {
+        if (repl_text)
+            return report("Replacement text is longer than %d bytes", SEARCH_PATTERN_MAX);
+        return report("--replace-hex '%s' is not complete byte pairs", repl_arg);
+    }
+    if (!repl_len)
+        return report("Replacement bytes cannot be empty");
+    if (repl_len != pat_len)
+        return report("replacement length (%zu) must match pattern length (%zu)",
+                      repl_len, pat_len);
+
+    size_t range_start = global_cfg.cur_byte;
+    size_t range_end = global_cfg.num_bytes;
+    int ignore_case = options->values[OPT_IGNORE_CASE] != NULL;
+    size_t max_replacements = options->values[OPT_COUNT] ? options->count : 0;
+
+    file_refresh();
+    byteSource file = file_source();
+    hexPatch *matches = NULL;
+    size_t match_count = 0;
+    size_t match_cap = 0;
+    size_t pos = range_start;
+    size_t found = 0;
+    while (pos < range_end && range_end - pos >= pat_len &&
+           (!max_replacements || match_count < max_replacements) &&
+           search_find_masked(&file, pat, mask, pat_len, pos, range_start, range_end,
+                              0, ignore_case, &found)) {
+        if (match_count == match_cap) {
+            size_t next_cap = match_cap ? match_cap * 2 : 16;
+            if (next_cap < match_cap || next_cap > SIZE_MAX / sizeof(*matches)) {
+                free(matches);
+                return report("too many matches");
+            }
+            hexPatch *grown = realloc(matches, next_cap * sizeof(*matches));
+            if (!grown) {
+                free(matches);
+                return report("not enough memory");
+            }
+            matches = grown;
+            match_cap = next_cap;
+        }
+        matches[match_count++] = (hexPatch){found, repl, repl_len};
+        pos = found + pat_len;
+    }
+    if (file.failed) {
+        free(matches);
+        return file_report_error() ? report_status() : report("cannot read file");
+    }
+    if (!match_count) {
+        free(matches);
+        if (json)
+            put_text("{\"before\":[],\"after\":[],\"matches\":0,\"changed\":0,\"saved\":false}\n");
+        else
+            report("Pattern not found");
+        return CLI_NO_MATCH;
+    }
+
+    int dry_run = options->values[OPT_DRY_RUN] != NULL;
+    if (!(dry_run ? hex_edit_preview() : hex_edit_begin())) {
+        free(matches);
+        return report_status();
+    }
+
+    begin_rows("{\"before\":");
+    put_patches(matches, match_count, '-');
+
+    size_t replaced = 0;
+    if (!search_replace_range(range_start, range_end, pat, mask, pat_len,
+                              repl, repl_len, ignore_case, max_replacements, &replaced)) {
+        free(matches);
+        return report_status();
+    }
+
+    begin_rows("\n],\"after\":");
+    put_patches(matches, match_count, '+');
+    free(matches);
+
+    size_t changed = hex_edit_dirty_count();
+    if (!dry_run && !hex_edit_save())
+        return report_status();
+    if (json)
+        put("\n],\"matches\":%zu,\"changed\":%zu,\"saved\":%s}\n",
+            replaced, changed, dry_run ? "false" : "true");
+    else if (dry_run)
+        put("Dry run: %zu match%s, %zu byte%s would change\n",
+            replaced, replaced == 1 ? "" : "es", changed, changed == 1 ? "" : "s");
+    else
+        put("Replaced %zu occurrence%s (%zu byte%s saved)\n",
+            replaced, replaced == 1 ? "" : "s", changed, changed == 1 ? "" : "s");
+    return CLI_OK;
+}
+
 static int run_strings(const cliOptions *options) {
     size_t min_len = STRINGS_MIN_LENGTH_DEFAULT;
     if (options->values[OPT_MIN_LEN] &&
@@ -890,8 +1013,12 @@ static const cliCommand commands[] = {
      LISTING | BIT(OPT_AROUND) | BIT(OPT_ARCH) | BIT(OPT_BASE) | BIT(OPT_SYNTAX), 32,
      "Show instructions, by default from the entry point"},
     {"search", run_search, HEX_MODE,
-     LISTING | BIT(OPT_HEX) | BIT(OPT_TEXT) | BIT(OPT_BACKWARD), 100,
+     LISTING | BIT(OPT_HEX) | BIT(OPT_TEXT) | BIT(OPT_BACKWARD) | BIT(OPT_IGNORE_CASE), 100,
      "Find bytes or text; each row starts at a match"},
+    {"replace", run_replace, HEX_MODE,
+     EDITING | BIT(OPT_COUNT) | BIT(OPT_HEX) | BIT(OPT_TEXT) |
+     BIT(OPT_REPLACE_HEX) | BIT(OPT_REPLACE_TEXT) | BIT(OPT_IGNORE_CASE), 0,
+     "Find and replace equal-length byte or text occurrences"},
     {"strings", run_strings, HEX_MODE,
      BIT(OPT_OFFSET) | BIT(OPT_COUNT) | BIT(OPT_MIN_LEN) | BIT(OPT_FILTER) |
          BIT(OPT_UTF16) | BIT(OPT_JSON),
@@ -933,9 +1060,18 @@ static int show_help(void) {
              "Commands:\n");
     for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); ++i) {
         put("  %-12s %s\n%-14s", commands[i].name, commands[i].help, "");
-        for (unsigned option = 0; option < OPT_LIMIT; ++option)
-            if (commands[i].options & BIT(option))
+        size_t col = 14;
+        for (unsigned option = 0; option < OPT_LIMIT; ++option) {
+            if (commands[i].options & BIT(option)) {
+                size_t len = strlen(option_table[option].name) + 1;
+                if (col > 14 && col + len > 92) {
+                    put("\n%-14s", "");
+                    col = 14;
+                }
                 put(" %s", option_table[option].name);
+                col += len;
+            }
+        }
         if (commands[i].count)
             put(" (--count %zu)", commands[i].count);
         put_text("\n");
@@ -943,7 +1079,7 @@ static int show_help(void) {
     put_text("\nOptions:\n");
     for (size_t i = 0; i < OPT_LIMIT; ++i) {
         const char *value = option_table[i].value ? option_table[i].value : "";
-        put("  %-13s %-8s %s\n", option_table[i].name, value, option_table[i].help);
+        put("  %-14s %-8s %s\n", option_table[i].name, value, option_table[i].help);
     }
     put_text("\nArchitecture IDs:");
     size_t column = HELP_COLUMNS;
