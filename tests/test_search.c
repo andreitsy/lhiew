@@ -3,6 +3,7 @@
 #include "lhiew/input.h"
 
 #include "test_harness.h"
+#include "test_bytes.h"
 
 #include <string.h>
 
@@ -67,49 +68,125 @@ static void test_compile_enforces_pattern_limit(void) {
 static void test_find_forward_starts_at_offset(void) {
     const uint8_t needle[] = {0x0d, 0x0a};
     size_t found = SIZE_MAX;
-    ASSERT(search_find(sample, sizeof(sample), needle, 2, 0, 0, &found));
+    ASSERT(search_find(memory_source(sample, sizeof(sample)), needle, 2, 0, 0, &found));
     ASSERT_EQ((size_t)1, found);
     /* Starting on a match reports it in place; the caller advances to repeat. */
-    ASSERT(search_find(sample, sizeof(sample), needle, 2, 1, 0, &found));
+    ASSERT(search_find(memory_source(sample, sizeof(sample)), needle, 2, 1, 0, &found));
     ASSERT_EQ((size_t)1, found);
-    ASSERT(search_find(sample, sizeof(sample), needle, 2, 2, 0, &found));
+    ASSERT(search_find(memory_source(sample, sizeof(sample)), needle, 2, 2, 0, &found));
     ASSERT_EQ((size_t)7, found);
-    ASSERT(search_find(sample, sizeof(sample), needle, 2, 8, 0, &found));
+    ASSERT(search_find(memory_source(sample, sizeof(sample)), needle, 2, 8, 0, &found));
     ASSERT_EQ((size_t)12, found);
-    ASSERT(!search_find(sample, sizeof(sample), needle, 2, 13, 0, &found));
+    ASSERT(!search_find(memory_source(sample, sizeof(sample)), needle, 2, 13, 0, &found));
 }
 
 static void test_find_backward_scans_towards_zero(void) {
     const uint8_t needle[] = {0x0d, 0x0a};
     size_t found = SIZE_MAX;
-    ASSERT(search_find(sample, sizeof(sample), needle, 2, sizeof(sample), 1, &found));
+    ASSERT(search_find(memory_source(sample, sizeof(sample)), needle, 2, sizeof(sample), 1, &found));
     ASSERT_EQ((size_t)12, found);
-    ASSERT(search_find(sample, sizeof(sample), needle, 2, 11, 1, &found));
+    ASSERT(search_find(memory_source(sample, sizeof(sample)), needle, 2, 11, 1, &found));
     ASSERT_EQ((size_t)7, found);
-    ASSERT(search_find(sample, sizeof(sample), needle, 2, 6, 1, &found));
+    ASSERT(search_find(memory_source(sample, sizeof(sample)), needle, 2, 6, 1, &found));
     ASSERT_EQ((size_t)1, found);
-    ASSERT(!search_find(sample, sizeof(sample), needle, 2, 0, 1, &found));
+    ASSERT(!search_find(memory_source(sample, sizeof(sample)), needle, 2, 0, 1, &found));
+}
+
+/* As in search.c: how many offsets a search tries at first and at most. */
+#define FIRST_BLOCK ((size_t)4096)
+#define BLOCK ((size_t)256 * 1024)
+
+static uint8_t haystack[2 * BLOCK + 77];
+static size_t unreadable = SIZE_MAX;
+
+static int read_haystack(size_t offset, void *bytes, size_t length) {
+    memcpy(bytes, haystack + offset, length);
+    return unreadable < offset || unreadable - offset >= length;
+}
+
+/* Whether each way to look for the only match, at at, gives the right answer. */
+static int finds_only_match(const uint8_t *pattern, size_t length, size_t at) {
+    byteSource file = {.size = sizeof(haystack), .read = read_haystack};
+    size_t next = SIZE_MAX, previous = SIZE_MAX, other;
+    memcpy(haystack + at, pattern, length);
+    int found = search_find(&file, pattern, length, 0, 0, &next) && next == at &&
+                search_find(&file, pattern, length, SIZE_MAX, 1, &previous) && previous == at &&
+                !search_find(&file, pattern, length, at + 1, 0, &other) &&
+                !(at && search_find(&file, pattern, length, at - 1, 1, &other));
+    memset(haystack + at, 0, length);
+    return found && !file.failed;
+}
+
+static void test_find_joins_blocks(void) {
+    const uint8_t pattern[] = {1, 2, 3, 4, 5, 6, 7, 8, 9};
+    const size_t lengths[] = {1, 2, sizeof(pattern)};
+    for (size_t i = 0; i < sizeof(lengths) / sizeof(lengths[0]); ++i) {
+        size_t length = lengths[i], reach = 2 * length + 2;
+        /* Blocks double in size, from the start or, backward, from the end. */
+        for (size_t edge = 0; edge < sizeof(haystack); edge = 2 * edge + FIRST_BLOCK) {
+            const size_t edges[] = {edge, sizeof(haystack) - edge};
+            for (size_t j = 0; j < 2; ++j) {
+                size_t at = edges[j] > reach ? edges[j] - reach : 0;
+                for (; at <= edges[j] + reach && at + length <= sizeof(haystack); ++at)
+                    ASSERT(finds_only_match(pattern, length, at));
+            }
+        }
+    }
+}
+
+static int find_near_unreadable(size_t at, size_t from, int backward, int *failed) {
+    const uint8_t needle[] = {0x50, 0x4b};
+    byteSource file = {.size = sizeof(haystack), .read = read_haystack};
+    size_t found = SIZE_MAX;
+    unreadable = BLOCK + 5;
+    memcpy(haystack + at, needle, 2);
+    int result = search_find(&file, needle, 2, from, backward, &found) && found == at;
+    memset(haystack + at, 0, 2);
+    unreadable = SIZE_MAX;
+    *failed = file.failed;
+    return result;
+}
+
+static void test_find_stops_at_unreadable_bytes(void) {
+    const size_t bad = BLOCK + 5, end = sizeof(haystack) - 2;
+    int failed;
+    ASSERT(find_near_unreadable(10, 0, 0, &failed));
+    ASSERT(!failed);
+    /* Matches up to the unreadable byte count, wherever a block would end. */
+    for (size_t gap = 2; gap < 40; ++gap) {
+        ASSERT(find_near_unreadable(bad - gap, 0, 0, &failed));
+        ASSERT(find_near_unreadable(bad - 1 + gap, end, 1, &failed));
+        /* One beyond it is neither the next match nor missing. */
+        ASSERT(!find_near_unreadable(bad - 1 + gap, 0, 0, &failed));
+        ASSERT(failed);
+        ASSERT(!find_near_unreadable(bad - gap, end, 1, &failed));
+        ASSERT(failed);
+    }
+    ASSERT(!find_near_unreadable(bad, 0, 0, &failed));
+    ASSERT(failed);
+    ASSERT(!find_near_unreadable(bad - 1, end, 1, &failed));
+    ASSERT(failed);
 }
 
 static void test_find_rejects_impossible_spans(void) {
     const uint8_t needle[] = {0x50, 0x4b};
     size_t found = SIZE_MAX;
     /* A pattern longer than the file can never match at any offset. */
-    ASSERT(!search_find(sample, 1, needle, 2, 0, 0, &found));
-    ASSERT(!search_find(sample, sizeof(sample), needle, 0, 0, 0, &found));
-    ASSERT(!search_find(NULL, sizeof(sample), needle, 2, 0, 0, &found));
+    ASSERT(!search_find(memory_source(sample, 1), needle, 2, 0, 0, &found));
+    ASSERT(!search_find(memory_source(sample, sizeof(sample)), needle, 0, 0, 0, &found));
+    ASSERT(!search_find(NULL, needle, 2, 0, 0, &found));
     /* A forward start past the last candidate offset is not a match. */
-    ASSERT(!search_find(sample, sizeof(sample), needle, 2, sizeof(sample), 0, &found));
+    ASSERT(!search_find(memory_source(sample, sizeof(sample)), needle, 2, sizeof(sample), 0, &found));
 }
 
 static void test_find_locates_single_byte_at_boundaries(void) {
     const uint8_t zero[] = {0x00};
     size_t found = SIZE_MAX;
-    ASSERT(search_find(sample, sizeof(sample), zero, 1, 0, 0, &found));
+    ASSERT(search_find(memory_source(sample, sizeof(sample)), zero, 1, 0, 0, &found));
     ASSERT_EQ((size_t)0, found);
-    ASSERT(search_find(sample, sizeof(sample), zero, 1, sizeof(sample) - 1, 0, &found));
+    ASSERT(search_find(memory_source(sample, sizeof(sample)), zero, 1, sizeof(sample) - 1, 0, &found));
     ASSERT_EQ(sizeof(sample) - 1, found);
-    ASSERT(search_find(sample, sizeof(sample), zero, 1, sizeof(sample) - 1, 1, &found));
+    ASSERT(search_find(memory_source(sample, sizeof(sample)), zero, 1, sizeof(sample) - 1, 1, &found));
     ASSERT_EQ(sizeof(sample) - 1, found);
 }
 
@@ -129,23 +206,22 @@ static void test_find_overlapping_matches_and_extreme_starts(void) {
     const uint8_t data[] = "ababa";
     const uint8_t pattern[] = "aba";
     size_t found = SIZE_MAX;
-    ASSERT(search_find(data, 5, pattern, 3, 1, 0, &found));
+    ASSERT(search_find(memory_source(data, 5), pattern, 3, 1, 0, &found));
     ASSERT_EQ(found, (size_t)2);
-    ASSERT(search_find(data, 5, pattern, 3, 1, 1, &found));
+    ASSERT(search_find(memory_source(data, 5), pattern, 3, 1, 1, &found));
     ASSERT_EQ(found, (size_t)0);
-    ASSERT(search_find(data, 5, pattern, 3, SIZE_MAX, 1, &found));
+    ASSERT(search_find(memory_source(data, 5), pattern, 3, SIZE_MAX, 1, &found));
     ASSERT_EQ(found, (size_t)2);
-    ASSERT(!search_find(data, 5, pattern, 3, SIZE_MAX, 0, &found));
+    ASSERT(!search_find(memory_source(data, 5), pattern, 3, SIZE_MAX, 0, &found));
     ASSERT_EQ(found, (size_t)2);
-    ASSERT(!search_find(data, 5, NULL, 3, 0, 0, &found));
-    ASSERT(!search_find(data, 5, pattern, 3, 0, 0, NULL));
+    ASSERT(!search_find(memory_source(data, 5), NULL, 3, 0, 0, &found));
+    ASSERT(!search_find(memory_source(data, 5), pattern, 3, 0, 0, NULL));
 }
 
 static void test_failed_repeat_retains_selected_direction(void) {
     uint8_t data[] = "ababa";
     RESET_GLOBAL_CFG();
-    global_cfg.file = data;
-    global_cfg.num_bytes = sizeof(data) - 1;
+    view_bytes(data, sizeof(data) - 1);
     global_cfg.screencols = 24;
     memcpy(global_cfg.search_pattern, "aba", 3);
     global_cfg.search_pattern_length = 3;
@@ -165,8 +241,7 @@ static void test_text_prompt_retains_and_corrects_long_hex_input(void) {
     uint8_t data[SEARCH_PATTERN_MAX];
     memset(data, 'a', sizeof(data));
     RESET_GLOBAL_CFG();
-    global_cfg.file = data;
-    global_cfg.num_bytes = sizeof(data);
+    view_bytes(data, sizeof(data));
     global_cfg.screencols = 24;
     search_open_prompt();
     for (size_t i = 0; i < 2 * SEARCH_PATTERN_MAX; ++i)
@@ -216,8 +291,7 @@ static void test_invalid_pattern_keeps_the_previous_one(void) {
 static void test_run_includes_its_start_and_repeat_leaves_it(void) {
     uint8_t data[] = {'P', 'K', '.', 'P', 'K', '.', 'P', 'K'};
     RESET_GLOBAL_CFG();
-    global_cfg.file = data;
-    global_cfg.num_bytes = sizeof(data);
+    view_bytes(data, sizeof(data));
     ASSERT(search_set_pattern("PK", 2, 1));
     ASSERT(search_run(0, 0));
     ASSERT_EQ(global_cfg.cur_byte, (size_t)0);
@@ -241,6 +315,8 @@ int main(void) {
     RUN_TEST(test_compile_enforces_pattern_limit);
     RUN_TEST(test_find_forward_starts_at_offset);
     RUN_TEST(test_find_backward_scans_towards_zero);
+    RUN_TEST(test_find_joins_blocks);
+    RUN_TEST(test_find_stops_at_unreadable_bytes);
     RUN_TEST(test_find_rejects_impossible_spans);
     RUN_TEST(test_find_locates_single_byte_at_boundaries);
     RUN_TEST(test_compile_failure_never_exposes_partial_length);

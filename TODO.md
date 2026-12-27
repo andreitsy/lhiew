@@ -13,7 +13,7 @@ Before listing missing work, note the Hiew VIII headline areas LHiew already cov
 - **Three core views:** Text, Hex, and Disassembler modes with live terminal resize handling (`24x5` minimum) and centered instruction paging.
 - **Multi-architecture disassembly:** x86 real16/prot16/32/64 (including SSE4.2, AVX/AVX2/AVX-512, FMA, `RDRAND`/`RDSEED`, and x87 FPU via Zydis, formatted in AT&T syntax) plus ARM, Thumb/Thumb-2, AArch64, RISC-V, MIPS, PowerPC, SPARC, SystemZ, M68K, eBPF, SuperH, TriCore, XCore, TMS320C64x, 6809, and 6502 via Capstone 5.0.9.
 - **Container detection for disassembly:** Bounded, zero-heap header detection and entry/region address mapping for ELF32/64 (LE & BE), PE32/PE32+, TE/TE64, thin Mach-O 32/64 (LE & BE), DOS MZ, and primary i386 NLM v4.
-- **In-place byte & import overwrite editing:** Demand-paged private `mmap` editing with sparse-aware `<filename>.backup` protection, dirty-range positioned writes on `F9` save, and an `F8` browser supporting PE32/PE32+, NE, LE/LX, and i386 NLM v4 headers/regions and fixed-width import name/ordinal edits.
+- **In-place byte & import overwrite editing:** Windowed reads with pending edits laid over them, sparse-aware `<filename>.backup` protection, dirty-range positioned writes on `F9` save, and an `F8` browser supporting PE32/PE32+, NE, LE/LX, and i386 NLM v4 headers/regions and fixed-width import name/ordinal edits.
 - **Non-interactive CLI (`lhiew COMMAND FILE`):** Scriptable commands (`info`, `text`, `hex`, `disasm`, `search`, `imports`, `headers`, `patch`, `edit-import`) with `--json` and `--dry-run` calling the exact viewer logic.
 
 ### Architectural Rules for Every Item Below
@@ -28,11 +28,11 @@ Per [AGENTS.md](AGENTS.md), every feature added from this list must:
 
 ## 1. Large-File Streaming & Block Devices
 
-LHiew currently maps the opened regular file (`S_ISREG`) as a single whole-file `mmap` (`src/file_buffer.c`).
+LHiew reads the opened regular file (`S_ISREG`) with `pread` through a fixed number of small windows (`src/file_buffer.c`), so files need not fit in memory or in the address space.
 
-- [ ] **Windowed / chunked file I/O beyond virtual address space**
-  - *Gap:* Whole-file `mmap` fails if a file exceeds available virtual address space (e.g., 32-bit hosts or extreme sparse/device sizes), and dirty COW pages stay resident until exit or discard.
-  - *Requirement:* Add a paged/sliding window buffer abstraction behind file reads and pending edits so arbitrarily large files and block streams can be viewed, searched, and edited with bounded resident memory.
+- [x] **Windowed / chunked file I/O beyond virtual address space**
+  - *Done:* Viewing, searching, parsing and editing go through `file_buffer`; pending edits are records laid over what is read. See [docs/hex-editing.md](docs/hex-editing.md#storage-conflicts-and-limits).
+  - *Remaining limit:* Offsets are `size_t`, so a 32-bit build still refuses files of 4 GiB and more.
 - [ ] **Physical and logical drive viewing & editing (`Alt-F3` Device menu)**
   - *Gap:* `file_size()` in `src/file_buffer.c` rejects non-regular files (`!S_ISREG(st->st_mode)`), preventing inspection of `/dev/sdX`, `/dev/nvme*`, `/dev/loop*`, or logical partitions.
   - *Requirement:* Support `S_ISBLK` block devices on Linux using `ioctl(fd, BLKGETSIZE64, &bytes)` and aligned `pread`/`pwrite` or windowed mappings. Provide a Linux device picker (`Alt-F3`, enumerating `/sys/block` / `/proc/partitions` when permitted). Define explicit safety semantics for writable devices (full-disk `<dev>.backup` is infeasible; require explicit user confirmation and journaled undo/rollback records for modified sectors instead).

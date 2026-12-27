@@ -1,5 +1,6 @@
 #include "lhiew/executable.h"
 #include "test_harness.h"
+#include "test_bytes.h"
 
 typedef struct linearFixture {
     uint8_t bytes[0x2400];
@@ -115,7 +116,7 @@ static void test_linear_names_ordinals_and_wrappers(void) {
                 linearFixture f;
                 make_fixture(&f, lx, mz, width);
                 executableInfo info = {0};
-                executable_parse(f.bytes, f.size, &info);
+                executable_parse(memory_source(f.bytes, f.size), &info);
                 ASSERT_EQ(info.status, EXE_OK);
                 ASSERT_STR_EQ(info.format, lx ? "LX" : "LE");
                 executableRow *header = find_row(&info, EXE_HEADER, 0);
@@ -156,7 +157,7 @@ static void test_linear_in_place_name_and_ordinal_roundtrip(void) {
     linearFixture f;
     make_fixture(&f, 1, 1, 4);
     executableInfo info = {0};
-    executable_parse(f.bytes, f.size, &info);
+    executable_parse(memory_source(f.bytes, f.size), &info);
     ASSERT_EQ(info.status, EXE_OK);
     executableRow *module = find_row(&info, EXE_MODULE, 0);
     executableRow *name = find_row(&info, EXE_IMPORT, 0);
@@ -165,7 +166,7 @@ static void test_linear_in_place_name_and_ordinal_roundtrip(void) {
     memcpy(f.bytes + module->name_offset, "NEWMODUL", module->name_length);
     memcpy(f.bytes + name->name_offset, "DosRead", name->name_length);
     put32(f.bytes + ordinal->ordinal_offset, 0x12345678);
-    executable_parse(f.bytes, f.size, &info);
+    executable_parse(memory_source(f.bytes, f.size), &info);
     ASSERT_EQ(info.status, EXE_OK);
     name = find_row(&info, EXE_IMPORT, 0);
     ordinal = find_row(&info, EXE_IMPORT, 1);
@@ -183,7 +184,7 @@ static void test_linear_empty_imports(void) {
     put32(f.bytes + 0x30, 0);
     memset(f.bytes + 0x68, 0, 20);
     executableInfo info = {0};
-    executable_parse(f.bytes, f.size, &info);
+    executable_parse(memory_source(f.bytes, f.size), &info);
     ASSERT_EQ(info.status, EXE_OK);
     ASSERT(find_row(&info, EXE_REGION, 0) != NULL);
     ASSERT(find_row(&info, EXE_IMPORT, 0) == NULL);
@@ -200,7 +201,7 @@ static void test_linear_internal_fixups_without_import_tables(void) {
     put32(f.bytes + 0x30, 12 + sizeof(record));
     memset(f.bytes + 0x70, 0, 12);
     executableInfo info = {0};
-    executable_parse(f.bytes, f.size, &info);
+    executable_parse(memory_source(f.bytes, f.size), &info);
     ASSERT_EQ(info.status, EXE_OK);
     ASSERT(find_row(&info, EXE_IMPORT, 0) == NULL);
     executable_free(&info);
@@ -211,7 +212,7 @@ static void test_linear_checksum_is_readonly(void) {
     make_fixture(&f, 1, 0, 1);
     put32(f.bytes + 0x34, 0x1234);
     executableInfo info = {0};
-    executable_parse(f.bytes, f.size, &info);
+    executable_parse(memory_source(f.bytes, f.size), &info);
     ASSERT_EQ(info.status, EXE_OK);
     ASSERT(strstr(info.message, "checksum") != NULL);
     for (size_t i = 0; i < info.count; ++i) ASSERT_EQ(info.rows[i].editable, 0);
@@ -224,7 +225,7 @@ static void test_linear_truncated_headers_and_tables(void) {
         make_fixture(&f, lx, 1, 1);
         for (size_t length = f.header + 2; length < f.end; ++length) {
             executableInfo info = {0};
-            executable_parse(f.bytes, length, &info);
+            executable_parse(memory_source(f.bytes, length), &info);
             ASSERT_EQ(info.status, EXE_MALFORMED);
             executable_free(&info);
         }
@@ -247,7 +248,7 @@ static void test_linear_invalid_fixups(void) {
             case 8: f.bytes[f.records + 5] = 0; break; /* Null procedure name. */
         }
         executableInfo info = {0};
-        executable_parse(f.bytes, f.size, &info);
+        executable_parse(memory_source(f.bytes, f.size), &info);
         ASSERT_EQ(info.status, EXE_MALFORMED);
         executable_free(&info);
     }
@@ -272,7 +273,7 @@ static void test_linear_invalid_tables(void) {
             case 11: put32(f.bytes + 0x48, 0xb0); break; /* Page and object tables alias. */
         }
         executableInfo info = {0};
-        executable_parse(f.bytes, f.size, &info);
+        executable_parse(memory_source(f.bytes, f.size), &info);
         ASSERT_EQ(info.status, EXE_MALFORMED);
         for (size_t i = 0; i < info.count; ++i) ASSERT_EQ(info.rows[i].editable, 0);
         executable_free(&info);
@@ -291,7 +292,7 @@ static void test_linear_unknown_encodings_and_work_limit(void) {
             case 4: put32(f.bytes + 0x14, 1000001); break;
         }
         executableInfo info = {0};
-        executable_parse(f.bytes, f.size, &info);
+        executable_parse(memory_source(f.bytes, f.size), &info);
         ASSERT_EQ(info.status, variant == 4 ? EXE_LIMIT : EXE_UNSUPPORTED);
         executable_free(&info);
     }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "lhiew/types.h"
+#include "lhiew/byte_source.h"
 
 typedef enum executableStatus {
     EXE_OK = 0, EXE_UNSUPPORTED, EXE_MALFORMED, EXE_LIMIT
@@ -36,5 +37,5 @@ typedef struct executableInfo {
 } executableInfo;
 
 /* Initialize with {0}; parse/free own the dynamically allocated row list. */
-void executable_parse(const uint8_t *data, size_t size, executableInfo *info);
+void executable_parse(byteSource *file, executableInfo *info);
 void executable_free(executableInfo *info);

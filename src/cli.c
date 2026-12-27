@@ -168,7 +168,7 @@ static void put_row(size_t start, size_t length, const disassemblerRow *instruct
         put(",\"address\":\"0x%" PRIx64 "\"", instruction->address);
     put_text(",\"bytes\":\"");
     for (size_t i = 0; i < length; ++i)
-        put("%02x", global_cfg.file[start + i]);
+        put("%02x", file_byte(start + i));
     put_text("\",\"text\":");
     if (instruction) {
         put_json_string(instruction->diss_str, strlen(instruction->diss_str));
@@ -241,6 +241,8 @@ static int run_info(const cliOptions *options) {
 }
 
 static int run_bytes(const cliOptions *options) {
+    /* What detection could not read is no error for rows of bytes. */
+    file_refresh();
     begin_rows("{\"rows\":");
     size_t length;
     for (size_t left = options->count; (length = row_length(left)) && keep_listing();
@@ -293,9 +295,10 @@ static int run_search(const cliOptions *options) {
     if (backward && !options->values[OPT_OFFSET])
         global_cfg.cur_byte = global_cfg.num_bytes;
 
+    file_refresh();              /* As in run_bytes. */
     int found = search_run(global_cfg.cur_byte, backward);
     int status = found ? CLI_OK : CLI_NO_MATCH;
-    if (!found && !json)
+    if (!found && !json && !file_report_error())
         report_status();
     begin_rows("{\"rows\":");
     for (size_t left = options->count; found && keep_listing(); found = search_repeat(backward)) {
@@ -325,8 +328,10 @@ static void put_record(const executableRow *row) {
     put(",\"length\":%zu,\"kind\":\"%s\",\"text\":", row->length, kinds[row->kind]);
     put_json_string(row->label, strlen(row->label));
     if (row->name_offset != SIZE_MAX) {
+        char name[256];
+        file_read(row->name_offset, name, row->name_length);
         put_text(",\"name\":");
-        put_json_string((const char *)global_cfg.file + row->name_offset, row->name_length);
+        put_json_string(name, row->name_length);
     }
     if (row->ordinal_offset != SIZE_MAX)
         put(",\"ordinal\":%" PRIu32, row->ordinal);
@@ -337,7 +342,8 @@ static void put_record(const executableRow *row) {
 static int list_records(int imports) {
     static const char *const statuses[] = {"ok", "unsupported", "malformed", "limit"};
     size_t shown = 0;
-    executable_parse(global_cfg.file, global_cfg.num_bytes, &records);
+    byteSource file = file_source();
+    executable_parse(&file, &records);
     if (json) {
         put("{\"format\":\"%s\",\"status\":\"%s\",\"message\":", records.format,
             statuses[records.status]);
@@ -482,7 +488,8 @@ static int run_edit_import(const cliOptions *options) {
     const char *value = name ? name : options->values[OPT_ORDINAL];
     if (!options->values[OPT_OFFSET] || !value || (name && options->values[OPT_ORDINAL]))
         return report("edit-import needs --offset and either --name or --ordinal");
-    executable_parse(global_cfg.file, global_cfg.num_bytes, &records);
+    byteSource file = file_source();
+    executable_parse(&file, &records);
     if (records.status != EXE_OK)
         return report("%s", records.message);
     const executableRow *row = NULL;
@@ -708,6 +715,10 @@ static int run_command(int argc, char *argv[]) {
     if (!open_view(&options, file))
         return CLI_ERROR;
     int status = options.command->run(&options);
+    if (status != CLI_ERROR && file_report_error()) {
+        flush_output();
+        return report_status();
+    }
     if (status != CLI_ERROR && !json) {
         flush_output();
         if (!output_error && architecture_report_archive())

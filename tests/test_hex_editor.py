@@ -330,6 +330,29 @@ class HexEditorTests(unittest.TestCase):
             self.assertEqual(self.fixture.read_bytes(), b"")
             viewer.quit()
 
+    def test_external_truncate_while_viewing_is_reported(self):
+        contents = bytes(range(33, 127)) * 100
+        for mode, keys in (("text", b""), ("hex", b"m"), ("asm", b"mm")):
+            with self.subTest(mode=mode):
+                self.fixture.write_bytes(contents)
+                with self.viewer() as viewer:
+                    viewer.expect_mode("text", 0, len(contents))
+                    if keys:
+                        viewer.press(keys)
+                        viewer.expect_mode(mode, 0, len(contents))
+                    with self.fixture.open("r+b") as stream:
+                        stream.truncate(0)
+                    viewer.press(RIGHT)
+                    viewer.expect(lambda frame: "cannot read offset 0:" in frame.lines[-1].lower(),
+                                  "unreadable bytes reported")
+                    # The same file with its bytes back needs no restart.
+                    with self.fixture.open("r+b") as stream:
+                        stream.write(contents)
+                    frame = self.goto(viewer, 0x10, mode=mode)
+                    if mode != "asm":
+                        self.assertIn("!\"#$%&'()*+,-./0", "\n".join(frame.lines))
+                    viewer.quit()
+
     def test_dirty_quit_confirmation_works_below_minimum_terminal_size(self):
         for action in (b"s", b"d"):
             with self.subTest(action=action):

@@ -135,7 +135,8 @@ changed.
 | 2 | An error, explained in one line on stderr |
 
 After an error nothing is printed on stdout, except that `imports` and `headers`
-still list the records they could read. A rejected edit leaves the file unchanged
+still list the records they could read, and that bytes which cannot be read show as
+zeros in a listing: `Cannot read offset` names the first of them. A rejected edit leaves the file unchanged
 and creates no backup. Two errors come later: `cannot write output` follows an edit
 that is already saved, and a save that a disk error interrupts can be partial, so
 repeat the edit or restore the backup.

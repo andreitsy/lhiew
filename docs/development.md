@@ -71,9 +71,16 @@ and [Clang optimization reference](https://clang.llvm.org/docs/CommandGuide/clan
 - `byte_reader.h` centralizes span/overlap checks and unaligned endian reads.
   A reader's caller must first establish that its bytes exist. The detector and
   import browser also share primary NLM header validation in `nlm_internal.h`.
+- `file_buffer` reads the file with `pread` into a few windows and replaces the one
+  used longest ago. It holds saved bytes only; `file_read` lays the pending edits of
+  `hex_edit` over them. Callers get copies, never pointers into a window. Each frame
+  starts with `file_refresh`, which drops the windows and any read error.
+- `byteSource` gives parsers and searches a size and a bounded read. They copy each
+  record before decoding it, so a file that changes meanwhile cannot move a checked
+  field out of bounds. Tests supply arrays through `tests/test_bytes.h`.
 - `file_state.h` distinguishes inode identity from equal extent and version.
   Backup aliases must be rejected even when the source size changes. Opening
-  and reloading share the mapping path, and publish new state only after success.
+  and reloading publish new state only after success.
 - `input` shares hexadecimal conversion, prompt editing and bounded menu
   navigation. Goto, search and import prompts accept printable ASCII with
   Backspace/Ctrl-H and Ctrl-U editing. `render` shares prompt layout and writes
@@ -85,7 +92,8 @@ and [Clang optimization reference](https://clang.llvm.org/docs/CommandGuide/clan
   a change to either shows in both. `disassemble_from` lists any number of
   instructions in one pass with the decoder state the centered view would have.
 - Forward search uses `memchr` to skip to candidate first bytes; both directions
-  preserve overlapping matches and stop at file boundaries without wrapping.
+  preserve overlapping matches and stop at file boundaries without wrapping. Blocks
+  double from 4 KiB, because repeated searches often end at a match nearby.
 - `append_buffer` grows capacity geometrically, checks addition overflow and
   resets all fields when freed. An allocation failure leaves its prior contents
   intact. It is a byte buffer, not a NUL-terminated string.
@@ -109,7 +117,9 @@ Run the full suite after behavior changes, including optimized builds. Unit
 tests exercise parser truncation/overlap, huge offsets, stale detection metadata,
 single-row disassembly, menu limits, narrow prompts, buffer growth, failed
 reloads and invalid patch transactions. Storage tests also inject allocation,
-read, write and flush failures and exercise sparse files beyond 4 GiB.
+read, write and flush failures and exercise sparse files beyond 4 GiB. Tests of
+files larger than the address space need a tmpfs at `/dev/shm`, and are skipped
+without one.
 
 Expected fixture bytes and instruction strings remain independent of the
 decoder under test. Python integration tests drive real pseudo-terminals for

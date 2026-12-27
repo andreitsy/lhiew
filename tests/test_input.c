@@ -1,5 +1,6 @@
 #include "lhiew/types.h"
 #include "test_harness.h"
+#include "test_bytes.h"
 #include "lhiew/input.h"
 #include "lhiew/disassembler.h"
 #include "lhiew/editor.h"
@@ -128,8 +129,7 @@ static void test_disassembler_navigation_after_resize_and_eof(void) {
     /* push %rbp; mov %rsp, %rbp; nop; ret */
     uint8_t code[] = {0x55, 0x48, 0x89, 0xe5, 0x90, 0xc3};
     RESET_GLOBAL_CFG();
-    global_cfg.file = code;
-    global_cfg.num_bytes = sizeof(code);
+    view_bytes(code, sizeof(code));
     global_cfg.mode = DISASSEMBLER_MODE;
     global_cfg.disassembler_mode = MODE_LONG_COMPAT_64;
     editor_resize(24, 80);
@@ -156,8 +156,7 @@ static void test_disassembler_navigation_after_resize_and_eof(void) {
 
 static void setup_disassembler_mode(uint8_t *code, size_t length, size_t rows) {
     RESET_GLOBAL_CFG();
-    global_cfg.file = code;
-    global_cfg.num_bytes = length;
+    view_bytes(code, length);
     global_cfg.mode = DISASSEMBLER_MODE;
     global_cfg.disassembler_mode = MODE_LONG_COMPAT_64;
     editor_resize(rows + 2, 80);

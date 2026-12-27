@@ -41,23 +41,23 @@ executableRow *exe_add(executableInfo *info, executableRowKind kind,
     return row;
 }
 
-int exe_name(const uint8_t *data, size_t size, size_t offset, size_t end,
+int exe_name(byteSource *file, size_t offset, size_t end,
              int pascal, char out[256], size_t *chars, size_t *length) {
-    if (end > size || offset >= end)
+    if (end > file->size || offset >= end)
         return 0;
     size_t start = offset, len;
     if (pascal) {
-        len = data[offset];
+        len = source_byte(file, offset);
         start++;
-        if (!byte_span(end, start, len)) return 0;
-        if (memchr(data + start, 0, len)) return 0;
+        if (!byte_span(end, start, len) || !source_read(file, start, out, len)) return 0;
+        if (memchr(out, 0, len)) return 0;
     } else {
-        len = 0;
-        while (len < 256 && len < end - start && data[start + len])
-            len++;
-        if (len == 256 || len == end - start) return 0;
+        size_t most = end - start < 256 ? end - start : 256;
+        if (!source_read(file, start, out, most)) return 0;
+        const char *terminator = memchr(out, 0, most);
+        if (!terminator) return 0;
+        len = (size_t)(terminator - out);
     }
-    memcpy(out, data + start, len);
     out[len] = '\0';
     *chars = start;
     *length = len;
@@ -69,21 +69,24 @@ void executable_free(executableInfo *info) {
     memset(info, 0, sizeof(*info));
 }
 
-void executable_parse(const uint8_t *data, size_t size, executableInfo *info) {
+void executable_parse(byteSource *file, executableInfo *info) {
     executable_free(info);
     snprintf(info->format, sizeof(info->format), "Unknown");
-    if (!data || !size) {
+    size_t size = file->size;
+    uint8_t data[64] = {0}, signature[4] = {0};
+    if (!size) {
         exe_error(info, EXE_UNSUPPORTED, "No executable metadata in this file");
         return;
     }
-    const char *archive = archive_name(data, size);
+    const char *archive = archive_name(file);
     if (archive) {
         info->status = EXE_UNSUPPORTED;
         snprintf(info->message, sizeof(info->message), ARCHIVE_NOTICE, archive);
         return;
     }
+    source_read(file, 0, data, size < sizeof(data) ? size : sizeof(data));
     if (size >= 8 && !memcmp(data, "NetWare ", 8)) {
-        exe_parse_nlm(data, size, info);
+        exe_parse_nlm(file, info);
         goto finished;
     }
     size_t header = 0;
@@ -98,17 +101,20 @@ void executable_parse(const uint8_t *data, size_t size, executableInfo *info) {
             return;
         }
     }
-    if (byte_span(size, header, 4) && !memcmp(data + header, "PE\0\0", 4)) {
-        exe_parse_pe(data, size, header, info);
-    } else if (byte_span(size, header, 2) && !memcmp(data + header, "NE", 2)) {
-        exe_parse_ne(data, size, header, info);
-    } else if (byte_span(size, header, 2) &&
-               (!memcmp(data + header, "LE", 2) || !memcmp(data + header, "LX", 2))) {
-        exe_parse_linear(data, size, header, info);
+    size_t left = size - header;
+    source_read(file, header, signature, left < sizeof(signature) ? left : sizeof(signature));
+    if (left >= 4 && !memcmp(signature, "PE\0\0", 4)) {
+        exe_parse_pe(file, header, info);
+    } else if (!memcmp(signature, "NE", 2)) {
+        exe_parse_ne(file, header, info);
+    } else if (!memcmp(signature, "LE", 2) || !memcmp(signature, "LX", 2)) {
+        exe_parse_linear(file, header, info);
     } else {
         exe_error(info, EXE_UNSUPPORTED, "Browser supports PE, NE, LE, LX and i386 NLM");
     }
 finished:
+    if (file->failed)
+        exe_error(info, EXE_MALFORMED, "Cannot read all executable tables");
     if (info->status != EXE_OK) {
         for (size_t i = 0; i < info->count; ++i)
             info->rows[i].editable = 0;

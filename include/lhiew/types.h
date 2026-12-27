@@ -112,7 +112,6 @@ typedef struct editorConfig {
     char              search_input[2 * SEARCH_PATTERN_MAX + 1];
     uint8_t           search_pattern[SEARCH_PATTERN_MAX];
     size_t            search_pattern_length;
-    uint8_t          *file;
     time_t            statusmsg_time;
     FILE             *fp;
     char             *filename;

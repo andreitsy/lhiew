@@ -4,6 +4,9 @@
 
 #include <string.h>
 
+/* Enough for the signature that starts latest, in a tar header. */
+#define ARCHIVE_HEADER 512
+
 typedef struct archiveSignature {
     const char *name;
     size_t offset;
@@ -70,9 +73,10 @@ static const archiveSignature signatures[] = {
     SIGNATURE("compress (.Z) file", 0, "\x1f\x9d", valid_compress),
 };
 
-const char *archive_name(const uint8_t *data, size_t size) {
-    if (!data)
-        return NULL;
+const char *archive_name(byteSource *file) {
+    uint8_t data[ARCHIVE_HEADER];
+    size_t size = file->size < sizeof(data) ? file->size : sizeof(data);
+    source_read(file, 0, data, size);
     for (size_t i = 0; i < sizeof(signatures) / sizeof(signatures[0]); ++i) {
         const archiveSignature *known = &signatures[i];
         if (byte_span(size, known->offset, known->length) &&

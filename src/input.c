@@ -4,6 +4,7 @@
 #include "lhiew/disassembler.h"
 #include "lhiew/editor.h"
 #include "lhiew/executable_browser.h"
+#include "lhiew/file_buffer.h"
 #include "lhiew/hex_edit.h"
 #include "lhiew/render.h"
 #include "lhiew/search.h"
@@ -429,10 +430,11 @@ static void edit_keypress(int key) {
     }
     if (!hex_edit_check_file())
         return;
+    uint8_t current = file_byte(offset);
     uint8_t byte = global_cfg.edit_ascii ? (uint8_t)key
         : global_cfg.edit_nibble
-            ? (global_cfg.file[offset] & 0xf0) | (uint8_t)digit
-            : (global_cfg.file[offset] & 0x0f) | (uint8_t)(digit << 4);
+            ? (current & 0xf0) | (uint8_t)digit
+            : (current & 0x0f) | (uint8_t)(digit << 4);
     if (!hex_edit_set_byte(offset, byte))
         return;
     global_cfg.statusmsg[0] = '\0';

@@ -78,7 +78,7 @@ Page Up/Down moves by `screenrows` instructions in disassembly, preserving the b
 
 F3 enters hex editing from any view. `editing`, `edit_ascii` and `edit_nibble`
 track the edit session, input pane and nibble. Each typed digit updates the
-private mapped byte immediately; after two digits the cursor advances. Tab
+pending byte immediately; after two digits the cursor advances. Tab
 switches to printable ASCII. F9 saves; Escape/F10 leaves edit mode. Leaving or
 quitting with pending changes opens `edit_exit_prompt` (1 = leave, 2 = quit):
 `s` saves, `d` discards, Escape continues. Mode/architecture shortcuts are
@@ -112,9 +112,11 @@ absolute hexadecimal file offset, with optional `0x`. Parsing checks overflow
 and file bounds. Home/End select row boundaries; Ctrl-Home/End select the first
 and last bytes. One-past-EOF is a valid viewing cursor but cannot be edited.
 Prompts and edit cursors use the normal append-buffer rendering path. When an
-edit-session file conflict is detected, rendering avoids the stale mapping.
-The build requests 64-bit `off_t`; mappings still require enough virtual address
-space, and pending changes require memory proportional to bytes/pages touched.
+edit-session file conflict is detected, rendering shows that instead of the bytes.
+Each frame reads the file again through `file_buffer`; bytes that cannot be read
+show as zeros with a message, also after another program truncates the file.
+The build requests 64-bit `off_t`; memory does not grow with the file, and pending
+changes require memory proportional to the bytes touched.
 
 ## Search (F7)
 
@@ -125,6 +127,6 @@ repeats in the recorded direction; `n`/`N` repeat forward/backward while viewing
 and set that direction. Repeats start one byte away from the cursor in the chosen
 direction so the current match is not returned again. Searches do not wrap.
 Search works during an edit session, where it
-reads the private mapping and therefore matches pending changes; `F7` is used
+reads pending bytes too and therefore matches unsaved changes; `F7` is used
 there because letters are data. A scan is a single uninterruptible pass, so add a
 progress/abort path before relaxing the pattern length or adding wildcards.

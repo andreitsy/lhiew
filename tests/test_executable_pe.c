@@ -1,5 +1,6 @@
 #include "lhiew/executable.h"
 #include "test_harness.h"
+#include "test_bytes.h"
 
 enum { HEADER = 0x80, OPTIONAL = 0x98, RAW = 0x200,
        LOOKUP = 0x240, IAT = 0x280, MODULE = 0x300, FUNCTION = 0x320 };
@@ -76,7 +77,7 @@ static void test_pe32_and_pe64_name_and_ordinal_imports(void) {
         uint8_t data[2048];
         make_pe(data, wide);
         executableInfo info = {0};
-        executable_parse(data, sizeof(data), &info);
+        executable_parse(memory_source(data, sizeof(data)), &info);
         ASSERT_EQ(info.status, EXE_OK);
         ASSERT_STR_EQ(info.format, wide ? "PE32+" : "PE32");
         executableRow *header = find_row(&info, EXE_HEADER, 0);
@@ -116,13 +117,13 @@ static void test_pe_reparse_changed_name_and_mirrored_ordinal(void) {
         uint8_t data[2048];
         make_pe(data, wide);
         executableInfo info = {0};
-        executable_parse(data, sizeof(data), &info);
+        executable_parse(memory_source(data, sizeof(data)), &info);
         executableRow *ordinal = find_row(&info, EXE_IMPORT, 1);
         ASSERT(ordinal);
         put_thunk(data + ordinal->ordinal_offset, ordinal->ordinal_flags | 456, wide);
         put_thunk(data + ordinal->mirror_offset, ordinal->ordinal_flags | 456, wide);
         memcpy(data + FUNCTION + 2, "ExitThreads", 11);
-        executable_parse(data, sizeof(data), &info);
+        executable_parse(memory_source(data, sizeof(data)), &info);
         ASSERT_EQ(info.status, EXE_OK);
         executableRow *named = find_row(&info, EXE_IMPORT, 0);
         ordinal = find_row(&info, EXE_IMPORT, 1);
@@ -140,7 +141,7 @@ static void test_pe_unbound_iat_fallback(void) {
         make_pe(data, wide);
         put32(data + RAW, 0);
         executableInfo info = {0};
-        executable_parse(data, sizeof(data), &info);
+        executable_parse(memory_source(data, sizeof(data)), &info);
         ASSERT_EQ(info.status, EXE_OK);
         executableRow *named = find_row(&info, EXE_IMPORT, 0);
         executableRow *ordinal = find_row(&info, EXE_IMPORT, 1);
@@ -159,7 +160,7 @@ static void test_pe_bound_imports_are_read_only(void) {
     put32(data + IAT, 0x76543210);
     put32(data + IAT + 4, 0x76543220);
     executableInfo info = {0};
-    executable_parse(data, sizeof(data), &info);
+    executable_parse(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, EXE_OK);
     executableRow *module = find_row(&info, EXE_MODULE, 0);
     executableRow *named = find_row(&info, EXE_IMPORT, 0);
@@ -167,7 +168,7 @@ static void test_pe_bound_imports_are_read_only(void) {
     ASSERT(module && named && ordinal);
     ASSERT(!module->editable && !named->editable && !ordinal->editable);
     put32(data + RAW, 0);
-    executable_parse(data, sizeof(data), &info);
+    executable_parse(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, EXE_OK);
     module = find_row(&info, EXE_MODULE, 0);
     ASSERT_NE(module, NULL);
@@ -184,7 +185,7 @@ static void test_pe_bound_directory_disables_edits(void) {
     put32(data + bound, 0x1180);
     put32(data + bound + 4, 16);
     executableInfo info = {0};
-    executable_parse(data, sizeof(data), &info);
+    executable_parse(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, EXE_OK);
     executableRow *module = find_row(&info, EXE_MODULE, 0);
     executableRow *named = find_row(&info, EXE_IMPORT, 0);
@@ -199,7 +200,7 @@ static void test_pe_mismatched_iat_is_read_only(void) {
     make_pe(data, 0);
     put32(data + IAT + 4, 0x80000055);
     executableInfo info = {0};
-    executable_parse(data, sizeof(data), &info);
+    executable_parse(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, EXE_OK);
     executableRow *ordinal = find_row(&info, EXE_IMPORT, 1);
     ASSERT_NE(ordinal, NULL);
@@ -218,7 +219,7 @@ static void test_pe_header_rvas(void) {
     put32(data + LOOKUP, 0x1e0);
     put32(data + IAT, 0x1e0);
     executableInfo info = {0};
-    executable_parse(data, sizeof(data), &info);
+    executable_parse(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, EXE_OK);
     executableRow *module = find_row(&info, EXE_MODULE, 0);
     executableRow *named = find_row(&info, EXE_IMPORT, 0);
@@ -235,7 +236,7 @@ static void test_pe_missing_import_directory(void) {
     put32(data + directories_offset(0) + 8, 0);
     put32(data + directories_offset(0) + 12, 0);
     executableInfo info = {0};
-    executable_parse(data, sizeof(data), &info);
+    executable_parse(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, EXE_OK);
     ASSERT(!find_row(&info, EXE_MODULE, 0));
     ASSERT(!find_row(&info, EXE_IMPORT, 0));
@@ -249,16 +250,16 @@ static void test_pe_rejects_invalid_directory_spans(void) {
     for (size_t i = 0; i < sizeof(rvas) / sizeof(rvas[0]); ++i) {
         make_pe(data, 0);
         put32(data + directories_offset(0) + 8, rvas[i]);
-        executable_parse(data, sizeof(data), &info);
+        executable_parse(memory_source(data, sizeof(data)), &info);
         ASSERT_EQ(info.status, EXE_MALFORMED);
     }
     make_pe(data, 0);
     put32(data + directories_offset(0) + 12, 20);
-    executable_parse(data, sizeof(data), &info);
+    executable_parse(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, EXE_MALFORMED);
     make_pe(data, 0);
     put32(data + directories_offset(0) + 12, UINT32_MAX);
-    executable_parse(data, sizeof(data), &info);
+    executable_parse(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, EXE_MALFORMED);
     executable_free(&info);
 }
@@ -271,25 +272,25 @@ static void test_pe_rejects_invalid_thunks(void) {
         size_t width = wide ? 8 : 4;
         uint64_t flag = UINT64_C(1) << (width * 8 - 1);
         put_thunk(data + LOOKUP + width, flag | 0x10001, wide);
-        executable_parse(data, sizeof(data), &info);
+        executable_parse(memory_source(data, sizeof(data)), &info);
         ASSERT_EQ(info.status, EXE_MALFORMED);
         make_pe(data, wide);
         put_thunk(data + LOOKUP, 0x7fffffff, wide);
-        executable_parse(data, sizeof(data), &info);
+        executable_parse(memory_source(data, sizeof(data)), &info);
         ASSERT_EQ(info.status, EXE_MALFORMED);
         make_pe(data, wide);
         put32(data + RAW, (uint32_t)(0x1400 - width));
         put_thunk(data + 0x600 - width, flag | 123, wide);
-        executable_parse(data, sizeof(data), &info);
+        executable_parse(memory_source(data, sizeof(data)), &info);
         ASSERT_EQ(info.status, EXE_MALFORMED);
         make_pe(data, wide);
         put32(data + RAW + 16, (uint32_t)(0x1400 - width));
         put_thunk(data + 0x600 - width, 0x1120, wide);
-        executable_parse(data, sizeof(data), &info);
+        executable_parse(memory_source(data, sizeof(data)), &info);
         ASSERT_EQ(info.status, EXE_MALFORMED);
         make_pe(data, wide);
         put_thunk(data + IAT + width * 2, flag | 321, wide);
-        executable_parse(data, sizeof(data), &info);
+        executable_parse(memory_source(data, sizeof(data)), &info);
         ASSERT_EQ(info.status, EXE_MALFORMED);
         executable_free(&info);
     }
@@ -301,20 +302,20 @@ static void test_pe_rejects_truncated_strings_and_sections(void) {
     put32(data + RAW + 12, 0x13fc);
     memcpy(data + 0x5fc, "NAME", 4);
     executableInfo info = {0};
-    executable_parse(data, sizeof(data), &info);
+    executable_parse(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, EXE_MALFORMED);
     make_pe(data, 0);
     put32(data + LOOKUP, 0x13fc);
     memcpy(data + 0x5fe, "FN", 2);
-    executable_parse(data, sizeof(data), &info);
+    executable_parse(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, EXE_MALFORMED);
     make_pe(data, 0);
     put32(data + sections_offset(0) + 20, UINT32_MAX);
-    executable_parse(data, sizeof(data), &info);
+    executable_parse(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, EXE_MALFORMED);
     make_pe(data, 0);
     put32(data + directories_offset(0) - 4, UINT32_MAX);
-    executable_parse(data, sizeof(data), &info);
+    executable_parse(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, EXE_MALFORMED);
     executable_free(&info);
 }
@@ -336,7 +337,7 @@ static void test_pe_rejects_ambiguous_rvas(void) {
         make_pe(data, 0);
         add_overlapping_section(data, overlaps[i], 16);
         executableInfo info = {0};
-        executable_parse(data, sizeof(data), &info);
+        executable_parse(memory_source(data, sizeof(data)), &info);
         ASSERT_EQ(info.status, EXE_MALFORMED);
         executable_free(&info);
     }
@@ -363,7 +364,7 @@ static void test_pe_unsorted_adjacent_and_empty_sections(void) {
         memcpy(data + sections + 40, first, 40);
 
         executableInfo info = {0};
-        executable_parse(data, sizeof(data), &info);
+        executable_parse(memory_source(data, sizeof(data)), &info);
         ASSERT_EQ(info.status, EXE_OK);
         executableRow *names = find_row(&info, EXE_REGION, 0);
         executableRow *imports = find_row(&info, EXE_REGION, 1);
@@ -379,11 +380,11 @@ static void test_pe_unsorted_adjacent_and_empty_sections(void) {
 
         /* A missing boundary byte or a directory crossing sections is invalid. */
         put32(data + sections + 12, 0x1101);
-        executable_parse(data, sizeof(data), &info);
+        executable_parse(memory_source(data, sizeof(data)), &info);
         ASSERT_EQ(info.status, EXE_MALFORMED);
         put32(data + sections + 12, 0x1100);
         put32(data + directories_offset(wide) + 12, 0x101);
-        executable_parse(data, sizeof(data), &info);
+        executable_parse(memory_source(data, sizeof(data)), &info);
         ASSERT_EQ(info.status, EXE_MALFORMED);
         executable_free(&info);
     }
@@ -394,10 +395,10 @@ static void test_pe_rva_end_at_uint32_limit(void) {
     make_pe(data, 0);
     add_overlapping_section(data, UINT32_MAX - 15, 16);
     executableInfo info = {0};
-    executable_parse(data, sizeof(data), &info);
+    executable_parse(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, EXE_OK);
     add_overlapping_section(data, UINT32_MAX - 15, 17);
-    executable_parse(data, sizeof(data), &info);
+    executable_parse(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, EXE_MALFORMED);
     for (size_t i = 0; i < info.count; ++i) ASSERT(!info.rows[i].editable);
     executable_free(&info);
@@ -410,7 +411,7 @@ static void test_pe_delay_import_directory_is_explicit(void) {
     put32(data + directory, 0x13f0);
     put32(data + directory + 4, 16);
     executableInfo info = {0};
-    executable_parse(data, sizeof(data), &info);
+    executable_parse(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, EXE_OK);
     ASSERT(strstr(info.message, "delay"));
     executableRow *delay = find_row(&info, EXE_HEADER, 1);
@@ -418,7 +419,7 @@ static void test_pe_delay_import_directory_is_explicit(void) {
     ASSERT_EQ(delay->offset, (size_t)0x5f0);
     ASSERT(!delay->editable);
     put32(data + directory, 0x1400);
-    executable_parse(data, sizeof(data), &info);
+    executable_parse(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, EXE_MALFORMED);
     executable_free(&info);
 }
@@ -431,7 +432,7 @@ static void test_pe_metadata_aliases_are_read_only(void) {
         make_pe(data, 0);
         put32(data + RAW + 12, aliases[i]);
         executableInfo info = {0};
-        executable_parse(data, sizeof(data), &info);
+        executable_parse(memory_source(data, sizeof(data)), &info);
         ASSERT_EQ(info.status, EXE_OK);
         executableRow *module = find_row(&info, EXE_MODULE, 0);
         ASSERT(module);
@@ -445,7 +446,7 @@ static void test_pe_metadata_aliases_are_read_only(void) {
     put32(data + LOOKUP, 0x107e);
     put32(data + IAT, 0x107e);
     executableInfo info = {0};
-    executable_parse(data, sizeof(data), &info);
+    executable_parse(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, EXE_OK);
     executableRow *import = find_row(&info, EXE_IMPORT, 0);
     ASSERT_NE(import, NULL);
@@ -456,7 +457,7 @@ static void test_pe_metadata_aliases_are_read_only(void) {
     put32(data + 0x20, 0x8000007b);
     put32(data + IAT, 0x8000007b);
     put32(data + IAT + 4, 0);
-    executable_parse(data, sizeof(data), &info);
+    executable_parse(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, EXE_OK);
     import = find_row(&info, EXE_IMPORT, 0);
     ASSERT_NE(import, NULL);
@@ -467,7 +468,7 @@ static void test_pe_metadata_aliases_are_read_only(void) {
     put32(data + LOOKUP, 0x8000007b);
     put32(data + LOOKUP + 4, 0);
     put32(data + 0x20, 0x8000007b);
-    executable_parse(data, sizeof(data), &info);
+    executable_parse(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, EXE_OK);
     import = find_row(&info, EXE_IMPORT, 0);
     ASSERT_NE(import, NULL);
@@ -483,11 +484,11 @@ static void test_pe_rejects_invalid_auxiliary_directories(void) {
         make_pe(data, 0);
         size_t directory = directories_offset(0) + indices[i] * 8;
         put32(data + directory, 0x1180);
-        executable_parse(data, sizeof(data), &info);
+        executable_parse(memory_source(data, sizeof(data)), &info);
         ASSERT_EQ(info.status, EXE_MALFORMED);
         put32(data + directory + 4, 16);
         put32(data + directory, 0x1400);
-        executable_parse(data, sizeof(data), &info);
+        executable_parse(memory_source(data, sizeof(data)), &info);
         ASSERT_EQ(info.status, EXE_MALFORMED);
     }
     executable_free(&info);
@@ -500,7 +501,7 @@ static void test_pe_shared_bound_fields_stay_read_only(void) {
     put32(data + RAW + 24, 1);
     put32(data + directories_offset(0) + 12, 60);
     executableInfo info = {0};
-    executable_parse(data, sizeof(data), &info);
+    executable_parse(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, EXE_OK);
     executableRow *module = find_row(&info, EXE_MODULE, 0);
     executableRow *named = find_row(&info, EXE_IMPORT, 0);

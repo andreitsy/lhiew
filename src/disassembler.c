@@ -1,6 +1,7 @@
 #include "lhiew/types.h"
 #include "lhiew/disassembler.h"
 #include "lhiew/architecture.h"
+#include "lhiew/file_buffer.h"
 #include "lhiew/terminal.h"
 
 #include <stdio.h>
@@ -123,13 +124,16 @@ static size_t decode_instruction(instructionDecoder *decoder, size_t offset,
             length = region.size - within;
     }
     row->address = address;
-    if (!decoder->enabled || address % decoder->alignment)
+    uint8_t code[MAX_INSTRUCTION_BYTES];
+    if (length > sizeof(code))
+        length = sizeof(code);
+    if (!file_read(offset, code, length) || !decoder->enabled || address % decoder->alignment)
         goto invalid;
 
     if (global_cfg.architecture == ARCH_X86) {
         ZydisDecodedInstruction instruction;
         ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT];
-        if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(&decoder->zydis, global_cfg.file + offset,
+        if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(&decoder->zydis, code,
                                                  length, &instruction, operands)))
             goto invalid;
         set_branch_target_width(&instruction, &operands[0], address);
@@ -140,7 +144,7 @@ static size_t decode_instruction(instructionDecoder *decoder, size_t offset,
         return instruction.length;
     }
 
-    const uint8_t *bytes = global_cfg.file + offset;
+    const uint8_t *bytes = code;
     size_t available = length;
     if (cs_disasm_iter(decoder->capstone, &bytes, &length, &address, decoder->instruction) &&
         decoder->instruction->size && decoder->instruction->size <= available) {
@@ -151,7 +155,7 @@ static size_t decode_instruction(instructionDecoder *decoder, size_t offset,
     }
 
 invalid:
-    snprintf(text, DISASSEMBLED_BUFFER_SIZE, "db %02X", global_cfg.file[offset]);
+    snprintf(text, DISASSEMBLED_BUFFER_SIZE, "db %02X", code[0]);
     return 1;
 }
 
@@ -188,7 +192,7 @@ static size_t lookback_offset(const instructionDecoder *decoder, size_t position
 
 void disassemble_from(size_t start, int (*visit)(const disassemblerRow *row, void *context),
                       void *context) {
-    if (!global_cfg.file || start >= global_cfg.num_bytes)
+    if (start >= global_cfg.num_bytes)
         return;
     instructionDecoder decoder;
     if (!decoder_init(&decoder))
@@ -219,7 +223,7 @@ static void reverse_rows(size_t start, size_t end) {
 int disassemble_block(size_t cur_byte) {
     if (!global_cfg.disassembler_buffer || !global_cfg.screenrows)
         return EXIT_SUCCESS;
-    if (!global_cfg.file || cur_byte >= global_cfg.num_bytes) {
+    if (cur_byte >= global_cfg.num_bytes) {
         memset(global_cfg.disassembler_buffer, 0,
                global_cfg.screenrows * sizeof(disassemblerRow));
         return EXIT_SUCCESS;

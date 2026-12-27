@@ -1,13 +1,44 @@
 #include "lhiew/types.h"
 #include "lhiew/file_buffer.h"
 #include "lhiew/architecture.h"
+#include "lhiew/hex_edit.h"
+#include "lhiew/render.h"
 #include "lhiew/terminal.h"
+#include "byte_reader.h"
 
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/mman.h>
 #include <sys/stat.h>
+#include <unistd.h>
+
+/* The test build injects read failures. */
+#ifndef FILE_PREAD
+#define FILE_PREAD pread
+#else
+ssize_t FILE_PREAD(int fd, void *buffer, size_t size, off_t offset);
+#endif
+
+#define WINDOW_SIZE  (64 * 1024)
+#define SECTOR_SIZE  4096
+/* Several, because a header table and the code it describes are read in turn. */
+#define WINDOW_COUNT 16
+
+typedef struct fileWindow {
+    size_t start;
+    size_t length;               /* Zero while unused. */
+    uint64_t used;               /* When it was last needed, to replace the oldest. */
+    uint8_t bytes[WINDOW_SIZE];  /* As in the file, without pending edits. */
+} fileWindow;
+
+static fileWindow windows[WINDOW_COUNT];
+static fileWindow *latest = windows;
+static uint64_t reads;
+/* The last sector that failed. Rows are read byte by byte, and retrying a bad disk
+   for each one would take minutes. */
+static size_t bad_sector = SIZE_MAX;
+static int read_error;           /* errno of the first failed read, or zero. */
+static size_t read_error_offset;
 
 static int file_size(const struct stat *st, size_t *size) {
     if (!S_ISREG(st->st_mode)) {
@@ -22,44 +53,141 @@ static int file_size(const struct stat *st, size_t *size) {
     return 1;
 }
 
-static int map_file(FILE *stream) {
+static int stream_size(FILE *stream, size_t *size) {
     struct stat st;
-    size_t size;
     if (!stream) {
         errno = EBADF;
         return 0;
     }
-    int fd = fileno(stream);
-    if (fstat(fd, &st) != 0 || !file_size(&st, &size))
+    return fstat(fileno(stream), &st) == 0 && file_size(&st, size);
+}
+
+void file_refresh(void) {
+    for (size_t i = 0; i < WINDOW_COUNT; ++i)
+        windows[i].length = 0;
+    bad_sector = SIZE_MAX;
+    read_error = 0;
+}
+
+int file_report_error(void) {
+    if (!read_error)
         return 0;
-    uint8_t *mapping = NULL;
-    if (size) {
-        mapping = mmap(NULL, size, PROT_READ, MAP_PRIVATE, fd, 0);
-        if (mapping == MAP_FAILED)
-            return 0;
-    }
-    if (global_cfg.file && global_cfg.num_bytes)
-        munmap(global_cfg.file, global_cfg.num_bytes);
-    global_cfg.file = mapping;
-    global_cfg.num_bytes = size;
+    editor_set_status_message("Cannot read offset %zx: %s", read_error_offset,
+                              read_error == ENODATA ? "the file ends before it"
+                                                    : strerror(read_error));
     return 1;
 }
 
+/* Read up to length bytes and return how many there were before the end or an
+   error, which leaves errno set. */
+static size_t read_disk(size_t offset, uint8_t *bytes, size_t length) {
+    size_t done = 0;
+    if (!global_cfg.fp) {
+        errno = EBADF;
+        return 0;
+    }
+    while (done < length) {
+        ssize_t count = FILE_PREAD(fileno(global_cfg.fp), bytes + done, length - done,
+                                   (off_t)(offset + done));
+        if (count < 0 && errno == EINTR)
+            continue;
+        if (count <= 0) {
+            if (!count)
+                errno = ENODATA;
+            break;
+        }
+        done += (size_t)count;
+    }
+    return done;
+}
+
+static int window_holds(const fileWindow *window, size_t offset) {
+    return offset >= window->start && offset - window->start < window->length;
+}
+
+/* The window holding offset, read if necessary; NULL if that byte is unreadable. */
+static const fileWindow *window_at(size_t offset) {
+    if (window_holds(latest, offset))
+        return latest;
+    fileWindow *oldest = windows;
+    for (size_t i = 0; i < WINDOW_COUNT; ++i) {
+        if (window_holds(&windows[i], offset)) {
+            latest = &windows[i];
+            latest->used = ++reads;
+            return latest;
+        }
+        if (windows[i].used < oldest->used)
+            oldest = &windows[i];
+    }
+    if (offset / SECTOR_SIZE == bad_sector)
+        return NULL;
+    latest = oldest;
+    latest->used = ++reads;
+    /* An unreadable sector must not hide the rest of its window. */
+    for (size_t align = WINDOW_SIZE; align >= SECTOR_SIZE; align /= WINDOW_SIZE / SECTOR_SIZE) {
+        latest->start = offset - offset % align;
+        size_t left = global_cfg.num_bytes - latest->start;
+        latest->length = read_disk(latest->start, latest->bytes,
+                                   left < WINDOW_SIZE ? left : WINDOW_SIZE);
+        if (window_holds(latest, offset))
+            return latest;
+    }
+    bad_sector = offset / SECTOR_SIZE;
+    if (!read_error) {
+        read_error = errno;
+        read_error_offset = offset;
+    }
+    return NULL;
+}
+
+int file_read_saved(size_t offset, void *bytes, size_t length) {
+    uint8_t *to = bytes;
+    int readable = byte_span(global_cfg.num_bytes, offset, length);
+    /* Large spans, as searches read, need no copy in a window. */
+    if (readable && length >= WINDOW_SIZE && read_disk(offset, to, length) == length)
+        return 1;
+    while (readable && length) {
+        const fileWindow *window = window_at(offset);
+        if (!window) {
+            readable = 0;
+            break;
+        }
+        size_t within = offset - window->start;
+        size_t count = window->length - within < length ? window->length - within : length;
+        memcpy(to, window->bytes + within, count);
+        to += count;
+        offset += count;
+        length -= count;
+    }
+    if (!readable)
+        memset(to, 0, length);
+    return readable;
+}
+
+int file_read(size_t offset, void *bytes, size_t length) {
+    int readable = file_read_saved(offset, bytes, length);
+    hex_edit_apply(offset, bytes, length);
+    return readable;
+}
+
+uint8_t file_byte(size_t offset) {
+    uint8_t byte;
+    file_read(offset, &byte, 1);
+    return byte;
+}
+
+byteSource file_source(void) {
+    return (byteSource){.size = global_cfg.num_bytes, .read = file_read};
+}
+
 int reload_file_in_editor(void) {
-    return map_file(global_cfg.fp);
-}
-
-static void view_mapping(void) {
-    size_t width = global_cfg.cur_screencols ? global_cfg.cur_screencols : 1;
-    global_cfg.numrows = global_cfg.num_bytes ? global_cfg.num_bytes / width + 1 : 0;
-    architecture_detect_file();
-    architecture_report_archive();
-}
-
-void read_file_in_editor(FILE *f_in) {
-    if (!map_file(f_in))
-        die_safely("Cannot map regular file");
-    view_mapping();
+    size_t size;
+    if (!stream_size(global_cfg.fp, &size))
+        return 0;
+    global_cfg.num_bytes = size;
+    global_cfg.binary_detected = 0;
+    file_refresh();
+    return 1;
 }
 
 int open_file(const char *filename) {
@@ -70,7 +198,7 @@ int open_file(const char *filename) {
         return 0;
     char *name = strdup(filename);
     FILE *stream = name ? fopen(filename, "rb") : NULL;
-    if (!stream || !map_file(stream)) {
+    if (!stream || !stream_size(stream, &size)) {
         int error = errno;
         if (stream)
             fclose(stream);
@@ -83,11 +211,16 @@ int open_file(const char *filename) {
     free(global_cfg.filename);
     global_cfg.filename = name;
     global_cfg.fp = stream;
-    view_mapping();
+    global_cfg.num_bytes = size;
+    file_refresh();
+    size_t width = global_cfg.cur_screencols ? global_cfg.cur_screencols : 1;
+    global_cfg.numrows = size ? size / width + 1 : 0;
+    architecture_detect_file();
+    architecture_report_archive();
     return 1;
 }
 
 void open_file_to_view(const char *filename) {
     if (!open_file(filename))
-        die_safely(errno == EINVAL ? "Cannot map regular file" : filename);
+        die_safely(errno == EINVAL ? "Not a regular file" : filename);
 }

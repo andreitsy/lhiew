@@ -10,7 +10,6 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <string.h>
-#include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -86,8 +85,7 @@ static void refresh_metadata(void) {
 static int begin_editing(int preview) {
     if (global_cfg.editing)
         return 1;
-    if (!global_cfg.fp || !global_cfg.filename || !global_cfg.file ||
-        !global_cfg.num_bytes) {
+    if (!global_cfg.fp || !global_cfg.filename || !global_cfg.num_bytes) {
         editor_set_status_message("Open a non-empty regular file to edit");
         return 0;
     }
@@ -129,12 +127,8 @@ static int begin_editing(int preview) {
         editor_set_status_message("File changed during backup; reopen before editing");
         return 0;
     }
-    if (mprotect(global_cfg.file, global_cfg.num_bytes, PROT_READ | PROT_WRITE) != 0) {
-        int saved_errno = errno;
-        close(fd);
-        editor_set_status_message("Cannot create edit view: %s", strerror(saved_errno));
-        return 0;
-    }
+    /* Read again from here on, so that no byte is older than the baseline. */
+    file_refresh();
     edit_fd = fd;
     preview_only = preview;
     baseline = opened;
@@ -186,11 +180,17 @@ static int reserve_changes(size_t needed) {
     return 1;
 }
 
-static int stage_byte(size_t offset, uint8_t value) {
+void hex_edit_apply(size_t offset, uint8_t *bytes, size_t length) {
+    for (size_t i = find_change(offset);
+         i < change_count && changes[i].offset - offset < length; ++i)
+        bytes[changes[i].offset - offset] = changes[i].after;
+}
+
+/* Record value for a byte that the file holds as saved. */
+static int stage_byte(size_t offset, uint8_t saved, uint8_t value) {
     size_t index = find_change(offset);
     if (index < change_count && changes[index].offset == offset) {
         changes[index].after = value;
-        global_cfg.file[offset] = value;
         if (value == changes[index].before && !changes[index].written) {
             memmove(changes + index, changes + index + 1,
                     (change_count - index - 1) * sizeof(*changes));
@@ -198,16 +198,14 @@ static int stage_byte(size_t offset, uint8_t value) {
         }
         return 1;
     }
-    uint8_t before = global_cfg.file[offset];
-    if (before == value)
+    if (saved == value)
         return 1;
     if (!reserve_changes(change_count + 1))
         return 0;
     memmove(changes + index + 1, changes + index,
             (change_count - index) * sizeof(*changes));
-    changes[index] = (byteChange){offset, before, value, 0};
+    changes[index] = (byteChange){offset, saved, value, 0};
     change_count++;
-    global_cfg.file[offset] = value;
     return 1;
 }
 
@@ -220,8 +218,13 @@ int hex_edit_set_byte(size_t offset, uint8_t value) {
         editor_set_status_message("End of file: overwrite existing bytes only");
         return 0;
     }
+    uint8_t saved;
     if (!validate_file()) return 0;
-    return stage_byte(offset, value);
+    if (!file_read_saved(offset, &saved, 1)) {
+        file_report_error();
+        return 0;
+    }
+    return stage_byte(offset, saved, value);
 }
 
 int hex_edit_patch(const hexPatch *patches, size_t count) {
@@ -241,14 +244,32 @@ int hex_edit_patch(const hexPatch *patches, size_t count) {
         }
         reserve += patch->length;
     }
+    size_t length = reserve - change_count;
+    if (!length)
+        return 1;
     if (!reserve_changes(reserve))
         return 0;
-    /* All bounds and allocations precede mutation. stage_byte cannot allocate
+    uint8_t *saved = malloc(length);
+    if (!saved) {
+        editor_set_status_message("Not enough memory for pending edits");
+        return 0;
+    }
+    /* All bounds, allocations and reads precede mutation. stage_byte cannot allocate
        or fail once the worst-case number of records has been reserved. */
+    uint8_t *next = saved;
+    for (size_t i = 0; i < count; next += patches[i++].length) {
+        if (!file_read_saved(patches[i].offset, next, patches[i].length)) {
+            file_report_error();
+            free(saved);
+            return 0;
+        }
+    }
+    next = saved;
     for (size_t i = 0; i < count; ++i) {
         for (size_t j = 0; j < patches[i].length; ++j)
-            stage_byte(patches[i].offset + j, patches[i].bytes[j]);
+            stage_byte(patches[i].offset + j, *next++, patches[i].bytes[j]);
     }
+    free(saved);
     return 1;
 }
 
@@ -327,6 +348,7 @@ int hex_edit_save(void) {
     size_t saved_count = change_count;
     baseline = current;
     change_count = 0;
+    file_refresh();
     refresh_metadata();
     editor_set_status_message("Saved %zu byte%s", saved_count, saved_count == 1 ? "" : "s");
     return 1;

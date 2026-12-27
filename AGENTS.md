@@ -70,8 +70,9 @@ below are the contracts the headers do not state.
 - **types** — all type definitions and the `global_cfg` definition.
 - **append_buffer** — initialize with `ABUF_INIT`; freeing resets it for reuse.
 - **terminal** — termios raw mode, `terminal_suspend` job-control stop and resume, escape-sequence key decoding, `die_safely`.
-- **file_buffer** — read-only private `mmap` into `global_cfg.file`. Reload replaces the mapping without copying the whole file. `open_file` reports a failure and keeps the current view; `open_file_to_view` exits instead.
-- **hex_edit** — writable reopen with file identity checks, mandatory backup before edit enable, private copy-on-write editing. `hex_edit_patch` validates and reserves an entire group of field changes before staging any bytes. `hex_edit_preview` stages without a backup and refuses to save. Saves verify file identity/version and expected original bytes; failed saves retain pending records. Discard remaps the originally opened file. See `docs/hex-editing.md` for limits and failure semantics.
+- **byte_source** — `byteSource`, the bounded reads that parsers and searches take instead of a pointer. Copy a record with `source_read`, then decode the copy; a span outside the source fails and reads as zeros.
+- **file_buffer** — reads `global_cfg.fp` with `pread` through a fixed number of windows, so memory does not grow with the file. Use `file_read`, `file_byte` or `file_source`, which include pending edits; `file_read_saved` does not. Nothing may keep the whole file in memory. A failed read gives zeros and is kept for `file_report_error` until the next `file_refresh`; never show such bytes without reporting it. `open_file` reports a failure and keeps the current view; `open_file_to_view` exits instead.
+- **hex_edit** — writable reopen with file identity checks, mandatory backup before edit enable. Pending bytes live in sorted change records, which `hex_edit_apply` lays over what `file_buffer` reads. `hex_edit_patch` validates and reserves an entire group of field changes before staging any bytes. `hex_edit_preview` stages without a backup and refuses to save. Saves verify file identity/version and expected original bytes; failed saves retain pending records. Discard drops the records and reads the originally opened file again. See `docs/hex-editing.md` for limits and failure semantics.
 - **file_backup** — preserves an existing independent regular backup; source changes or backup failures prevent editing. Flushes the copy and parent directory before editing begins.
 - **executable** (plus `executable_{pe,ne,linear,nlm}.c`) — bounded PE32/PE32+, NE, LE/LX and i386 NLM v4 parsers, independent of editor state. Errors disable all structured edits. Initialize `executableInfo` to zero and release its rows with `executable_free`.
 - **executable_browser** — uses the existing hex edit transaction/save/discard path; paired PE lookup/IAT changes stage together. See `docs/executable-imports.md` for format limits.
@@ -80,15 +81,15 @@ below are the contracts the headers do not state.
 - **render** — per-mode row drawing, status/message bars, scrolling, `editor_refresh_screen`. `draw_text_at`, `draw_hex_at` and `draw_instruction` draw one row for both the viewer and the command line.
 - **binary** — bounded ELF, PE/TE, DOS MZ, thin Mach-O and i386 NLM v4 parsing. Distinguishes raw, detected, unsupported, malformed and archive files, without heap allocation. NLM uses file offsets because its load base is not encoded.
 - **archive** — `archive_name` recognizes archives and compressed files by signature, with a further check where a signature is short. LHiew only asks to unpack them; it never reads their contents. Add a format as a table row, plus a case in `tests/test_archive.c`.
-- **search** — `search_compile` rejects incomplete hexadecimal pairs and caps patterns at `SEARCH_PATTERN_MAX`; `search_find` scans without changing editor state. The prompt, repeat and status handling live in the same module and move `cur_byte` through `switch_mode()`.
-- **architecture** — decoder profiles, detection, manual overrides and entry navigation. Profile IDs are command-line values; keep them stable. Static detection metadata is valid only for the currently detected mapping; `binary_detected`, its pointer and size gate access.
+- **search** — `search_compile` rejects incomplete hexadecimal pairs and caps patterns at `SEARCH_PATTERN_MAX`; `search_find` scans a `byteSource` in overlapping blocks without changing editor state. The prompt, repeat and status handling live in the same module and move `cur_byte` through `switch_mode()`.
+- **architecture** — decoder profiles, detection, manual overrides and entry navigation. Profile IDs are command-line values; keep them stable. Static detection metadata is valid only for the file it was read from; `binary_detected`, the open stream and its size gate access.
 - **disassembler** — wraps Zydis/Capstone. `disassemble_block(cur_byte)` fills `global_cfg.disassembler_buffer`, centering the instruction containing `cur_byte`. A single forward decoding pass retains preceding rows in a ring, preserving Thumb IT state. Bounded lookback respects cached boundaries, known entry points, instruction alignment and mapped region ends. `disassemble_from` lists forward from an exact offset with the same lookback.
 - **cli** — reads arguments and prints, nothing else. Each command calls the function behind the matching key; put behavior in that shared module. A new viewer operation also needs a command, a row in `docs/cli.md` and a test in `tests/test_cli.py`.
 
 ### Modes and coordinates
 
 The canonical cursor state is `global_cfg.cur_byte` (an absolute byte offset
-into the mmap). `cx`/`cy` are derived from it via `cur_screencols`. When adding a
+into the file). `cx`/`cy` are derived from it via `cur_screencols`. When adding a
 movement or mode feature, update `cur_byte` and let `switch_mode()` re-derive the
 rest; do not maintain `cx`/`cy` independently. Initialize all new state in
 `init_editor()`.

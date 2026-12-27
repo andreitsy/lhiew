@@ -2,11 +2,10 @@
 #include "test_harness.h"
 #include "lhiew/append_buffer.h"
 #include "lhiew/editor.h"
+#include "lhiew/file_buffer.h"
 #include "lhiew/hex_edit.h"
 #include "lhiew/render.h"
 
-#include <sys/mman.h>
-#include <sys/stat.h>
 #include <unistd.h>
 
 static const char *TMP_FILE = "/tmp/lhiew_test_render.bin";
@@ -14,7 +13,7 @@ static const char *TMP_FILE = "/tmp/lhiew_test_render.bin";
 static void teardown(void);
 
 static int setup_file_data(const void *data, size_t len) {
-    /* Write temp file and mmap it via the global */
+    /* Write a temporary file and view it. */
     FILE *f = fopen(TMP_FILE, "wb");
     if (!f)
         return 0;
@@ -29,27 +28,16 @@ static int setup_file_data(const void *data, size_t len) {
     global_cfg.cur_screencols = 80;
     global_cfg.screencols = 80;
 
-    struct stat st;
-    if (!global_cfg.fp || !global_cfg.filename ||
-        fstat(fileno(global_cfg.fp), &st) != 0 || st.st_size < 0)
-        goto failed;
-    global_cfg.num_bytes = (size_t)st.st_size;
-    global_cfg.file = mmap(NULL, global_cfg.num_bytes, PROT_READ, MAP_PRIVATE,
-                           fileno(global_cfg.fp), 0);
-    if (global_cfg.file == MAP_FAILED)
-        goto failed;
+    if (!global_cfg.fp || !global_cfg.filename || !reload_file_in_editor()) {
+        teardown();
+        return 0;
+    }
     global_cfg.numrows = global_cfg.num_bytes / global_cfg.cur_screencols + 1;
     global_cfg.screenrows = 24;
     return 1;
-failed:
-    teardown();
-    return 0;
 }
 
 static void teardown(void) {
-    if (global_cfg.file && global_cfg.file != MAP_FAILED)
-        munmap(global_cfg.file, global_cfg.num_bytes);
-    global_cfg.file = NULL;
     free(global_cfg.disassembler_buffer);
     global_cfg.disassembler_buffer = NULL;
     if (global_cfg.fp) { fclose(global_cfg.fp); global_cfg.fp = NULL; }

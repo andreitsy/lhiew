@@ -4,6 +4,7 @@
 #include "lhiew/disassembler.h"
 #include "lhiew/editor.h"
 #include "lhiew/executable_browser.h"
+#include "lhiew/file_buffer.h"
 #include "lhiew/hex_edit.h"
 #include "lhiew/search.h"
 #include "lhiew/terminal.h"
@@ -55,7 +56,7 @@ static void append_selected(append_buffer *ab, const char *text, size_t length, 
 
 static void append_hex_byte(append_buffer *ab, size_t position, size_t cursor) {
     static const char digits[] = "0123456789abcdef";
-    uint8_t byte = global_cfg.file[position];
+    uint8_t byte = file_byte(position);
     char hex[] = {digits[byte >> 4], digits[byte & 15]};
     append_selected(ab, hex, sizeof(hex), position == cursor);
 }
@@ -69,7 +70,7 @@ static void append_offset(append_buffer *ab, size_t offset, int selected) {
 
 static size_t displayed_row_length(size_t y, size_t *start) {
     size_t columns = global_cfg.cur_screencols;
-    if (!columns || !global_cfg.file || y > SIZE_MAX - global_cfg.rowoff)
+    if (!columns || !global_cfg.fp || y > SIZE_MAX - global_cfg.rowoff)
         return 0;
     size_t row = y + global_cfg.rowoff;
     if (row > global_cfg.num_bytes / columns)
@@ -80,8 +81,16 @@ static size_t displayed_row_length(size_t y, size_t *start) {
 }
 
 void draw_text_at(append_buffer *ab, size_t start, size_t length) {
-    append_clipped(ab, (const char *)&global_cfg.file[start], length,
-                   global_cfg.screencols, 0);
+    char text[256];
+    if (length > global_cfg.screencols)
+        length = global_cfg.screencols;
+    while (length) {
+        size_t count = length < sizeof(text) ? length : sizeof(text);
+        file_read(start, text, count);
+        append_clipped(ab, text, count, count, 0);
+        start += count;
+        length -= count;
+    }
 }
 
 void draw_row_text(size_t y, append_buffer *ab) {
@@ -112,7 +121,7 @@ void draw_hex_at(append_buffer *ab, size_t start, size_t length, size_t cursor) 
     }
     append_to_buffer(ab, " |", 2);
     for (size_t j = 0; j < columns; ++j) {
-        char byte = j < length ? printable_byte(global_cfg.file[start + j]) : ' ';
+        char byte = j < length ? printable_byte(file_byte(start + j)) : ' ';
         append_selected(ab, &byte, 1, j < length && start + j == cursor);
     }
     append_to_buffer(ab, "|", 1);
@@ -138,7 +147,7 @@ void draw_instruction(append_buffer *ab, const disassemblerRow *row, size_t curs
     /* Keep at least 24 cells for the instruction before adding raw bytes. */
     if (available >= 30 + 2 + 24) {
         for (size_t j = 0; j < 15; ++j) {
-            if (global_cfg.file && j < row->end_byte - row->start_byte &&
+            if (global_cfg.fp && j < row->end_byte - row->start_byte &&
                 j < global_cfg.num_bytes - row->start_byte) {
                 append_hex_byte(ab, row->start_byte + j, cursor);
             } else {
@@ -407,6 +416,7 @@ void editor_draw_screen(append_buffer *ab) {
         append_position(ab, 1, 1);
         return;
     }
+    file_refresh();
     int edit_view_valid = 1;
     if (global_cfg.goto_prompt || global_cfg.edit_exit_prompt) {
         draw_edit_prompt(ab);
@@ -417,8 +427,8 @@ void editor_draw_screen(append_buffer *ab) {
     } else if (global_cfg.architecture_menu) {
         draw_architecture_menu(ab);
     } else if (global_cfg.editing && !(edit_view_valid = hex_edit_check_file())) {
-        /* A truncated file can invalidate mapped pages; keep the error and
-           exit controls visible without reading the old mapping. */
+        /* Pending edits no longer match the file; show the error and the exit
+           controls instead of mixing the two. */
         for (size_t y = 0; y < global_cfg.screenrows; ++y) {
             append_to_buffer(ab, "\x1b[K", 3);
             if (!y) {
@@ -430,6 +440,7 @@ void editor_draw_screen(append_buffer *ab) {
     } else {
         editor_scroll();
         editor_draw_rows(ab);
+        file_report_error();
     }
     editor_draw_status_bar(ab);
     editor_draw_message_bar(ab);

@@ -1,5 +1,6 @@
 #include "lhiew/types.h"
 #include "test_harness.h"
+#include "test_bytes.h"
 #include "lhiew/architecture.h"
 #include "lhiew/editor.h"
 #include "lhiew/file_buffer.h"
@@ -7,7 +8,6 @@
 
 #include <errno.h>
 #include <fcntl.h>
-#include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -79,8 +79,6 @@ void *hex_test_realloc(void *pointer, size_t size) {
 static void cleanup(void) {
     if (global_cfg.editing)
         hex_edit_cancel();
-    if (global_cfg.file && global_cfg.num_bytes)
-        munmap(global_cfg.file, global_cfg.num_bytes);
     if (global_cfg.fp)
         fclose(global_cfg.fp);
     free(global_cfg.filename);
@@ -126,7 +124,7 @@ static void test_private_edits_save_only_changed_bytes(void) {
     ASSERT(hex_edit_begin());
     ASSERT(global_cfg.editing);
     ASSERT(hex_edit_set_byte(2, 0xab));
-    ASSERT_EQ(global_cfg.file[2], 0xab);
+    ASSERT_EQ(file_byte(2), 0xab);
     ASSERT_EQ(disk_byte(2), 0x30);
     ASSERT_EQ(hex_edit_dirty_count(), 1u);
     ASSERT(hex_edit_save());
@@ -142,7 +140,7 @@ static void test_private_edits_save_only_changed_bytes(void) {
     ASSERT(hex_edit_set_byte(2, 0xcd));
     hex_edit_cancel();
     ASSERT(!global_cfg.editing);
-    ASSERT_EQ(global_cfg.file[2], 0xab);
+    ASSERT_EQ(file_byte(2), 0xab);
     ASSERT_EQ(disk_byte(2), 0xab);
 }
 
@@ -155,7 +153,7 @@ static void test_cancel_never_writes_unsaved_edits(void) {
     hex_edit_cancel();
     ASSERT(!global_cfg.editing);
     ASSERT_EQ(hex_edit_dirty_count(), 0u);
-    ASSERT(memcmp(global_cfg.file, bytes, sizeof(bytes)) == 0);
+    ASSERT(view_holds(bytes, sizeof(bytes)));
     ASSERT_EQ(disk_byte(0), 1);
     ASSERT_EQ(write_calls, 0);
     ASSERT_EQ(sync_calls, 0);
@@ -208,7 +206,7 @@ static void test_allocation_failure_keeps_original_byte(void) {
     ASSERT(hex_edit_begin());
     fail_allocation = 1;
     ASSERT(!hex_edit_set_byte(0, 0xff));
-    ASSERT_EQ(global_cfg.file[0], 1);
+    ASSERT_EQ(file_byte(0), 1);
     ASSERT_EQ(disk_byte(0), 1);
     ASSERT_EQ(hex_edit_dirty_count(), 0u);
     fail_allocation = 0;
@@ -232,8 +230,8 @@ static void test_external_write_refuses_save_and_reload_sees_change(void) {
     ASSERT_EQ(disk_byte(0), 1);
     ASSERT(!hex_edit_set_byte(1, 8));
     hex_edit_cancel();
-    ASSERT_EQ(global_cfg.file[0], 1);
-    ASSERT_EQ(global_cfg.file[3], 7);
+    ASSERT_EQ(file_byte(0), 1);
+    ASSERT_EQ(file_byte(3), 7);
 }
 
 static void test_replaced_path_refuses_begin_and_save(void) {
@@ -266,7 +264,6 @@ static void test_truncated_file_refuses_save_and_cancel_reloads_size(void) {
     ASSERT(!global_cfg.editing);
     ASSERT_EQ(global_cfg.num_bytes, 0u);
     ASSERT_EQ(global_cfg.cur_byte, 0u);
-    ASSERT_EQ(global_cfg.file, NULL);
 }
 
 static void test_partial_save_failure_can_retry(void) {
@@ -298,8 +295,8 @@ static void test_cancel_after_partial_save_reloads_actual_disk(void) {
     fail_write_call = 2;
     ASSERT(!hex_edit_save());
     hex_edit_cancel();
-    ASSERT_EQ(global_cfg.file[0], 8);
-    ASSERT_EQ(global_cfg.file[3], 4);
+    ASSERT_EQ(file_byte(0), 8);
+    ASSERT_EQ(file_byte(3), 4);
     ASSERT_EQ(hex_edit_dirty_count(), 0u);
     ASSERT_EQ(write_calls, 2);
 }
@@ -364,7 +361,7 @@ static void test_save_refreshes_detection_and_preserves_manual_profile(void) {
 
 static void test_sparse_file_edit_beyond_four_gib(void) {
     if (SIZE_MAX <= UINT32_MAX) {
-        printf("  SKIP sparse >4GiB mapping on a 32-bit address space\n");
+        printf("  SKIP files beyond a 32-bit size\n");
         return;
     }
     const uint8_t first = 0x11;
@@ -375,7 +372,7 @@ static void test_sparse_file_edit_beyond_four_gib(void) {
     ASSERT_EQ(global_cfg.num_bytes, (size_t)(large_offset + 1));
     ASSERT(hex_edit_begin());
     ASSERT(hex_edit_set_byte((size_t)large_offset, 0xa5));
-    ASSERT_EQ(global_cfg.file[(size_t)large_offset], 0xa5);
+    ASSERT_EQ(file_byte((size_t)large_offset), 0xa5);
     ASSERT_EQ(disk_byte((size_t)large_offset), 0);
     ASSERT(hex_edit_save());
     ASSERT_EQ(disk_byte((size_t)large_offset), 0xa5);
@@ -385,6 +382,34 @@ static void test_sparse_file_edit_beyond_four_gib(void) {
     ASSERT_EQ(fstat(test_fd, &st), 0);
     ASSERT_EQ(st.st_size, (off_t)(large_offset + 1));
     ASSERT((uint64_t)st.st_blocks * 512 < UINT64_C(16) * 1024 * 1024);
+}
+
+static void test_pending_edits_overlay_any_span(void) {
+    static uint8_t bytes[200000], read[sizeof(bytes)];
+    const size_t offsets[] = {0, 1, 65535, 65536, 65537, 131071, 131072, sizeof(bytes) - 1};
+    const size_t count = sizeof(offsets) / sizeof(offsets[0]);
+    for (size_t i = 0; i < sizeof(bytes); ++i)
+        bytes[i] = (uint8_t)(i % 251);
+    ASSERT(open_bytes(bytes, sizeof(bytes)));
+    ASSERT(hex_edit_begin());
+    for (size_t i = 0; i < count; ++i) {
+        ASSERT(hex_edit_set_byte(offsets[i], 0xfe));
+        bytes[offsets[i]] = 0xfe;
+        ASSERT(view_holds(bytes, sizeof(bytes)));
+    }
+    /* Spans that start before, at and after an edit, and end likewise. */
+    for (size_t start = 65530; start < 65542; ++start) {
+        for (size_t length = 0; length < 12; ++length) {
+            ASSERT(file_read(start, read, length));
+            ASSERT_EQ(memcmp(read, bytes + start, length), 0);
+        }
+    }
+    ASSERT(file_read_saved(65536, read, 1));
+    ASSERT_EQ(read[0], 65536 % 251);
+    ASSERT(hex_edit_save());
+    ASSERT(file_read_saved(65536, read, 1));
+    ASSERT_EQ(read[0], 0xfe);
+    ASSERT(view_holds(bytes, sizeof(bytes)));
 }
 
 static void test_backup_precedes_edits_and_survives_save(void) {
@@ -414,7 +439,7 @@ static void test_failed_backup_refuses_editing_without_mutation(void) {
     ASSERT(!hex_edit_begin());
     ASSERT(!global_cfg.editing);
     ASSERT_EQ(hex_edit_dirty_count(), 0u);
-    ASSERT_EQ(memcmp(global_cfg.file, bytes, sizeof(bytes)), 0);
+    ASSERT(view_holds(bytes, sizeof(bytes)));
     ASSERT_EQ(disk_byte(0), 0x11);
     ASSERT_EQ(write_calls, 0);
     ASSERT_EQ(rmdir(backup), 0);
@@ -427,17 +452,17 @@ static void test_multi_field_patch_is_atomic_on_invalid_span_and_allocation_fail
     ASSERT(hex_edit_begin());
     hexPatch patches[] = {{0, replacements, 2}, {3, replacements, 2}};
     ASSERT(!hex_edit_patch(patches, 2));
-    ASSERT_EQ(memcmp(global_cfg.file, bytes, sizeof(bytes)), 0);
+    ASSERT(view_holds(bytes, sizeof(bytes)));
     ASSERT_EQ(hex_edit_dirty_count(), 0u);
     patches[1].offset = 2;
     fail_allocation = 1;
     ASSERT(!hex_edit_patch(patches, 2));
-    ASSERT_EQ(memcmp(global_cfg.file, bytes, sizeof(bytes)), 0);
+    ASSERT(view_holds(bytes, sizeof(bytes)));
     ASSERT_EQ(hex_edit_dirty_count(), 0u);
     fail_allocation = 0;
     ASSERT(hex_edit_patch(patches, 2));
-    ASSERT_EQ(global_cfg.file[0], 8);
-    ASSERT_EQ(global_cfg.file[3], 9);
+    ASSERT_EQ(file_byte(0), 8);
+    ASSERT_EQ(file_byte(3), 9);
     ASSERT_EQ(hex_edit_dirty_count(), 4u);
     ASSERT_EQ(disk_byte(0), 1);
 }
@@ -458,7 +483,7 @@ static void test_empty_and_null_patch_spans(void) {
     ASSERT(!hex_edit_patch(&patch, 1));
     fail_allocation = 0;
     ASSERT_EQ(hex_edit_dirty_count(), 0u);
-    ASSERT_EQ(memcmp(global_cfg.file, bytes, sizeof(bytes)), 0);
+    ASSERT(view_holds(bytes, sizeof(bytes)));
 }
 
 static void test_overlapping_patches_preserve_sorted_edits(void) {
@@ -470,11 +495,11 @@ static void test_overlapping_patches_preserve_sorted_edits(void) {
     hexPatch patches[] = {{0, first, sizeof(first)}, {1, second, sizeof(second)}};
     ASSERT(hex_edit_patch(patches, 2));
     const uint8_t expected[] = {8, 2, 7, 4, 6};
-    ASSERT_EQ(memcmp(global_cfg.file, expected, sizeof(expected)), 0);
+    ASSERT(view_holds(expected, sizeof(expected)));
     ASSERT_EQ(hex_edit_dirty_count(), 3u);
     patches[1].offset = SIZE_MAX;
     ASSERT(!hex_edit_patch(patches, 2));
-    ASSERT_EQ(memcmp(global_cfg.file, expected, sizeof(expected)), 0);
+    ASSERT(view_holds(expected, sizeof(expected)));
     ASSERT_EQ(hex_edit_dirty_count(), 3u);
     ASSERT(hex_edit_save());
     ASSERT_EQ(write_calls, 3);
@@ -510,12 +535,12 @@ static void test_failed_patch_growth_preserves_pending_edits(void) {
     ASSERT(!hex_edit_patch(&patch, 1));
     ASSERT_EQ(hex_edit_dirty_count(), 1u);
     bytes[100] = 9;
-    ASSERT_EQ(memcmp(global_cfg.file, bytes, sizeof(bytes)), 0);
+    ASSERT(view_holds(bytes, sizeof(bytes)));
     ASSERT_EQ(disk_byte(100), 0);
     fail_allocation = 0;
     ASSERT(hex_edit_patch(&patch, 1));
     ASSERT_EQ(hex_edit_dirty_count(), sizeof(replacement));
-    ASSERT_EQ(memcmp(global_cfg.file, replacement, sizeof(replacement)), 0);
+    ASSERT(view_holds(replacement, sizeof(replacement)));
     ASSERT(hex_edit_save());
     ASSERT_EQ(hex_edit_dirty_count(), 0u);
     ASSERT_EQ(disk_byte(100), 7);
@@ -529,7 +554,7 @@ static void test_preview_stages_without_backup_and_never_saves(void) {
     snprintf(backup, sizeof(backup), "%s.backup", test_path);
     ASSERT(hex_edit_preview());
     ASSERT(hex_edit_patch(&patch, 1));
-    ASSERT_EQ(global_cfg.file[1], 9);
+    ASSERT_EQ(file_byte(1), 9);
     ASSERT_EQ(hex_edit_dirty_count(), 1u);
     ASSERT(!hex_edit_save());
     ASSERT_EQ(disk_byte(1), 2);
@@ -537,7 +562,7 @@ static void test_preview_stages_without_backup_and_never_saves(void) {
     ASSERT_NE(access(backup, F_OK), 0);
     /* Editing after a preview is an ordinary session again. */
     hex_edit_cancel();
-    ASSERT_EQ(global_cfg.file[1], 2);
+    ASSERT_EQ(file_byte(1), 2);
     ASSERT(hex_edit_begin());
     ASSERT_EQ(access(backup, F_OK), 0);
     ASSERT(hex_edit_patch(&patch, 1));
@@ -561,6 +586,7 @@ int main(void) {
     RUN_TEST(test_interrupted_io_retries_and_short_io_fails);
     RUN_TEST(test_save_refreshes_detection_and_preserves_manual_profile);
     RUN_TEST(test_sparse_file_edit_beyond_four_gib);
+    RUN_TEST(test_pending_edits_overlay_any_span);
     RUN_TEST(test_backup_precedes_edits_and_survives_save);
     RUN_TEST(test_failed_backup_refuses_editing_without_mutation);
     RUN_TEST(test_multi_field_patch_is_atomic_on_invalid_span_and_allocation_failure);
