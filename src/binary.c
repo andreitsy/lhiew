@@ -277,9 +277,10 @@ static int detect_mz(const uint8_t *data, size_t size, binaryInfo *info) {
     info->format = BINARY_FORMAT_MZ;
     if (size < 28) return 0;
     if (size >= 64) {
+        /* DOS itself ignores this field, and older linkers put relocations, code or
+           text here. It is a pointer only if it leads to a known signature. */
         uint32_t new_header = read_u32(data + 60, 0);
-        if (new_header >= 64) {
-            if (!byte_span(size, new_header, 2)) return 0;
+        if (new_header >= 64 && byte_span(size, new_header, 2)) {
             const uint8_t *p = data + new_header;
             if (p[0] == 'P' && p[1] == 'E') {
                 info->format = BINARY_FORMAT_PE;
