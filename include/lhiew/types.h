@@ -68,6 +68,7 @@ typedef struct architectureSpec {
 typedef struct disassemblerRow {
     size_t start_byte;
     size_t end_byte;
+    uint64_t address;            /* Runtime address where mapped, else the offset. */
     char   diss_str[DISASSEMBLED_BUFFER_SIZE];
 } disassemblerRow;
 

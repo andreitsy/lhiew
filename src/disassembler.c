@@ -89,7 +89,8 @@ static void decoder_free(instructionDecoder *decoder) {
 }
 
 static size_t decode_instruction(instructionDecoder *decoder, size_t offset,
-                                 size_t anchor, char *text) {
+                                 size_t anchor, disassemblerRow *row) {
+    char *text = row->diss_str;
     size_t length = global_cfg.num_bytes - offset;
     if (offset < anchor && anchor - offset < length)
         length = anchor - offset;
@@ -107,6 +108,7 @@ static size_t decode_instruction(instructionDecoder *decoder, size_t offset,
         if (region.size - within < length)
             length = region.size - within;
     }
+    row->address = address;
     if (!decoder->enabled || address % decoder->alignment)
         goto invalid;
 
@@ -138,6 +140,54 @@ invalid:
     return 1;
 }
 
+/* Decode the row at *offset and advance past it. */
+static void decode_row(instructionDecoder *decoder, size_t *offset, size_t anchor,
+                       disassemblerRow *row) {
+    row->start_byte = *offset;
+    *offset += decode_instruction(decoder, *offset, anchor, row);
+    row->end_byte = *offset;
+}
+
+/* Find where to decode from to reach position with at least rows instructions,
+   and the state they leave, before it. Variable-length backward decoding is
+   heuristic; stay in the mapped region and align fixed-width architectures. */
+static size_t lookback_offset(const instructionDecoder *decoder, size_t position, size_t rows) {
+    size_t offset = position > DISASSEMBLY_LOOKBACK ? position - DISASSEMBLY_LOOKBACK : 0;
+    size_t maximum = global_cfg.architecture == ARCH_X86
+        ? ZYDIS_MAX_INSTRUCTION_LENGTH : MAX_INSTRUCTION_BYTES;
+    offset = rows > offset / maximum ? 0 : offset - rows * maximum;
+    binaryRegion region;
+    if (architecture_region(position, &region) && offset < region.offset)
+        offset = region.offset;
+    size_t alignment = decoder->alignment;
+    if (architecture_region(offset, &region)) {
+        size_t remainder = (region.address % alignment +
+                            (offset - region.offset) % alignment) % alignment;
+        if (remainder <= offset - region.offset)
+            offset -= remainder;
+    } else {
+        offset -= offset % alignment;
+    }
+    return offset;
+}
+
+void disassemble_from(size_t start, int (*visit)(const disassemblerRow *row, void *context),
+                      void *context) {
+    if (!global_cfg.file || start >= global_cfg.num_bytes)
+        return;
+    instructionDecoder decoder;
+    if (!decoder_init(&decoder))
+        die_safely("Failed to initialize disassembler");
+    disassemblerRow row;
+    /* Start may lie in a Thumb IT block, which only earlier rows reveal. */
+    for (size_t offset = lookback_offset(&decoder, start, 0); offset < start;)
+        decode_row(&decoder, &offset, start, &row);
+    do {
+        decode_row(&decoder, &start, global_cfg.num_bytes, &row);
+    } while (visit(&row, context) && start < global_cfg.num_bytes);
+    decoder_free(&decoder);
+}
+
 void free_disassembler_buffer(void) {
     free(global_cfg.disassembler_buffer);
     global_cfg.disassembler_buffer = NULL;
@@ -164,27 +214,9 @@ int disassemble_block(size_t cur_byte) {
     if (!decoder_init(&decoder))
         die_safely("Failed to initialize disassembler");
     size_t context_rows = global_cfg.screenrows / 2;
-    /* Variable-length backward decoding is heuristic. Preserve known entry and
-       cached instruction boundaries, and align fixed-width architectures. */
-    size_t read_offset = cur_byte > DISASSEMBLY_LOOKBACK
-        ? cur_byte - DISASSEMBLY_LOOKBACK : 0;
-    size_t maximum = global_cfg.architecture == ARCH_X86
-        ? ZYDIS_MAX_INSTRUCTION_LENGTH : MAX_INSTRUCTION_BYTES;
-    read_offset = context_rows > read_offset / maximum
-        ? 0 : read_offset - context_rows * maximum;
+    size_t read_offset = lookback_offset(&decoder, cur_byte, context_rows);
+    /* Preserve known entry and cached instruction boundaries. */
     size_t anchor = global_cfg.num_bytes;
-    binaryRegion region;
-    if (architecture_region(cur_byte, &region) && read_offset < region.offset)
-        read_offset = region.offset;
-    size_t alignment = decoder.alignment;
-    if (architecture_region(read_offset, &region)) {
-        size_t remainder = (region.address % alignment +
-                            (read_offset - region.offset) % alignment) % alignment;
-        if (remainder <= read_offset - region.offset)
-            read_offset -= remainder;
-    } else {
-        read_offset -= read_offset % alignment;
-    }
     const binaryInfo *info = decoder.info;
     if (info && info->has_entry && read_offset <= info->entry_offset &&
         info->entry_offset <= cur_byte)
@@ -208,10 +240,7 @@ int disassemble_block(size_t cur_byte) {
            global_cfg.screenrows * sizeof(disassemblerRow));
     /* Decode once in order: Thumb IT blocks carry decoder state between rows. */
     while (read_offset <= cur_byte) {
-        disassemblerRow *row = &global_cfg.disassembler_buffer[history_next];
-        row->start_byte = read_offset;
-        read_offset += decode_instruction(&decoder, read_offset, anchor, row->diss_str);
-        row->end_byte = read_offset;
+        decode_row(&decoder, &read_offset, anchor, &global_cfg.disassembler_buffer[history_next]);
         history_next = (history_next + 1) % history_rows;
         if (history_count < history_rows)
             history_count++;
@@ -223,12 +252,8 @@ int disassemble_block(size_t cur_byte) {
     }
 
     size_t output_row = history_count;
-    while (read_offset < global_cfg.num_bytes && output_row < global_cfg.screenrows) {
-        disassemblerRow *row = &global_cfg.disassembler_buffer[output_row++];
-        row->start_byte = read_offset;
-        read_offset += decode_instruction(&decoder, read_offset, anchor, row->diss_str);
-        row->end_byte = read_offset;
-    }
+    while (read_offset < global_cfg.num_bytes && output_row < global_cfg.screenrows)
+        decode_row(&decoder, &read_offset, anchor, &global_cfg.disassembler_buffer[output_row++]);
     decoder_free(&decoder);
     return EXIT_SUCCESS;
 }

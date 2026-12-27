@@ -26,10 +26,12 @@ static int file_ready(void) {
     return 1;
 }
 
+int executable_row_is_import(const executableRow *row) {
+    return row->kind == EXE_MODULE || row->kind == EXE_IMPORT;
+}
+
 static int visible(const executableRow *row) {
-    return global_cfg.executable_imports
-        ? row->kind == EXE_MODULE || row->kind == EXE_IMPORT
-        : row->kind == EXE_HEADER || row->kind == EXE_REGION;
+    return executable_row_is_import(row) == global_cfg.executable_imports;
 }
 
 static size_t visible_count(void) {
@@ -71,15 +73,18 @@ void executable_browser_close(void) {
     executable_free(&browser);
 }
 
+/* Parsing leaves no editable row in an unsupported or malformed table. */
+static int can_edit(const executableRow *row) {
+    if (row && row->editable) return 1;
+    editor_set_status_message("This record is not available for import editing");
+    return 0;
+}
+
 static void start_edit(void) {
     if (!file_ready()) return;
     refresh();
     const executableRow *row = selected();
-    if (browser.status != EXE_OK || !row || !row->editable) {
-        editor_set_status_message("This record is not available for import editing");
-        return;
-    }
-    if (!hex_edit_begin()) return;
+    if (!can_edit(row) || !hex_edit_begin()) return;
     global_cfg.mode = HEX_MODE;
     switch_mode();
     if (row->name_offset != SIZE_MAX) {
@@ -95,43 +100,49 @@ static void start_edit(void) {
     global_cfg.statusmsg[0] = '\0';
 }
 
+int executable_encode_edit(const executableRow *row, const char *input, size_t length,
+                           executableEdit *edit) {
+    if (!can_edit(row))
+        return 0;
+    edit->count = 1;
+    if (row->name_offset != SIZE_MAX) {
+        if (length != row->name_length) {
+            editor_set_status_message("Name must contain exactly %zu bytes", row->name_length);
+            return 0;
+        }
+        edit->patches[0] = (hexPatch){row->name_offset, (const uint8_t *)input, length};
+        return 1;
+    }
+    uint32_t ordinal = 0;
+    int valid = length != 0;
+    for (size_t i = 0; valid && i < length; ++i) {
+        unsigned digit = (unsigned char)input[i] - '0';
+        if (digit > 9 || digit > row->ordinal_max ||
+            ordinal > (row->ordinal_max - digit) / 10)
+            valid = 0;
+        else
+            ordinal = ordinal * 10 + digit;
+    }
+    if (!valid) {
+        editor_set_status_message("Ordinal must be decimal 0..%u", row->ordinal_max);
+        return 0;
+    }
+    uint64_t value = row->ordinal_flags | ordinal;
+    for (size_t i = 0; i < sizeof(edit->ordinal); ++i)
+        edit->ordinal[i] = (uint8_t)(value >> (8 * i));
+    edit->patches[0] = (hexPatch){row->ordinal_offset, edit->ordinal, row->ordinal_width};
+    if (row->mirror_offset != SIZE_MAX && row->mirror_offset != row->ordinal_offset)
+        edit->patches[edit->count++] = (hexPatch){row->mirror_offset, edit->ordinal,
+                                                  row->ordinal_width};
+    return 1;
+}
+
 static void apply_edit(void) {
     if (!file_ready()) return;
-    const executableRow *row = selected();
-    if (!row || browser.status != EXE_OK || !row->editable) return;
-    hexPatch patches[2];
-    size_t count = 1;
-    uint8_t encoded[8];
-    if (global_cfg.executable_prompt == 1) {
-        if (global_cfg.executable_input_length != row->name_length) {
-            editor_set_status_message("Name must contain exactly %zu bytes", row->name_length);
-            return;
-        }
-        patches[0] = (hexPatch){row->name_offset,
-            (const uint8_t *)global_cfg.executable_input, row->name_length};
-    } else {
-        uint32_t ordinal = 0;
-        int valid = global_cfg.executable_input_length != 0;
-        for (size_t i = 0; valid && i < global_cfg.executable_input_length; ++i) {
-            unsigned digit = (unsigned char)global_cfg.executable_input[i] - '0';
-            if (digit > 9 || digit > row->ordinal_max ||
-                ordinal > (row->ordinal_max - digit) / 10)
-                valid = 0;
-            else
-                ordinal = ordinal * 10 + digit;
-        }
-        if (!valid) {
-            editor_set_status_message("Ordinal must be decimal 0..%u", row->ordinal_max);
-            return;
-        }
-        uint64_t value = row->ordinal_flags | ordinal;
-        for (unsigned i = 0; i < row->ordinal_width; ++i)
-            encoded[i] = (uint8_t)(value >> (8 * i));
-        patches[0] = (hexPatch){row->ordinal_offset, encoded, row->ordinal_width};
-        if (row->mirror_offset != SIZE_MAX && row->mirror_offset != row->ordinal_offset)
-            patches[count++] = (hexPatch){row->mirror_offset, encoded, row->ordinal_width};
-    }
-    if (!hex_edit_patch(patches, count)) return;
+    executableEdit edit;
+    if (!executable_encode_edit(selected(), global_cfg.executable_input,
+                                global_cfg.executable_input_length, &edit) ||
+        !hex_edit_patch(edit.patches, edit.count)) return;
     global_cfg.executable_prompt = 0;
     refresh();
     editor_set_status_message("Import edit staged; F9 saves, Esc returns to hex");
@@ -198,6 +209,12 @@ static void append_line(append_buffer *ab, const char *text, size_t width) {
     }
 }
 
+void executable_draw_row(append_buffer *ab, const executableRow *row, size_t width) {
+    char line[640];
+    snprintf(line, sizeof(line), "%0*zx %s", (int)editor_offset_width(), row->offset, row->label);
+    append_line(ab, line, width);
+}
+
 void executable_browser_draw(append_buffer *ab) {
     if (global_cfg.executable_prompt) {
         const executableRow *edit = selected();
@@ -216,8 +233,8 @@ void executable_browser_draw(append_buffer *ab) {
     size_t position = 0, index = 0;
     for (size_t y = 0; y < global_cfg.screenrows; ++y) {
         append_to_buffer(ab, "\x1b[K", 3);
-        char line[640] = "";
-        int highlight = 0;
+        char line[sizeof(browser.message)] = "";
+        const executableRow *row = NULL;
         if (!y) {
             snprintf(line, sizeof(line), "%s %s %zu/%zu%s", browser.format,
                      global_cfg.executable_imports ? "Imports" : "Headers/regions",
@@ -228,19 +245,21 @@ void executable_browser_draw(append_buffer *ab) {
                      ? (global_cfg.executable_imports ? "No imports" : "No header records")
                      : browser.message);
         } else {
-            while (index < browser.count) {
-                const executableRow *row = &browser.rows[index++];
-                if (!visible(row)) continue;
-                if (position++ < first) continue;
-                highlight = position - 1 == global_cfg.executable_choice;
-                snprintf(line, sizeof(line), "%c %0*zx %s", highlight ? '>' : ' ',
-                         (int)editor_offset_width(), row->offset, row->label);
-                break;
+            while (!row && index < browser.count) {
+                const executableRow *next = &browser.rows[index++];
+                if (visible(next) && position++ >= first) row = next;
             }
         }
-        if (highlight) append_to_buffer(ab, "\x1b[7m", 4);
-        append_line(ab, line, global_cfg.screencols);
-        if (highlight) append_to_buffer(ab, "\x1b[m", 3);
+        if (row) {
+            int highlight = position - 1 == global_cfg.executable_choice;
+            size_t width = global_cfg.screencols > 2 ? global_cfg.screencols - 2 : 0;
+            if (highlight) append_to_buffer(ab, "\x1b[7m", 4);
+            append_line(ab, highlight ? "> " : "  ", global_cfg.screencols);
+            executable_draw_row(ab, row, width);
+            if (highlight) append_to_buffer(ab, "\x1b[m", 3);
+        } else {
+            append_line(ab, line, global_cfg.screencols);
+        }
         append_to_buffer(ab, "\r\n", 2);
     }
 }

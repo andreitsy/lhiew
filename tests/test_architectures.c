@@ -466,6 +466,92 @@ static void test_detection_cache_requires_same_mapping_and_size(void) {
     ASSERT_EQ(architecture_binary_info(), NULL);
 }
 
+static void test_profile_ids_find_their_profile(void) {
+    size_t index = SIZE_MAX;
+    for (size_t i = 0; i < architecture_profile_count(); ++i) {
+        ASSERT(architecture_find(architecture_profile(i)->id, &index));
+        ASSERT_EQ(index, i);
+    }
+    ASSERT(architecture_find("X86_64", &index));
+    ASSERT_EQ(index, find_profile(ARCH_X86, 0, MODE_LONG_COMPAT_64));
+    ASSERT(!architecture_find("x86-6", &index));
+    ASSERT(!architecture_find("x86-644", &index));
+    ASSERT(!architecture_find("", &index));
+}
+
+static void test_active_profile_and_selection_label(void) {
+    open_fixture("elf_aarch64.bin");
+    const architectureProfile *active = architecture_active_profile();
+    ASSERT_NE(active, NULL);
+    ASSERT_STR_EQ(active->id, "aarch64");
+    ASSERT_STR_EQ(architecture_selection_label(), "auto");
+    ASSERT(architecture_jump_to_entry());
+    ASSERT_EQ(global_cfg.cur_byte, (size_t)0x100);
+    architecture_select(find_profile(ARCH_X86, 0, REAL));
+    ASSERT_EQ(architecture_active_profile(), architecture_profile(architecture_current_profile()));
+    ASSERT_STR_EQ(architecture_selection_label(), "manual");
+
+    open_fixture("elf_unknown.bin");
+    ASSERT_EQ(architecture_active_profile(), NULL);
+    open_fixture("raw_x86_16.bin");
+    ASSERT_STR_EQ(architecture_selection_label(), "auto/raw");
+    ASSERT(!architecture_jump_to_entry());
+}
+
+typedef struct rowList {
+    disassemblerRow rows[8];
+    size_t count;
+    size_t limit;
+} rowList;
+
+static int collect_row(const disassemblerRow *row, void *context) {
+    rowList *list = context;
+    list->rows[list->count++] = *row;
+    return list->count < list->limit;
+}
+
+/* The centered view and the forward listing must never decode differently. */
+static void test_forward_listing_matches_the_view(void) {
+    static const char *const names[] = {"elf_x86_64_branch.bin", "elf_thumb_it.bin",
+                                        "elf_riscv64_branch.bin", "raw_arm_truncated.bin"};
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
+        open_fixture(names[i]);
+        architecture_jump_to_entry();
+        size_t start = global_cfg.cur_byte;
+        binaryRegion region;
+        uint64_t address = architecture_region(start, &region)
+            ? region.address + start - region.offset : start;
+        disassemble_block(start);
+        ASSERT_EQ(find_row(start)->address, address);
+        /* Start at every row: Thumb IT conditions depend on the rows before. */
+        for (size_t listings = 0; listings < 3; ++listings) {
+            rowList list = {.limit = 3};
+            disassemble_from(start, collect_row, &list);
+            ASSERT_EQ(list.rows[0].start_byte, start);
+            for (size_t row = 0; row < list.count; ++row) {
+                const disassemblerRow *viewed = find_row(list.rows[row].start_byte);
+                ASSERT_NE(viewed, NULL);
+                ASSERT_EQ(viewed->end_byte, list.rows[row].end_byte);
+                ASSERT_EQ(viewed->address, list.rows[row].address);
+                ASSERT_STR_EQ(viewed->diss_str, list.rows[row].diss_str);
+            }
+            start = list.rows[0].end_byte;
+        }
+    }
+}
+
+static void test_forward_listing_starts_and_stops_exactly(void) {
+    open_fixture("raw_x86_16.bin");
+    rowList list = {.limit = 1};
+    /* Byte 1 is inside the first instruction, but is where decoding starts. */
+    disassemble_from(1, collect_row, &list);
+    ASSERT_EQ(list.count, (size_t)1);
+    ASSERT_EQ(list.rows[0].start_byte, (size_t)1);
+    list = (rowList){.limit = 8};
+    disassemble_from(global_cfg.num_bytes, collect_row, &list);
+    ASSERT_EQ(list.count, (size_t)0);
+}
+
 int main(void) {
     printf("test_architectures:\n");
     for (size_t i = 0; i < sizeof(header_cases) / sizeof(header_cases[0]); ++i) {
@@ -490,6 +576,10 @@ int main(void) {
     RUN_TEST(test_thumb_it_context_survives_centering_and_redraw);
     RUN_TEST(test_profile_bounds_and_auto_label);
     RUN_TEST(test_detection_cache_requires_same_mapping_and_size);
+    RUN_TEST(test_profile_ids_find_their_profile);
+    RUN_TEST(test_active_profile_and_selection_label);
+    RUN_TEST(test_forward_listing_matches_the_view);
+    RUN_TEST(test_forward_listing_starts_and_stops_exactly);
     cleanup_fixture();
     TEST_REPORT();
 }

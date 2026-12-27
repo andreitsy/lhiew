@@ -53,11 +53,11 @@ static void append_selected(append_buffer *ab, const char *text, size_t length, 
     if (selected) append_to_buffer(ab, "\x1b[m", 3);
 }
 
-static void append_hex_byte(append_buffer *ab, size_t position) {
+static void append_hex_byte(append_buffer *ab, size_t position, size_t cursor) {
     static const char digits[] = "0123456789abcdef";
     uint8_t byte = global_cfg.file[position];
     char hex[] = {digits[byte >> 4], digits[byte & 15]};
-    append_selected(ab, hex, sizeof(hex), position == global_cfg.cur_byte);
+    append_selected(ab, hex, sizeof(hex), position == cursor);
 }
 
 static void append_offset(append_buffer *ab, size_t offset, int selected) {
@@ -79,36 +79,32 @@ static size_t displayed_row_length(size_t y, size_t *start) {
     return remaining < columns ? remaining : columns;
 }
 
+void draw_text_at(append_buffer *ab, size_t start, size_t length) {
+    append_clipped(ab, (const char *)&global_cfg.file[start], length,
+                   global_cfg.screencols, 0);
+}
+
 void draw_row_text(size_t y, append_buffer *ab) {
     size_t start = 0;
     size_t len = displayed_row_length(y, &start);
     if (len)
-        append_clipped(ab, (const char *)&global_cfg.file[start], len,
-                       global_cfg.screencols, 0);
+        draw_text_at(ab, start, len);
 }
 
-void draw_row_hex(size_t y, append_buffer *ab) {
-    size_t start = 0;
-    size_t len = displayed_row_length(y, &start);
-    if (!len) {
-        if (global_cfg.screencols)
-            append_to_buffer(ab, "~", 1);
-        return;
-    }
-
+void draw_hex_at(append_buffer *ab, size_t start, size_t length, size_t cursor) {
     size_t offset_width = editor_offset_width();
     if (global_cfg.screencols < offset_width + 9)
         return;
     size_t columns = (global_cfg.screencols - offset_width - 5) / 4;
     if (columns > global_cfg.cur_screencols)
         columns = global_cfg.cur_screencols;
-    if (len > columns)
-        len = columns;
+    if (length > columns)
+        length = columns;
     append_offset(ab, start, 0);
 
     for (size_t j = 0; j < columns; ++j) {
-        if (j < len) {
-            append_hex_byte(ab, start + j);
+        if (j < length) {
+            append_hex_byte(ab, start + j, cursor);
             append_to_buffer(ab, " ", 1);
         } else {
             append_spaces(ab, 3);
@@ -116,28 +112,26 @@ void draw_row_hex(size_t y, append_buffer *ab) {
     }
     append_to_buffer(ab, " |", 2);
     for (size_t j = 0; j < columns; ++j) {
-        char byte = j < len ? printable_byte(global_cfg.file[start + j]) : ' ';
-        int selected = j < len && start + j == global_cfg.cur_byte;
-        append_selected(ab, &byte, 1, selected);
+        char byte = j < length ? printable_byte(global_cfg.file[start + j]) : ' ';
+        append_selected(ab, &byte, 1, j < length && start + j == cursor);
     }
     append_to_buffer(ab, "|", 1);
 }
 
-void draw_row_disassembler(size_t y, append_buffer *ab) {
-    if (!global_cfg.disassembler_buffer || y >= global_cfg.screenrows)
-        return;
-    const disassemblerRow *row = &global_cfg.disassembler_buffer[y];
-    if (row->start_byte >= row->end_byte || row->start_byte >= global_cfg.num_bytes) {
-        if (global_cfg.screencols)
-            append_to_buffer(ab, "~", 1);
-        return;
-    }
+void draw_row_hex(size_t y, append_buffer *ab) {
+    size_t start = 0;
+    size_t len = displayed_row_length(y, &start);
+    if (len)
+        draw_hex_at(ab, start, len, global_cfg.cur_byte);
+    else if (global_cfg.screencols)
+        append_to_buffer(ab, "~", 1);
+}
 
+void draw_instruction(append_buffer *ab, const disassemblerRow *row, size_t cursor) {
     size_t offset_width = editor_offset_width();
     if (global_cfg.screencols <= offset_width + 2)
         return;
-    int selected = row->start_byte <= global_cfg.cur_byte &&
-                   global_cfg.cur_byte < row->end_byte;
+    int selected = row->start_byte <= cursor && cursor < row->end_byte;
     append_offset(ab, row->start_byte, selected);
     size_t available = global_cfg.screencols - offset_width - 2;
 
@@ -146,7 +140,7 @@ void draw_row_disassembler(size_t y, append_buffer *ab) {
         for (size_t j = 0; j < 15; ++j) {
             if (global_cfg.file && j < row->end_byte - row->start_byte &&
                 j < global_cfg.num_bytes - row->start_byte) {
-                append_hex_byte(ab, row->start_byte + j);
+                append_hex_byte(ab, row->start_byte + j, cursor);
             } else {
                 append_spaces(ab, 2);
             }
@@ -160,6 +154,16 @@ void draw_row_disassembler(size_t y, append_buffer *ab) {
                    available, 1);
     if (selected)
         append_to_buffer(ab, "\x1b[m", 3);
+}
+
+void draw_row_disassembler(size_t y, append_buffer *ab) {
+    if (!global_cfg.disassembler_buffer || y >= global_cfg.screenrows)
+        return;
+    const disassemblerRow *row = &global_cfg.disassembler_buffer[y];
+    if (row->start_byte < row->end_byte && row->start_byte < global_cfg.num_bytes)
+        draw_instruction(ab, row, global_cfg.cur_byte);
+    else if (global_cfg.screencols)
+        append_to_buffer(ab, "~", 1);
 }
 
 void editor_draw_rows(append_buffer *ab) {
@@ -288,9 +292,7 @@ void editor_draw_status_bar(append_buffer *ab) {
     }
     snprintf(status, sizeof(status), "%s %zu:%zu", mode,
              global_cfg.cur_byte, global_cfg.num_bytes);
-    const binaryInfo *info = architecture_binary_info();
-    const char *selection = global_cfg.architecture_manual ? "manual"
-        : !info || info->status == BINARY_RAW ? "auto/raw" : "auto";
+    const char *selection = architecture_selection_label();
     if (global_cfg.mode == DISASSEMBLER_MODE && strlen(status) + strlen(selection) + 3 <= width)
         snprintf(status, sizeof(status), "%s [%s] %zu:%zu", mode, selection,
                  global_cfg.cur_byte, global_cfg.num_bytes);

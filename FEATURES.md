@@ -53,7 +53,7 @@ block command needs a marked range first.
 - **Forced resynchronization** — `/` restarts disassembly at the cursor. LHiew's backward decoding is heuristic, and `/` is deliberately left unbound for this.
 - **Import names on operands** — Hiew resolves imports onto indirect calls and cycles through their references. LHiew reads the tables in the `F8` browser only.
 - **Intel syntax** — Hiew prints x86 in Intel syntax. LHiew prints AT&T with no toggle.
-- **Virtual-address display** — LHiew's gutter and cursor stay on file offsets. Decoders receive mapped runtime addresses, but nothing shows or accepts a VA/RVA.
+- **Virtual-address display** — LHiew's gutter and cursor stay on file offsets. Decoders receive mapped runtime addresses, but only `lhiew disasm --json` shows them and nothing accepts a VA/RVA.
 
 ## Executables
 

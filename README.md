@@ -12,6 +12,7 @@ with text, hex and multiarchitecture disassembly views.
 - [About](#about)
 - [Getting Started](#getting-started)
     - [Usage](#usage)
+    - [Command line](#command-line)
     - [Keybindings](#keybindings)
 - [Installing](#installing)
   - [Requirements](#requirements)
@@ -145,6 +146,23 @@ See the
 [architecture analysis, implementation plan and limitations](docs/architectures.md)
 and the list of [features missing compared to Hiew](FEATURES.md).
 
+#### Command line
+
+Every operation of the viewer is also a command that prints its result and exits.
+Commands need no terminal, so scripts and LLM agents can use them:
+
+```sh
+lhiew info a.out
+lhiew disasm a.out --offset entry --count 10
+lhiew search a.out --text GLIBC --json
+lhiew patch a.out --offset 0x10 --hex "90 90" --dry-run
+```
+
+`--json` prints structured output, and `--dry-run` shows an edit without writing
+it. `lhiew help` lists all commands and options. See the
+[command line guide](docs/cli.md) for the command that matches each key, the JSON
+fields and the exit statuses.
+
 #### Tests and sample binaries
 
 After building, run `ctest --test-dir build --output-on-failure`. Unit tests cover
@@ -153,7 +171,8 @@ disassembly, rendering, cursor boundaries, and resizing. Sparse-file editing and
 backup checks exercise offsets beyond 4 GiB. When
 Python 3 is available, CTest also verifies the binary fixtures and drives the
 application through a pseudo-terminal to test live resizing, keyboard input and
-Ctrl-C/Ctrl-Z job control.
+Ctrl-C/Ctrl-Z job control. It also runs the commands and compares their rows with
+the viewer's.
 The same suite runs under strict warnings, aggressive Release optimization, and
 address/undefined-behavior sanitizers; see [development and validation](docs/development.md).
 

@@ -14,8 +14,17 @@ int search_compile(const char *text, size_t text_length, int ascii,
 int search_find(const uint8_t *data, size_t size, const uint8_t *pattern,
                 size_t length, size_t from, int backward, size_t *found);
 
+/* Store the pattern that later searches use. Zero, with a status message and
+   the previous pattern kept, if the text is empty or cannot be compiled. */
+int  search_set_pattern(const char *text, size_t length, int ascii);
+/* Move the cursor to the first match at or beyond from. Nonzero when found;
+   the status message reports the outcome. */
+int  search_run(size_t from, int backward);
 void search_open_prompt(void);
 void search_keypress(int key);
+/* Where a repeat starts: one byte beyond the match under the cursor. Zero if that
+   is outside the file. */
+int  search_repeat_start(int backward, size_t *from);
 /* Repeat the stored pattern from the cursor. Nonzero when the cursor moved. */
 int  search_repeat(int backward);
 void search_draw_prompt(append_buffer *ab);

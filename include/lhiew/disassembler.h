@@ -1,6 +1,10 @@
 #pragma once
 
-#include <stddef.h>
+#include "lhiew/types.h"
 
 int  disassemble_block(size_t cur_byte);
+/* List instructions forward, the first beginning at exactly start. visit gets each
+   row and returns zero to stop; the listing also stops at the end of the file. */
+void disassemble_from(size_t start, int (*visit)(const disassemblerRow *row, void *context),
+                      void *context);
 void free_disassembler_buffer(void);

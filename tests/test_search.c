@@ -200,6 +200,39 @@ static void test_text_prompt_retains_and_corrects_long_hex_input(void) {
     ASSERT_EQ(global_cfg.search_input[0], '\0');
 }
 
+static void test_invalid_pattern_keeps_the_previous_one(void) {
+    char text[SEARCH_PATTERN_MAX + 1];
+    memset(text, 'a', sizeof(text));
+    RESET_GLOBAL_CFG();
+    ASSERT(search_set_pattern("50 4b", 5, 0));
+    ASSERT(!search_set_pattern("5", 1, 0));
+    ASSERT(!search_set_pattern("", 0, 1));
+    ASSERT(!search_set_pattern(text, sizeof(text), 1));
+    ASSERT_EQ(global_cfg.search_pattern_length, (size_t)2);
+    ASSERT_EQ(global_cfg.search_pattern[0], 0x50);
+    ASSERT_EQ(global_cfg.search_pattern[1], 0x4b);
+}
+
+static void test_run_includes_its_start_and_repeat_leaves_it(void) {
+    uint8_t data[] = {'P', 'K', '.', 'P', 'K', '.', 'P', 'K'};
+    RESET_GLOBAL_CFG();
+    global_cfg.file = data;
+    global_cfg.num_bytes = sizeof(data);
+    ASSERT(search_set_pattern("PK", 2, 1));
+    ASSERT(search_run(0, 0));
+    ASSERT_EQ(global_cfg.cur_byte, (size_t)0);
+    ASSERT(search_repeat(0));
+    ASSERT(search_repeat(0));
+    ASSERT_EQ(global_cfg.cur_byte, (size_t)6);
+    ASSERT(!search_repeat(0));
+    ASSERT_EQ(global_cfg.cur_byte, (size_t)6);
+    ASSERT(search_run(sizeof(data), 1));
+    ASSERT_EQ(global_cfg.cur_byte, (size_t)6);
+    ASSERT(search_repeat(1));
+    ASSERT_EQ(global_cfg.cur_byte, (size_t)3);
+    RESET_GLOBAL_CFG();
+}
+
 int main(void) {
     RUN_TEST(test_compile_accepts_pairs_and_separators);
     RUN_TEST(test_compile_rejects_incomplete_bytes);
@@ -214,5 +247,7 @@ int main(void) {
     RUN_TEST(test_find_overlapping_matches_and_extreme_starts);
     RUN_TEST(test_failed_repeat_retains_selected_direction);
     RUN_TEST(test_text_prompt_retains_and_corrects_long_hex_input);
+    RUN_TEST(test_invalid_pattern_keeps_the_previous_one);
+    RUN_TEST(test_run_includes_its_start_and_repeat_leaves_it);
     TEST_REPORT();
 }

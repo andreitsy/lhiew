@@ -10,6 +10,11 @@ initialized in `init_editor()`. The canonical cursor is `global_cfg.cur_byte`;
 move it and let `switch_mode()` re-derive `cx`/`cy`. See the root `AGENTS.md`
 for that invariant and the rendering rules.
 
+The commands in `src/cli.c` call the functions behind these keys, such as
+`editor_goto`, `search_run`, `hex_edit_patch` and `executable_encode_edit`. A change
+to them, or to their status messages, also changes the command line: check
+`docs/cli.md` and run `tests/test_cli.py`.
+
 ## Quitting and job control (Ctrl-Q, Ctrl-C, Ctrl-Z)
 
 `ISIG` stays cleared, so Ctrl-C and Ctrl-Z arrive as the bytes `0x03` and `0x1a`
