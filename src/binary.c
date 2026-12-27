@@ -25,6 +25,13 @@ static int contains(const binaryRegion *region, size_t offset) {
     return offset >= region->offset && offset - region->offset < region->size;
 }
 
+/* Copy the start of a record, as much of it as the source has. */
+static int read_head(byteSource *file, size_t offset, uint8_t *bytes, size_t length) {
+    size_t left = offset < file->size ? file->size - offset : 0;
+    memset(bytes, 0, length);
+    return source_read(file, offset, bytes, left < length ? left : length);
+}
+
 static void set_architecture(binaryInfo *info, architectureId id, int be) {
     info->architecture.id = id;
     info->architecture.big_endian = be;
@@ -81,9 +88,11 @@ static void elf_architecture(binaryInfo *info, uint16_t machine, uint32_t flags,
     if (machine == 62) info->architecture.x86_mode = MODE_LONG_COMPAT_64;
 }
 
-static int elf_section(const uint8_t *data, size_t size, const binaryInfo *info,
+static int elf_section(byteSource *file, const binaryInfo *info,
                        size_t index, binaryRegion *region) {
-    const uint8_t *p = data + info->secondary_offset + index * info->secondary_stride;
+    uint8_t p[64];
+    if (!source_read(file, info->secondary_offset + index * info->secondary_stride, p,
+                     info->container_64 ? 64 : 40)) return 0;
     int be = info->container_big_endian;
     uint32_t type = read_u32(p + 4, be);
     if (!type || type == 8) return 0; /* SHT_NULL and SHT_NOBITS have no bytes. */
@@ -91,19 +100,21 @@ static int elf_section(const uint8_t *data, size_t size, const binaryInfo *info,
     uint64_t address = info->container_64 ? read_u64(p + 16, be) : read_u32(p + 12, be);
     uint64_t offset = info->container_64 ? read_u64(p + 24, be) : read_u32(p + 16, be);
     uint64_t length = info->container_64 ? read_u64(p + 32, be) : read_u32(p + 20, be);
-    return set_region(size, offset, length, address, !!(flags & 4), region);
+    return set_region(file->size, offset, length, address, !!(flags & 4), region);
 }
 
-static int elf_segment(const uint8_t *data, size_t size, const binaryInfo *info,
+static int elf_segment(byteSource *file, const binaryInfo *info,
                        size_t index, binaryRegion *region) {
-    const uint8_t *p = data + info->table_offset + index * info->table_stride;
+    uint8_t p[56];
+    if (!source_read(file, info->table_offset + index * info->table_stride, p,
+                     info->container_64 ? 56 : 32)) return 0;
     int be = info->container_big_endian;
     if (read_u32(p, be) != 1) return 0; /* PT_LOAD */
     uint64_t offset = info->container_64 ? read_u64(p + 8, be) : read_u32(p + 4, be);
     uint64_t address = info->container_64 ? read_u64(p + 16, be) : read_u32(p + 8, be);
     uint64_t length = info->container_64 ? read_u64(p + 32, be) : read_u32(p + 16, be);
     uint32_t flags = read_u32(p + (info->container_64 ? 4 : 24), be);
-    return set_region(size, offset, length, address, !!(flags & 1), region);
+    return set_region(file->size, offset, length, address, !!(flags & 1), region);
 }
 
 static void choose_entry(binaryInfo *info, const binaryRegion *region,
@@ -120,9 +131,11 @@ static void choose_entry(binaryInfo *info, const binaryRegion *region,
     }
 }
 
-static int detect_elf(const uint8_t *data, size_t size, binaryInfo *info) {
+static int detect_elf(byteSource *file, binaryInfo *info) {
     info->format = BINARY_FORMAT_ELF;
-    if (size < 16 || (data[4] != 1 && data[4] != 2) ||
+    size_t size = file->size;
+    uint8_t data[64];
+    if (!read_head(file, 0, data, sizeof(data)) || size < 16 || (data[4] != 1 && data[4] != 2) ||
         (data[5] != 1 && data[5] != 2) || data[6] != 1) return 0;
     info->container_64 = data[4] == 2;
     info->container_big_endian = data[5] == 2;
@@ -142,7 +155,8 @@ static int detect_elf(const uint8_t *data, size_t size, binaryInfo *info) {
     size_t shstride = read_u16(data + (wide ? 58 : 46), be);
     if ((!shnum && shoff) || phnum == 0xffff) {
         if (!shoff || !table_span(size, shoff, 1, shstride, wide ? 64 : 40)) return 0;
-        const uint8_t *zero = data + (size_t)shoff;
+        uint8_t zero[64];
+        if (!source_read(file, (size_t)shoff, zero, wide ? 64 : 40)) return 0;
         if (read_u32(zero + 4, be)) return 0;
         if (!shnum) shnum = wide ? read_u64(zero + 32, be) : read_u32(zero + 20, be);
         if (phnum == 0xffff) phnum = read_u32(zero + (wide ? 44 : 28), be);
@@ -161,7 +175,8 @@ static int detect_elf(const uint8_t *data, size_t size, binaryInfo *info) {
     int exact = 0;
     /* Sections offer tighter instruction-alignment boundaries than segments. */
     for (size_t i = 0; i < info->secondary_count; ++i) {
-        const uint8_t *p = data + info->secondary_offset + i * shstride;
+        uint8_t p[64];
+        if (!source_read(file, info->secondary_offset + i * shstride, p, wide ? 64 : 40)) return 0;
         uint32_t type = read_u32(p + 4, be);
         if (!type || type == 8) continue;
         uint64_t offset = wide ? read_u64(p + 24, be) : read_u32(p + 16, be);
@@ -169,10 +184,11 @@ static int detect_elf(const uint8_t *data, size_t size, binaryInfo *info) {
         uint64_t address = wide ? read_u64(p + 16, be) : read_u32(p + 12, be);
         if (!byte_span(size, offset, length) || (length && length - 1 > UINT64_MAX - address)) return 0;
         binaryRegion region;
-        if (elf_section(data, size, info, i, &region)) choose_entry(info, &region, entry, &exact);
+        if (elf_section(file, info, i, &region)) choose_entry(info, &region, entry, &exact);
     }
     for (size_t i = 0; i < info->table_count; ++i) {
-        const uint8_t *p = data + info->table_offset + i * phstride;
+        uint8_t p[56];
+        if (!source_read(file, info->table_offset + i * phstride, p, wide ? 56 : 32)) return 0;
         uint64_t offset = wide ? read_u64(p + 8, be) : read_u32(p + 4, be);
         uint64_t length = wide ? read_u64(p + 32, be) : read_u32(p + 16, be);
         uint64_t memsize = wide ? read_u64(p + 40, be) : read_u32(p + 20, be);
@@ -180,7 +196,7 @@ static int detect_elf(const uint8_t *data, size_t size, binaryInfo *info) {
         if (!byte_span(size, offset, length) || (length && length - 1 > UINT64_MAX - address) ||
             (read_u32(p, be) == 1 && length > memsize)) return 0;
         binaryRegion region;
-        if (elf_segment(data, size, info, i, &region)) choose_entry(info, &region, entry, &exact);
+        if (elf_segment(file, info, i, &region)) choose_entry(info, &region, entry, &exact);
     }
     return 1;
 }
@@ -202,9 +218,10 @@ static void pe_architecture(binaryInfo *info, uint16_t machine) {
     if (machine == 0x8664) info->architecture.x86_mode = MODE_LONG_COMPAT_64;
 }
 
-static int pe_section(const uint8_t *data, size_t size, const binaryInfo *info,
+static int pe_section(byteSource *file, const binaryInfo *info,
                       size_t index, binaryRegion *region) {
-    const uint8_t *p = data + info->table_offset + index * 40;
+    uint8_t p[40];
+    if (!source_read(file, info->table_offset + index * 40, p, sizeof(p))) return 0;
     uint64_t offset = read_u32(p + 20, 0);
     uint64_t length = read_u32(p + 16, 0);
     uint64_t virtual_size = read_u32(p + 8, 0);
@@ -212,16 +229,18 @@ static int pe_section(const uint8_t *data, size_t size, const binaryInfo *info,
     if (offset < info->stripped_size || address > UINT64_MAX - info->image_base) return 0;
     offset -= info->stripped_size;
     if (virtual_size && virtual_size < length) length = virtual_size;
-    return set_region(size, offset, length, info->image_base + address,
+    return set_region(file->size, offset, length, info->image_base + address,
                       !!(read_u32(p + 36, 0) & 0x20000000), region);
 }
 
-static int validate_pe_sections(const uint8_t *data, size_t size, binaryInfo *info,
+static int validate_pe_sections(byteSource *file, binaryInfo *info,
                                 uint64_t entry) {
+    size_t size = file->size;
     if (!table_span(size, info->table_offset, info->table_count, 40, 40)) return 0;
     int exact = 0;
     for (size_t i = 0; i < info->table_count; ++i) {
-        const uint8_t *p = data + info->table_offset + i * 40;
+        uint8_t p[40];
+        if (!source_read(file, info->table_offset + i * 40, p, sizeof(p))) return 0;
         uint64_t length = read_u32(p + 16, 0);
         uint64_t offset = read_u32(p + 20, 0);
         uint64_t address = read_u32(p + 12, 0);
@@ -230,18 +249,20 @@ static int validate_pe_sections(const uint8_t *data, size_t size, binaryInfo *in
         if (address > UINT64_MAX - info->image_base ||
             (length && length - 1 > UINT64_MAX - (info->image_base + address))) return 0;
         binaryRegion region;
-        if (pe_section(data, size, info, i, &region)) choose_entry(info, &region, entry, &exact);
+        if (pe_section(file, info, i, &region)) choose_entry(info, &region, entry, &exact);
     }
     return 1;
 }
 
-static int detect_pe(const uint8_t *data, size_t size, size_t offset, binaryInfo *info) {
+static int detect_pe(byteSource *file, size_t offset, binaryInfo *info) {
     info->format = BINARY_FORMAT_PE;
-    if (!byte_span(size, offset, 24)) return 0;
-    const uint8_t *coff = data + offset + 4;
+    size_t size = file->size;
+    uint8_t coff[20], optional[112];
+    if (!byte_span(size, offset, 24) ||
+        !source_read(file, offset + 4, coff, sizeof(coff))) return 0;
     size_t optional_size = read_u16(coff + 16, 0);
     if (!byte_span(size, offset + 24, optional_size) || optional_size < 2) return 0;
-    const uint8_t *optional = data + offset + 24;
+    if (!read_head(file, offset + 24, optional, sizeof(optional))) return 0;
     unsigned magic = read_u16(optional, 0);
     if (magic != 0x10b && magic != 0x20b) return 0;
     int wide = magic == 0x20b;
@@ -256,12 +277,13 @@ static int detect_pe(const uint8_t *data, size_t size, size_t offset, binaryInfo
     uint64_t entry = read_u32(optional + 16, 0);
     if (entry > UINT64_MAX - info->image_base) return 0;
     pe_architecture(info, read_u16(coff, 0));
-    return validate_pe_sections(data, size, info, info->image_base + entry);
+    return validate_pe_sections(file, info, info->image_base + entry);
 }
 
-static int detect_te(const uint8_t *data, size_t size, binaryInfo *info) {
+static int detect_te(byteSource *file, binaryInfo *info) {
     info->format = BINARY_FORMAT_TE;
-    if (size < 40 || read_u16(data + 6, 0) < 40) return 0;
+    uint8_t data[40];
+    if (!source_read(file, 0, data, sizeof(data)) || read_u16(data + 6, 0) < 40) return 0;
     info->stripped_size = read_u16(data + 6, 0) - 40;
     info->table_offset = 40;
     info->table_count = data[4];
@@ -270,21 +292,24 @@ static int detect_te(const uint8_t *data, size_t size, binaryInfo *info) {
     uint64_t entry = read_u32(data + 8, 0);
     if (entry > UINT64_MAX - info->image_base) return 0;
     pe_architecture(info, read_u16(data + 2, 0));
-    return validate_pe_sections(data, size, info, info->image_base + entry);
+    return validate_pe_sections(file, info, info->image_base + entry);
 }
 
-static int detect_mz(const uint8_t *data, size_t size, binaryInfo *info) {
+static int detect_mz(byteSource *file, binaryInfo *info) {
     info->format = BINARY_FORMAT_MZ;
-    if (size < 28) return 0;
+    size_t size = file->size;
+    uint8_t data[64];
+    if (!read_head(file, 0, data, sizeof(data)) || size < 28) return 0;
     if (size >= 64) {
         uint32_t new_header = read_u32(data + 60, 0);
         if (new_header >= 64) {
-            if (!byte_span(size, new_header, 2)) return 0;
-            const uint8_t *p = data + new_header;
+            uint8_t p[4];
+            if (!byte_span(size, new_header, 2) ||
+                !read_head(file, new_header, p, sizeof(p))) return 0;
             if (p[0] == 'P' && p[1] == 'E') {
                 info->format = BINARY_FORMAT_PE;
                 if (!byte_span(size, new_header, 4) || p[2] || p[3]) return 0;
-                return detect_pe(data, size, new_header, info);
+                return detect_pe(file, new_header, info);
             }
             if ((p[0] == 'N' || p[0] == 'L') && (p[1] == 'E' || p[1] == 'X')) {
                 if (p[0] == 'N' && p[1] == 'E') info->format = BINARY_FORMAT_NE;
@@ -355,13 +380,18 @@ static int macho_section(const uint8_t *p, size_t size, int be, int wide,
     return set_region(size, offset, length, address, !!(flags & 0x80000400), region);
 }
 
-static int detect_macho(const uint8_t *data, size_t size, binaryInfo *info,
+/* Segment commands are the longest that detection looks into. */
+#define MACHO_COMMAND 72
+
+static int detect_macho(byteSource *file, binaryInfo *info,
                          uint32_t magic) {
     info->format = BINARY_FORMAT_MACHO;
     int be = magic == 0xcefaedfe || magic == 0xcffaedfe;
     int wide = magic == 0xfeedfacf || magic == 0xcffaedfe;
     size_t header = wide ? 32 : 28;
-    if (size < header) return 0;
+    size_t size = file->size;
+    uint8_t data[32];
+    if (!read_head(file, 0, data, sizeof(data)) || size < header) return 0;
     info->container_big_endian = be;
     info->container_64 = wide;
     info->table_offset = header;
@@ -376,8 +406,8 @@ static int detect_macho(const uint8_t *data, size_t size, binaryInfo *info,
     int have_text = 0;
     uint64_t text_address = 0;
     for (size_t i = 0; i < info->table_count; ++i) {
-        if (!byte_span(end, offset, 8)) return 0;
-        const uint8_t *p = data + offset;
+        uint8_t p[MACHO_COMMAND];
+        if (!byte_span(end, offset, 8) || !read_head(file, offset, p, sizeof(p))) return 0;
         uint32_t command = read_u32(p, be);
         size_t length = read_u32(p + 4, be);
         if (length < 8 || !byte_span(end, offset, length)) return 0;
@@ -397,7 +427,8 @@ static int detect_macho(const uint8_t *data, size_t size, binaryInfo *info,
                 text_address = address;
             }
             for (size_t j = 0; j < sections; ++j) {
-                const uint8_t *s = p + fixed + j * stride;
+                uint8_t s[80];
+                if (!source_read(file, offset + fixed + j * stride, s, stride)) return 0;
                 uint64_t section_length = segment64 ? read_u64(s + 40, be) : read_u32(s + 36, be);
                 uint64_t section_address = segment64 ? read_u64(s + 32, be) : read_u32(s + 32, be);
                 uint32_t section_offset = read_u32(s + (segment64 ? 48 : 40), be);
@@ -432,7 +463,8 @@ static int detect_macho(const uint8_t *data, size_t size, binaryInfo *info,
         int found = 0;
         offset = header;
         for (size_t i = 0; i < info->table_count; ++i) {
-            const uint8_t *p = data + offset;
+            uint8_t p[MACHO_COMMAND];
+            if (!read_head(file, offset, p, sizeof(p))) return 0;
             uint32_t command = read_u32(p, be);
             binaryRegion region;
             if ((command == 1 || command == 0x19) &&
@@ -450,16 +482,19 @@ static int detect_macho(const uint8_t *data, size_t size, binaryInfo *info,
     return 1;
 }
 
-static int detect_fat(const uint8_t *data, size_t size, binaryInfo *info, uint32_t magic) {
+static int detect_fat(byteSource *file, binaryInfo *info, uint32_t magic) {
     info->format = BINARY_FORMAT_MACHO_FAT;
     int be = magic == 0xbebafeca || magic == 0xbfbafeca;
     int wide = magic == 0xcafebabf || magic == 0xbfbafeca;
-    if (size < 8) return 0;
+    size_t size = file->size;
+    uint8_t data[8];
+    if (!source_read(file, 0, data, sizeof(data))) return 0;
     size_t count = read_u32(data + 4, be);
     size_t stride = wide ? 32 : 20;
     if (!count || !table_span(size, 8, count, stride, stride)) return 0;
     for (size_t i = 0; i < count; ++i) {
-        const uint8_t *p = data + 8 + i * stride;
+        uint8_t p[32];
+        if (!source_read(file, 8 + i * stride, p, stride)) return 0;
         uint64_t offset = wide ? read_u64(p + 8, be) : read_u32(p + 8, be);
         uint64_t length = wide ? read_u64(p + 16, be) : read_u32(p + 12, be);
         uint32_t align = read_u32(p + (wide ? 24 : 16), be);
@@ -469,14 +504,16 @@ static int detect_fat(const uint8_t *data, size_t size, binaryInfo *info, uint32
     return 1; /* A universal binary needs an explicit slice selection. */
 }
 
-static int detect_nlm(const uint8_t *data, size_t size, binaryInfo *info) {
+static int detect_nlm(byteSource *file, binaryInfo *info) {
     info->format = BINARY_FORMAT_NLM;
-    if (size < 24) return 0;
+    size_t size = file->size;
+    uint8_t data[NLM_HEADER_SIZE];
+    if (!read_head(file, 0, data, sizeof(data)) || size < 24) return 0;
     if (memcmp(data, NLM_SIGNATURE, 24)) return 1;
     if (size < NLM_HEADER_SIZE) return 0;
     if (read_u32(data + 24, 0) != 4) return 1;
     size_t header_end;
-    if (!nlm_header_end(data, size, &header_end)) return 0;
+    if (!nlm_header_end(file, data, &header_end)) return 0;
     info->data_offset = read_u32(data + 42, 0);
     info->data_size = read_u32(data + 46, 0);
     info->table_offset = read_u32(data + 50, 0);
@@ -498,28 +535,30 @@ static int detect_nlm(const uint8_t *data, size_t size, binaryInfo *info) {
     return 1;
 }
 
-void binary_detect(const uint8_t *data, size_t size, binaryInfo *info) {
+void binary_detect(byteSource *file, binaryInfo *info) {
     if (!info) return;
     memset(info, 0, sizeof(*info));
     set_architecture(info, ARCH_UNKNOWN, 0);
-    if (!data || !size) return;
+    size_t size = file->size;
+    uint8_t data[8];
+    if (!size) return;
     /* First, because a tar archive starts with a file name such as "MZ.txt". */
-    info->archive = archive_name(data, size);
+    info->archive = archive_name(file);
     if (info->archive) {
         info->status = BINARY_ARCHIVE;
         return;
     }
-    int valid = 1;
-    if (size >= 4 && !memcmp(data, "\x7f" "ELF", 4)) valid = detect_elf(data, size, info);
-    else if (size >= 8 && !memcmp(data, "NetWare ", 8)) valid = detect_nlm(data, size, info);
-    else if (size >= 2 && data[0] == 'M' && data[1] == 'Z') valid = detect_mz(data, size, info);
-    else if (size >= 2 && data[0] == 'V' && data[1] == 'Z') valid = detect_te(data, size, info);
+    int valid = read_head(file, 0, data, sizeof(data));
+    if (size >= 4 && !memcmp(data, "\x7f" "ELF", 4)) valid = detect_elf(file, info);
+    else if (size >= 8 && !memcmp(data, "NetWare ", 8)) valid = detect_nlm(file, info);
+    else if (size >= 2 && data[0] == 'M' && data[1] == 'Z') valid = detect_mz(file, info);
+    else if (size >= 2 && data[0] == 'V' && data[1] == 'Z') valid = detect_te(file, info);
     else if (size >= 4) {
         uint32_t magic = read_u32(data, 0);
         if (magic == 0xfeedface || magic == 0xfeedfacf || magic == 0xcefaedfe || magic == 0xcffaedfe)
-            valid = detect_macho(data, size, info, magic);
+            valid = detect_macho(file, info, magic);
         else if (magic == 0xcafebabe || magic == 0xcafebabf || magic == 0xbebafeca || magic == 0xbfbafeca)
-            valid = detect_fat(data, size, info, magic);
+            valid = detect_fat(file, info, magic);
     }
     if (!valid) {
         info->status = BINARY_MALFORMED;
@@ -549,20 +588,22 @@ static void clip_region(binaryRegion *region, const binaryRegion *other, size_t 
     }
 }
 
-static int finish_region(const uint8_t *data, size_t size, const binaryInfo *info,
+static int finish_region(byteSource *file, const binaryInfo *info,
                          size_t offset, binaryRegion candidate, binaryRegion *region) {
+    size_t size = file->size;
     binaryRegion other;
     if (info->format == BINARY_FORMAT_ELF) {
         for (size_t i = 0; i < info->secondary_count; ++i)
-            if (elf_section(data, size, info, i, &other)) clip_region(&candidate, &other, offset);
+            if (elf_section(file, info, i, &other)) clip_region(&candidate, &other, offset);
     } else if (info->format == BINARY_FORMAT_PE || info->format == BINARY_FORMAT_TE) {
         for (size_t i = 0; i < info->table_count; ++i)
-            if (pe_section(data, size, info, i, &other)) clip_region(&candidate, &other, offset);
+            if (pe_section(file, info, i, &other)) clip_region(&candidate, &other, offset);
     } else if (info->format == BINARY_FORMAT_MACHO) {
         int be = info->container_big_endian;
         size_t command_offset = info->table_offset;
         for (size_t i = 0; i < info->table_count; ++i) {
-            const uint8_t *p = data + command_offset;
+            uint8_t p[MACHO_COMMAND];
+            if (!read_head(file, command_offset, p, sizeof(p))) return 0;
             uint32_t command = read_u32(p, be);
             if (command == 1 || command == 0x19) {
                 int wide = command == 0x19;
@@ -573,8 +614,10 @@ static int finish_region(const uint8_t *data, size_t size, const binaryInfo *inf
                 size_t count = read_u32(p + (wide ? 64 : 48), be);
                 size_t fixed = wide ? 72 : 56;
                 size_t stride = wide ? 80 : 68;
-                for (size_t j = 0; j < count; ++j)
-                    if (macho_section(p + fixed + j * stride, size, be, wide, &other))
+                uint8_t s[80];
+                for (size_t j = 0; j < count &&
+                     source_read(file, command_offset + fixed + j * stride, s, stride); ++j)
+                    if (macho_section(s, size, be, wide, &other))
                         clip_region(&candidate, &other, offset);
             }
             command_offset += read_u32(p + 4, be);
@@ -584,28 +627,29 @@ static int finish_region(const uint8_t *data, size_t size, const binaryInfo *inf
     return 1;
 }
 
-int binary_region_at(const uint8_t *data, size_t size, const binaryInfo *info,
+int binary_region_at(byteSource *file, const binaryInfo *info,
                      size_t offset, binaryRegion *region) {
-    if (!data || !info || !region || offset >= size ||
+    if (!file || !info || !region || offset >= file->size ||
         (info->status != BINARY_DETECTED && info->status != BINARY_UNSUPPORTED)) return 0;
+    size_t size = file->size;
     binaryRegion candidate;
     if (info->format == BINARY_FORMAT_ELF) {
         for (size_t i = 0; i < info->secondary_count; ++i)
-            if (elf_section(data, size, info, i, &candidate) && contains(&candidate, offset)) {
-                return finish_region(data, size, info, offset, candidate, region);
+            if (elf_section(file, info, i, &candidate) && contains(&candidate, offset)) {
+                return finish_region(file, info, offset, candidate, region);
             }
         for (size_t i = 0; i < info->table_count; ++i)
-            if (elf_segment(data, size, info, i, &candidate) && contains(&candidate, offset)) {
-                return finish_region(data, size, info, offset, candidate, region);
+            if (elf_segment(file, info, i, &candidate) && contains(&candidate, offset)) {
+                return finish_region(file, info, offset, candidate, region);
             }
     } else if (info->format == BINARY_FORMAT_PE || info->format == BINARY_FORMAT_TE) {
         for (size_t i = 0; i < info->table_count; ++i)
-            if (pe_section(data, size, info, i, &candidate) && contains(&candidate, offset)) {
-                return finish_region(data, size, info, offset, candidate, region);
+            if (pe_section(file, info, i, &candidate) && contains(&candidate, offset)) {
+                return finish_region(file, info, offset, candidate, region);
             }
     } else if (info->format == BINARY_FORMAT_MZ) {
         if (set_region(size, info->data_offset, info->data_size, 0, 1, &candidate) && contains(&candidate, offset)) {
-            return finish_region(data, size, info, offset, candidate, region);
+            return finish_region(file, info, offset, candidate, region);
         }
     } else if (info->format == BINARY_FORMAT_NLM) {
         /* NLM load bases are supplied by the runtime; display file-relative
@@ -626,7 +670,8 @@ int binary_region_at(const uint8_t *data, size_t size, const binaryInfo *info,
         for (int sections_first = 1; sections_first >= 0; --sections_first) {
             size_t command_offset = info->table_offset;
             for (size_t i = 0; i < info->table_count; ++i) {
-                const uint8_t *p = data + command_offset;
+                uint8_t p[MACHO_COMMAND];
+                if (!read_head(file, command_offset, p, sizeof(p))) return 0;
                 uint32_t command = read_u32(p, be);
                 if (command == 1 || command == 0x19) {
                     int wide = command == 0x19;
@@ -634,12 +679,14 @@ int binary_region_at(const uint8_t *data, size_t size, const binaryInfo *info,
                         size_t count = read_u32(p + (wide ? 64 : 48), be);
                         size_t fixed = wide ? 72 : 56;
                         size_t stride = wide ? 80 : 68;
-                        for (size_t j = 0; j < count; ++j)
-                            if (macho_section(p + fixed + j * stride, size, be, wide, &candidate) && contains(&candidate, offset)) {
-                                return finish_region(data, size, info, offset, candidate, region);
+                        uint8_t s[80];
+                        for (size_t j = 0; j < count &&
+                             source_read(file, command_offset + fixed + j * stride, s, stride); ++j)
+                            if (macho_section(s, size, be, wide, &candidate) && contains(&candidate, offset)) {
+                                return finish_region(file, info, offset, candidate, region);
                             }
                     } else if (macho_segment(p, size, be, wide, &candidate) && contains(&candidate, offset)) {
-                        return finish_region(data, size, info, offset, candidate, region);
+                        return finish_region(file, info, offset, candidate, region);
                     }
                 }
                 command_offset += read_u32(p + 4, be);

@@ -1,9 +1,10 @@
 # Hexadecimal editing
 
 LHiew can overwrite existing bytes in a regular file using hexadecimal or
-printable ASCII input. Edits stay in a private mapping until an explicit save.
-The file length does not change. There is no application-defined file-size cap;
-the file must fit the platform's file-offset types and virtual-address space.
+printable ASCII input. Edits stay in memory, apart from the file, until an explicit
+save. The file length does not change. There is no application-defined file-size cap;
+the file must fit the platform's file-offset types. Those are 64 bits wide, except
+that a 32-bit build refuses files of 4 GiB and more.
 
 This is byte editing, not an assembler. Instruction-text input, insertion,
 deletion, file resizing, new-file creation, blocks, and general undo are not
@@ -103,11 +104,16 @@ The backup stores file contents with private permissions; it does not preserve
 all source metadata, and there is no built-in restore command. It does not make
 later saves atomic or provide per-edit undo.
 
-File data is demand-paged through a private mapping. Pending change records are
-stored for modified bytes; memory use does not require a second complete file
-copy. Dirty pages and change records still consume memory, so editing large
-ranges has a cost even when opening the file is inexpensive. A whole-file mapping
-must fit available address space; no sliding mapping window is implemented.
+The viewer reads a file through 16 windows of 64 KiB, and a search through blocks of
+at most 256 KiB, so memory use does not grow with the file. Pending changes are kept
+as one record of 16 bytes for each modified byte and laid over what is read. They
+last until a save or discard, so changing a large range still takes memory.
+
+Each screen reads the file again and shows changes that other programs made to it.
+Bytes that cannot be read, because of a disk error or because the file has become
+shorter, show as zeros while the message line names the first of them. They are not
+decoded as instructions and cannot be edited, and a search stops there with the same
+message.
 
 Saving verifies the opened file's identity, length, and recorded modification
 metadata before writing changed byte ranges with positioned writes and flushing
@@ -159,7 +165,8 @@ of the Hiew gaps, in [FEATURES.md](../FEATURES.md).
 discard, backup protection, failures/conflicts,
 boundary handling, invalid/overlapping patch groups, and overwrites in a sparse
 file beyond 4 GiB. [`tests/test_file_buffer.c`](../tests/test_file_buffer.c) checks
-transactional reloads, file growth/truncation, and reopening an owned pathname. Terminal tests
+transactional reloads, file growth/truncation, reopening an owned pathname, reads that
+cross or replace windows, and unreadable sectors. Terminal tests
 in [`tests/test_hex_editor.py`](../tests/test_hex_editor.py) exercise the visible
 open → goto → edit → save → leave/reopen workflow, both
 input panes, unsaved-change prompts, navigation, read-only failures, and resize.

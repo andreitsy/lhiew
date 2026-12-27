@@ -2,6 +2,7 @@
 #include "lhiew/architecture.h"
 #include "lhiew/archive.h"
 #include "lhiew/editor.h"
+#include "lhiew/file_buffer.h"
 #include "lhiew/render.h"
 
 #include <ctype.h>
@@ -46,7 +47,7 @@ static const architectureProfile profiles[] = {
 };
 
 static binaryInfo detected;
-static const uint8_t *detected_file;
+static const FILE *detected_file;
 static size_t detected_size;
 
 size_t architecture_profile_count(void) {
@@ -72,7 +73,7 @@ int architecture_find(const char *id, size_t *index) {
 }
 
 const binaryInfo *architecture_binary_info(void) {
-    return global_cfg.binary_detected && detected_file == global_cfg.file &&
+    return global_cfg.binary_detected && detected_file == global_cfg.fp &&
            detected_size == global_cfg.num_bytes ? &detected : NULL;
 }
 
@@ -87,8 +88,9 @@ static void apply_spec(architectureSpec spec) {
 }
 
 void architecture_detect_file(void) {
-    binary_detect(global_cfg.file, global_cfg.num_bytes, &detected);
-    detected_file = global_cfg.file;
+    byteSource file = file_source();
+    binary_detect(&file, &detected);
+    detected_file = global_cfg.fp;
     detected_size = global_cfg.num_bytes;
     global_cfg.binary_detected = 1;
     global_cfg.architecture_manual = 0;
@@ -186,9 +188,10 @@ int architecture_jump_to_entry(void) {
 
 int architecture_region(size_t offset, binaryRegion *region) {
     const binaryInfo *info = architecture_binary_info();
+    byteSource file = file_source();
     return info && (info->status == BINARY_DETECTED ||
                     (info->status == BINARY_UNSUPPORTED && global_cfg.architecture_manual)) &&
-           binary_region_at(global_cfg.file, global_cfg.num_bytes, info, offset, region);
+           binary_region_at(&file, info, offset, region);
 }
 
 size_t architecture_alignment(void) {

@@ -1,5 +1,6 @@
 #include "lhiew/executable.h"
 #include "test_harness.h"
+#include "test_bytes.h"
 
 enum { NE_HEADER = 0x80, NE_SEGMENT = 0xc0, NE_MODULES = 0xc8,
        NE_NAMES = 0xd0, NE_CODE = 0x200, NE_RELOCS = 0x212 };
@@ -56,7 +57,7 @@ static void test_ne_name_and_ordinal_imports(void) {
     uint8_t data[1024];
     make_ne(data);
     executableInfo info = {0};
-    executable_parse(data, sizeof(data), &info);
+    executable_parse(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, EXE_OK);
     ASSERT_STR_EQ(info.format, "NE");
     executableRow *header = find_row(&info, EXE_HEADER, 0);
@@ -94,7 +95,7 @@ static void test_ne_reparse_shared_names_and_ordinal(void) {
     put16(data + NE_CODE + 0x10, 3);
     memcpy(data + NE_RELOCS + 16, data + NE_RELOCS, 8);
     executableInfo info = {0};
-    executable_parse(data, sizeof(data), &info);
+    executable_parse(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, EXE_OK);
     executableRow *first = find_row(&info, EXE_IMPORT, 0);
     executableRow *shared = find_row(&info, EXE_IMPORT, 2);
@@ -103,7 +104,7 @@ static void test_ne_reparse_shared_names_and_ordinal(void) {
     memcpy(data + first->name_offset, "OtherExit", first->name_length);
     memcpy(data + NE_NAMES + 1, "SYSTEM", 6);
     put16(data + NE_RELOCS + 14, 456);
-    executable_parse(data, sizeof(data), &info);
+    executable_parse(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, EXE_OK);
     first = find_row(&info, EXE_IMPORT, 0);
     shared = find_row(&info, EXE_IMPORT, 2);
@@ -122,7 +123,7 @@ static void test_ne_rejects_invalid_module_indices(void) {
         make_ne(data);
         put16(data + NE_RELOCS + 4, indices[i]);
         executableInfo info = {0};
-        executable_parse(data, sizeof(data), &info);
+        executable_parse(memory_source(data, sizeof(data)), &info);
         ASSERT_EQ(info.status, EXE_MALFORMED);
         executable_free(&info);
     }
@@ -135,7 +136,7 @@ static void test_ne_rejects_invalid_name_references(void) {
         make_ne(data);
         put16(data + NE_RELOCS + 6, offsets[i]);
         executableInfo info = {0};
-        executable_parse(data, sizeof(data), &info);
+        executable_parse(memory_source(data, sizeof(data)), &info);
         ASSERT_EQ(info.status, EXE_MALFORMED);
         executable_free(&info);
     }
@@ -146,18 +147,18 @@ static void test_ne_rejects_truncated_names_and_metadata(void) {
     make_ne(data);
     data[NE_NAMES + 12] = 255;
     executableInfo info = {0};
-    executable_parse(data, sizeof(data), &info);
+    executable_parse(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, EXE_MALFORMED);
     make_ne(data);
     put16(data + NE_HEADER + 42, 0x49);
-    executable_parse(data, sizeof(data), &info);
+    executable_parse(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, EXE_MALFORMED);
     make_ne(data);
     put16(data + NE_HEADER + 28, 2);
-    executable_parse(data, sizeof(data), &info);
+    executable_parse(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, EXE_MALFORMED);
     make_ne(data);
-    executable_parse(data, NE_HEADER + 63, &info);
+    executable_parse(memory_source(data, NE_HEADER + 63), &info);
     ASSERT_EQ(info.status, EXE_MALFORMED);
     executable_free(&info);
 }
@@ -166,12 +167,12 @@ static void test_ne_rejects_truncated_relocations(void) {
     uint8_t data[1024];
     make_ne(data);
     executableInfo info = {0};
-    executable_parse(data, NE_RELOCS + 15, &info);
+    executable_parse(memory_source(data, NE_RELOCS + 15), &info);
     ASSERT_EQ(info.status, EXE_MALFORMED);
-    executable_parse(data, NE_RELOCS - 1, &info);
+    executable_parse(memory_source(data, NE_RELOCS - 1), &info);
     ASSERT_EQ(info.status, EXE_MALFORMED);
     put16(data + NE_CODE + 0x10, UINT16_MAX);
-    executable_parse(data, sizeof(data), &info);
+    executable_parse(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, EXE_MALFORMED);
     executable_free(&info);
 }
@@ -181,19 +182,19 @@ static void test_ne_rejects_bad_segment_spans(void) {
     make_ne(data);
     executableInfo info = {0};
     put16(data + NE_HEADER + 50, UINT16_MAX);
-    executable_parse(data, sizeof(data), &info);
+    executable_parse(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, EXE_MALFORMED);
     make_ne(data);
     put16(data + NE_SEGMENT, 0);
-    executable_parse(data, sizeof(data), &info);
+    executable_parse(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, EXE_MALFORMED);
     make_ne(data);
     put16(data + NE_SEGMENT, 0xd);
-    executable_parse(data, sizeof(data), &info);
+    executable_parse(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, EXE_MALFORMED);
     make_ne(data);
     put16(data + NE_SEGMENT + 2, 0);
-    executable_parse(data, sizeof(data), &info);
+    executable_parse(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, EXE_MALFORMED);
     executable_free(&info);
 }
@@ -205,7 +206,7 @@ static void test_ne_no_imports_and_zero_fill_segment(void) {
     put16(data + NE_SEGMENT, 0);
     put16(data + NE_SEGMENT + 4, 1);
     executableInfo info = {0};
-    executable_parse(data, sizeof(data), &info);
+    executable_parse(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, EXE_OK);
     ASSERT(!find_row(&info, EXE_MODULE, 0));
     ASSERT(!find_row(&info, EXE_IMPORT, 0));
@@ -239,7 +240,7 @@ static void test_ne_rejects_overlapping_segment_and_fixup_data(void) {
                 memcpy(data + NE_SEGMENT + 8, temporary, 8);
             }
             executableInfo info = {0};
-            executable_parse(data, sizeof(data), &info);
+            executable_parse(memory_source(data, sizeof(data)), &info);
             ASSERT_EQ(info.status, EXE_MALFORMED);
             for (size_t i = 0; i < info.count; ++i) ASSERT_EQ(info.rows[i].editable, 0);
             executable_free(&info);
@@ -253,7 +254,7 @@ static void test_ne_skips_internal_relocations(void) {
     data[NE_RELOCS + 1] = 0;
     data[NE_RELOCS + 9] = 3;
     executableInfo info = {0};
-    executable_parse(data, sizeof(data), &info);
+    executable_parse(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, EXE_OK);
     ASSERT(!find_row(&info, EXE_IMPORT, 0));
     executable_free(&info);
@@ -275,7 +276,7 @@ static void test_ne_accepts_full_length_names(void) {
     data[NE_NAMES + 517] = 0;
     put16(data + 0x418, 261);
     executableInfo info = {0};
-    executable_parse(data, sizeof(data), &info);
+    executable_parse(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, EXE_OK);
     executableRow *module = find_row(&info, EXE_MODULE, 0);
     executableRow *import = find_row(&info, EXE_IMPORT, 0);
@@ -295,7 +296,7 @@ static void test_ne_zero_length_means_64k_segment(void) {
     memcpy(data + NE_CODE + 65536, data + NE_CODE + 16, 18);
     put16(data + NE_SEGMENT + 2, 0);
     executableInfo info = {0};
-    executable_parse(data, size, &info);
+    executable_parse(memory_source(data, size), &info);
     ASSERT_EQ(info.status, EXE_OK);
     executableRow *region = find_row(&info, EXE_REGION, 0);
     executableRow *import = find_row(&info, EXE_IMPORT, 0);
@@ -316,7 +317,7 @@ static void test_ne_iterated_and_additive_fixups(void) {
     memset(data + NE_CODE + 4, 0, 12);
     data[NE_RELOCS + 1] |= 4;
     executableInfo info = {0};
-    executable_parse(data, sizeof(data), &info);
+    executable_parse(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, EXE_OK);
     executableRow *region = find_row(&info, EXE_REGION, 0);
     executableRow *import = find_row(&info, EXE_IMPORT, 0);
@@ -332,12 +333,12 @@ static void test_ne_self_loading_is_explicitly_unsupported(void) {
     make_ne(data);
     put16(data + NE_HEADER + 12, 0x0800);
     executableInfo info = {0};
-    executable_parse(data, sizeof(data), &info);
+    executable_parse(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, EXE_UNSUPPORTED);
     ASSERT(strstr(info.message, "Self-loading"));
     /* The same flag identifies bound-family API for OS/2, not a loader. */
     data[NE_HEADER + 54] = 1;
-    executable_parse(data, sizeof(data), &info);
+    executable_parse(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, EXE_OK);
     executable_free(&info);
 }

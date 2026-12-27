@@ -278,6 +278,79 @@ class SearchTests(CliTestCase):
                          {"rows": [], "next_offset": None})
 
 
+class LargeFileTests(CliTestCase):
+    """Files are read through small windows, whatever their size."""
+
+    def test_file_larger_than_the_address_space(self):
+        size = (1 << 63) - 4097
+        middle = 1 << 50
+        shared = Path("/dev/shm")       # Only tmpfs takes sparse files this large.
+        if not shared.is_dir():
+            self.skipTest("no /dev/shm")
+        with tempfile.TemporaryDirectory(prefix="lhiew-cli-", dir=shared) as directory:
+            path = Path(directory) / "huge.bin"
+            try:
+                with path.open("wb") as huge:
+                    huge.write(b"START")
+                    huge.truncate(size)
+                    huge.seek(middle)
+                    huge.write(b"\x90\xc3MIDDLE")
+                    huge.seek(size - 3)
+                    huge.write(b"END")
+            except (OSError, OverflowError) as error:
+                self.skipTest(f"no huge sparse files: {error}")
+            self.assertEqual(self.json("info", path)["size"], size)
+            row = self.json("hex", path, "--offset", "end")["rows"][0]
+            self.assertEqual((row["offset"], row["text"][:1]), (hex(size - 1), "D"))
+            rows = self.json("disasm", path, "--offset", hex(middle), "--count", 2)["rows"]
+            self.assertEqual([row["text"].split()[0] for row in rows], ["nop", "ret"])
+            near = hex(middle - (1 << 20))
+            row = self.json("search", path, "--text", "MIDDLE", "--offset", near,
+                            "--count", 1)["rows"][0]
+            self.assertEqual(row["offset"], hex(middle + 2))
+            row = self.json("search", path, "--text", "END", "--backward", "--count", 1)["rows"][0]
+            self.assertEqual(row["offset"], hex(size - 3))
+            self.run_cli("patch", path, "--offset", hex(middle + 2), "--text", "middle")
+            with path.open("rb") as huge:
+                huge.seek(middle)
+                self.assertEqual(huge.read(9), b"\x90\xc3middle\0")
+            self.assertLess(path.stat().st_blocks * 512, 1 << 20)
+
+    def test_searching_a_file_does_not_keep_it_in_memory(self):
+        path = self.directory / "sparse.bin"
+        with path.open("wb") as sparse:
+            sparse.truncate(1 << 30)
+        process = subprocess.Popen([self.binary, "search", path, "--hex", "01"],
+                                   stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        _, status, usage = os.wait4(process.pid, 0)
+        process.returncode = os.waitstatus_to_exitcode(status)
+        self.assertEqual(process.returncode, 1)
+        self.assertLess(usage.ru_maxrss, 256 * 1024, "KiB resident")
+
+    def test_unreadable_bytes_are_an_error(self):
+        # Files in sysfs claim a whole page and hold less.
+        path = Path("/sys/devices/system/cpu/online")
+        try:
+            data = path.read_bytes()
+            if path.stat().st_size <= len(data) or len(data) < 4:
+                self.skipTest("no longer an example")
+        except OSError as error:
+            self.skipTest(str(error))
+        end = f"lhiew: Cannot read offset {len(data):x}: the file ends before it\n"
+        result = self.run_cli("text", path, "--count", len(data))
+        self.assertEqual(result.stdout.rstrip("\n"), data.decode().replace("\n", "."))
+        # Neither a match before them nor its row needs the missing bytes.
+        rows = self.lines("search", path, "--text", data[:1].decode(), "--count", 1, "--width", 24)
+        self.assertEqual(len(rows), 1)
+        for arguments in (("info", path), ("disasm", path, "--offset", hex(len(data))),
+                          ("search", path, "--text", "missing")):
+            result = self.run_cli(*arguments, status=2)
+            self.assertIn("Cannot read offset", result.stderr)
+        result = self.run_cli("hex", path, "--count", 64, status=2)
+        self.assertEqual(result.stderr, end)
+        self.assertIn(data[:8].hex(" "), result.stdout)
+
+
 class EditingTests(CliTestCase):
     def assert_untouched(self, path, data):
         self.assertEqual(path.read_bytes(), data)

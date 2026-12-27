@@ -10,8 +10,8 @@ typedef struct peSection {
 } peSection;
 
 typedef struct peView {
-    const uint8_t *data;
-    size_t size, sections, section_count, headers;
+    byteSource *file;
+    size_t sections, section_count, headers;
     unsigned width;
     int bound;
     peSection *regions;
@@ -99,6 +99,11 @@ static void pe_guard_edits(peGuards *guards, executableInfo *info) {
     }
 }
 
+/* A lookup or address table field, which is as wide as an address. */
+static uint64_t pe_field(const peView *pe, size_t offset) {
+    return pe->width == 8 ? source_le64(pe->file, offset) : source_le32(pe->file, offset);
+}
+
 /* A metadata item must occupy one unambiguous, file-backed RVA interval. */
 static int pe_rva(const peView *pe, uint32_t rva, size_t length,
                   size_t *offset, size_t *end) {
@@ -127,7 +132,7 @@ static int pe_string(const peView *pe, uint32_t rva, unsigned skip,
                      char name[256], size_t *offset, size_t *length) {
     size_t start, end;
     if (!pe_rva(pe, rva, skip + 1, &start, &end)) return 0;
-    return exe_name(pe->data, pe->size, start + skip, end, 0,
+    return exe_name(pe->file, start + skip, end, 0,
                     name, offset, length) && *length;
 }
 
@@ -140,7 +145,8 @@ static int pe_import_rows(const peView *pe, uint32_t rva, uint32_t length,
     if (!pe_guard(guards, info, directory, length, PE_NAME | PE_ORDINAL)) return 0;
     end = directory + length;
     for (size_t descriptor = directory; byte_span(end, descriptor, 20); descriptor += 20) {
-        const uint8_t *record = pe->data + descriptor;
+        uint8_t record[20];
+        if (!source_read(pe->file, descriptor, record, sizeof(record))) return 0;
         uint32_t lookup = read_le32(record), stamp = read_le32(record + 4);
         uint32_t name_rva = read_le32(record + 12), iat = read_le32(record + 16);
         if (!lookup && !stamp && !read_le32(record + 8) && !name_rva && !iat)
@@ -166,8 +172,7 @@ static int pe_import_rows(const peView *pe, uint32_t rva, uint32_t length,
             int terminated = 0;
             for (size_t field = bound_iat; byte_span(bound_end, field, pe->width); field += pe->width) {
                 if (!pe_guard(guards, info, field, pe->width, PE_NAME | PE_ORDINAL)) return 0;
-                uint64_t value = pe->width == 8 ? read_le64(pe->data + field) : read_le32(pe->data + field);
-                if (!value) { terminated = 1; break; }
+                if (!pe_field(pe, field)) { terminated = 1; break; }
             }
             if (!terminated)
                 return exe_error(info, EXE_MALFORMED, "Unterminated bound PE import address table");
@@ -186,8 +191,7 @@ static int pe_import_rows(const peView *pe, uint32_t rva, uint32_t length,
             size_t mirror = iat_offset + index * pe->width;
             if (!pe_guard(guards, info, field, pe->width, PE_NAME) ||
                 !pe_guard(guards, info, mirror, pe->width, PE_NAME)) return 0;
-            uint64_t value = pe->width == 8 ? read_le64(pe->data + field) : read_le32(pe->data + field);
-            uint64_t actual = pe->width == 8 ? read_le64(pe->data + mirror) : read_le32(pe->data + mirror);
+            uint64_t value = pe_field(pe, field), actual = pe_field(pe, mirror);
             if (!value) {
                 if (!actual) terminated = 1;
                 break;
@@ -273,9 +277,10 @@ static int pe_sections(peView *pe, executableInfo *info) {
     if (!pe->regions)
         return exe_error(info, EXE_LIMIT, "Not enough memory for PE section mappings");
     for (size_t i = 0; i < pe->section_count; ++i) {
-        const uint8_t *section = pe->data + pe->sections + i * 40;
+        uint8_t section[40];
+        if (!source_read(pe->file, pe->sections + i * 40, section, sizeof(section))) return 0;
         size_t offset = read_le32(section + 20), length = read_le32(section + 16);
-        if (!byte_span(pe->size, offset, length))
+        if (!byte_span(pe->file->size, offset, length))
             return exe_error(info, EXE_MALFORMED, "PE section extends past file");
         uint32_t va = read_le32(section + 12), mapped = read_le32(section + 16);
         uint32_t virtual_size = read_le32(section + 8);
@@ -299,10 +304,12 @@ static int pe_sections(peView *pe, executableInfo *info) {
     return 1;
 }
 
-static int pe_directories(peView *pe, size_t optional, size_t fixed,
+/* Table holds the addresses and sizes of the data directories. */
+static int pe_directories(peView *pe, size_t table,
                            uint32_t directories, executableInfo *info) {
     if (directories > 11) {
-        const uint8_t *bound = pe->data + optional + fixed + 11 * 8;
+        uint8_t bound[8];
+        if (!source_read(pe->file, table + 11 * 8, bound, sizeof(bound))) return 0;
         pe->bound = read_le32(bound) || read_le32(bound + 4);
         if (pe->bound) {
             size_t offset, end;
@@ -313,7 +320,8 @@ static int pe_directories(peView *pe, size_t optional, size_t fixed,
         }
     }
     if (directories > 13) {
-        const uint8_t *delay = pe->data + optional + fixed + 13 * 8;
+        uint8_t delay[8];
+        if (!source_read(pe->file, table + 13 * 8, delay, sizeof(delay))) return 0;
         if (read_le32(delay) || read_le32(delay + 4)) {
             snprintf(info->message, sizeof(info->message), "Standard imports shown; delay imports are not decoded");
             size_t offset, end;
@@ -328,29 +336,29 @@ static int pe_directories(peView *pe, size_t optional, size_t fixed,
     if (pe->bound)
         snprintf(info->message, sizeof(info->message), "Bound imports are browse-only");
     if (directories < 2) return 1;
-    const uint8_t *imports = pe->data + optional + fixed + 8;
-    return pe_imports(pe, read_le32(imports), read_le32(imports + 4), info);
+    return pe_imports(pe, source_le32(pe->file, table + 8), source_le32(pe->file, table + 12), info);
 }
 
-int exe_parse_pe(const uint8_t *data, size_t size, size_t header, executableInfo *info) {
+int exe_parse_pe(byteSource *file, size_t header, executableInfo *info) {
     snprintf(info->format, sizeof(info->format), "PE");
+    size_t size = file->size;
     if (!byte_span(size, header, 24))
         return exe_error(info, EXE_MALFORMED, "Truncated PE header");
-    size_t optional = header + 24, optional_size = read_le16(data + header + 20);
+    size_t optional = header + 24, optional_size = source_le16(file, header + 20);
     if (!byte_span(size, optional, optional_size) || optional_size < 2)
         return exe_error(info, EXE_MALFORMED, "Truncated PE optional header");
-    uint16_t magic = read_le16(data + optional);
+    uint16_t magic = source_le16(file, optional);
     if (magic != 0x10b && magic != 0x20b)
         return exe_error(info, EXE_UNSUPPORTED, "Unsupported PE optional header");
     int wide = magic == 0x20b;
     size_t fixed = wide ? 112 : 96;
     if (optional_size < fixed)
         return exe_error(info, EXE_MALFORMED, "Truncated PE data directories");
-    uint32_t directories = read_le32(data + optional + fixed - 4);
+    uint32_t directories = source_le32(file, optional + fixed - 4);
     if (directories > (optional_size - fixed) / 8)
         return exe_error(info, EXE_MALFORMED, "PE directory count exceeds optional header");
-    peView pe = {data, size, optional + optional_size,
-                 read_le16(data + header + 6), read_le32(data + optional + 60),
+    peView pe = {file, optional + optional_size,
+                 source_le16(file, header + 6), source_le32(file, optional + 60),
                  wide ? 8u : 4u, 0, NULL, 0};
     if (!byte_span(size, pe.sections, pe.section_count * 40) || pe.headers > size)
         return exe_error(info, EXE_MALFORMED, "Invalid PE section/header span");
@@ -359,10 +367,10 @@ int exe_parse_pe(const uint8_t *data, size_t size, size_t header, executableInfo
     snprintf(info->format, sizeof(info->format), "%s", wide ? "PE32+" : "PE32");
     if (!exe_add(info, EXE_HEADER, header, 24 + optional_size,
                  "%s machine=%04x sections=%zu entry RVA=%08x",
-                 info->format, read_le16(data + header + 4), pe.section_count,
-                 read_le32(data + optional + 16))) return 0;
+                 info->format, source_le16(file, header + 4), pe.section_count,
+                 source_le32(file, optional + 16))) return 0;
     int ok = pe_sections(&pe, info) &&
-             pe_directories(&pe, optional, fixed, directories, info);
+             pe_directories(&pe, optional + fixed, directories, info);
     free(pe.regions);
     return ok;
 }

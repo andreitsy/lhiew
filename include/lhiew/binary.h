@@ -1,6 +1,7 @@
 #pragma once
 
 #include "lhiew/types.h"
+#include "lhiew/byte_source.h"
 
 typedef enum binaryDetectStatus {
     BINARY_RAW = 0,
@@ -53,7 +54,7 @@ typedef struct binaryInfo {
     size_t data_size;
 } binaryInfo;
 
-void binary_detect(const uint8_t *data, size_t size, binaryInfo *info);
-int binary_region_at(const uint8_t *data, size_t size, const binaryInfo *info,
+void binary_detect(byteSource *file, binaryInfo *info);
+int binary_region_at(byteSource *file, const binaryInfo *info,
                      size_t offset, binaryRegion *region);
 const char *binary_format_name(binaryFormat format);

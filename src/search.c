@@ -1,11 +1,17 @@
 #include "lhiew/types.h"
 #include "lhiew/search.h"
 #include "lhiew/editor.h"
+#include "lhiew/file_buffer.h"
 #include "lhiew/hex_edit.h"
 #include "lhiew/input.h"
 #include "lhiew/render.h"
 
 #include <string.h>
+
+/* How many offsets a search tries at a time, at first and at most. Starting small
+   keeps the step to a match nearby cheap. */
+#define SEARCH_FIRST_BLOCK 4096
+#define SEARCH_BLOCK (256 * 1024)
 
 int search_compile(const char *text, size_t text_length, int ascii,
                    uint8_t *pattern, size_t *length) {
@@ -24,14 +30,11 @@ int search_compile(const char *text, size_t text_length, int ascii,
     return editor_parse_hex(text, text_length, pattern, SEARCH_PATTERN_MAX, length);
 }
 
-int search_find(const uint8_t *data, size_t size, const uint8_t *pattern,
-                size_t length, size_t from, int backward, size_t *found) {
-    if (!data || !pattern || !found || !length || length > size)
-        return 0;
-    size_t last = size - length;
+/* Find a match that starts from from on, or at or before it, in size bytes. The
+   pattern must fit after from. */
+static int find_in_block(const uint8_t *data, size_t size, const uint8_t *pattern,
+                         size_t length, size_t from, int backward, size_t *found) {
     if (backward) {
-        if (from > last)
-            from = last;
         for (size_t start = from + 1; start--;) {
             if (data[start] == pattern[0] &&
                 !memcmp(data + start, pattern, length)) {
@@ -41,6 +44,7 @@ int search_find(const uint8_t *data, size_t size, const uint8_t *pattern,
         }
         return 0;
     }
+    size_t last = size - length;
     for (size_t start = from; start <= last;) {
         const uint8_t *hit = memchr(data + start, pattern[0], last - start + 1);
         if (!hit)
@@ -53,6 +57,45 @@ int search_find(const uint8_t *data, size_t size, const uint8_t *pattern,
         start++;
     }
     return 0;
+}
+
+int search_find(byteSource *file, const uint8_t *pattern, size_t length,
+                size_t from, int backward, size_t *found) {
+    static uint8_t block[SEARCH_BLOCK + SEARCH_PATTERN_MAX];
+    if (!file || !pattern || !found || !length || length > SEARCH_PATTERN_MAX ||
+        length > file->size)
+        return 0;
+    size_t last = file->size - length;
+    if (from > last) {
+        if (!backward)
+            return 0;
+        from = last;
+    }
+    /* Blocks overlap by one byte less than the pattern, so that each offset from
+       which it could match is tried once, with all its bytes at hand. */
+    size_t starts = SEARCH_FIRST_BLOCK;
+    for (;;) {
+        size_t begin = !backward ? from : from < starts ? 0 : from - starts + 1;
+        size_t end = backward ? from : last - begin < starts ? last : begin + starts - 1;
+        size_t size = end - begin + length, at;
+        if (!source_read(file, begin, block, size)) {
+            /* A match before the unreadable bytes counts, so approach them. */
+            if (starts == 1)
+                return 0;
+            starts /= 2;
+            continue;
+        }
+        if (find_in_block(block, size, pattern, length, backward ? from - begin : 0,
+                          backward, &at)) {
+            *found = begin + at;
+            return 1;
+        }
+        if (backward ? !begin : end == last)
+            return 0;
+        from = backward ? begin - 1 : end + 1;
+        if (!file->failed && starts < SEARCH_BLOCK)
+            starts *= 2;
+    }
 }
 
 void search_open_prompt(void) {
@@ -88,14 +131,18 @@ int search_run(size_t from, int backward) {
     }
     if (global_cfg.editing && !hex_edit_check_file())
         return 0;
+    byteSource file = file_source();
     size_t found = 0;
-    if (!search_find(global_cfg.file, global_cfg.num_bytes,
-                     global_cfg.search_pattern, global_cfg.search_pattern_length,
+    if (!search_find(&file, global_cfg.search_pattern, global_cfg.search_pattern_length,
                      from, backward, &found)) {
+        if (file.failed && file_report_error())
+            return 0;
         editor_set_status_message("Pattern not found %s offset %zx",
                                   backward ? "before" : "after", global_cfg.cur_byte);
         return 0;
     }
+    if (file.failed)
+        file_refresh();          /* What lies beyond the match is no error. */
     global_cfg.cur_byte = found;
     global_cfg.search_backward = backward;
     switch_mode();

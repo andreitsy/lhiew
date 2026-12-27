@@ -90,7 +90,7 @@ copy/publish/flush failures, a symlink/nonregular backup, or a backup alias of t
 source prevent editing. The copy preserves bytes, not all file metadata; there
 is no restore command.
 
-Edits use the existing private mapping and remain pending until F9. Save writes
+Edits use the ordinary pending changes and are kept until F9. Save writes
 changed bytes and flushes them. A failed save can leave partial changes on disk;
 discard reloads disk contents and does not roll those writes back. The original
 backup remains available. See [hex editing and recovery limits](hex-editing.md#storage-conflicts-and-limits).

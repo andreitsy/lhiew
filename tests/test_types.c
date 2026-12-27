@@ -26,7 +26,6 @@ static void test_editor_config_zero_init(void) {
     ASSERT_EQ(global_cfg.cy, (size_t)0);
     ASSERT_EQ(global_cfg.cur_byte, (size_t)0);
     ASSERT_EQ(global_cfg.num_bytes, (size_t)0);
-    ASSERT_EQ(global_cfg.file, NULL);
     ASSERT_EQ(global_cfg.filename, NULL);
     ASSERT_EQ(global_cfg.fp, NULL);
     ASSERT_EQ(global_cfg.mode, TEXT_MODE);

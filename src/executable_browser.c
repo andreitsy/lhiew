@@ -2,6 +2,7 @@
 #include "lhiew/executable_browser.h"
 #include "lhiew/executable.h"
 #include "lhiew/editor.h"
+#include "lhiew/file_buffer.h"
 #include "lhiew/hex_edit.h"
 #include "lhiew/input.h"
 #include "lhiew/render.h"
@@ -51,7 +52,8 @@ static executableRow *selected(void) {
 }
 
 static void refresh(void) {
-    executable_parse(global_cfg.file, global_cfg.num_bytes, &browser);
+    byteSource file = file_source();
+    executable_parse(&file, &browser);
     size_t count = visible_count();
     if (global_cfg.executable_choice >= count)
         global_cfg.executable_choice = count ? count - 1 : 0;
@@ -88,7 +90,7 @@ static void start_edit(void) {
     global_cfg.mode = HEX_MODE;
     switch_mode();
     if (row->name_offset != SIZE_MAX) {
-        memcpy(global_cfg.executable_input, global_cfg.file + row->name_offset, row->name_length);
+        file_read(row->name_offset, global_cfg.executable_input, row->name_length);
         global_cfg.executable_input[row->name_length] = '\0';
         global_cfg.executable_input_length = row->name_length;
         global_cfg.executable_prompt = 1;

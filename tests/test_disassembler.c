@@ -1,17 +1,13 @@
 #include "lhiew/types.h"
 #include "test_harness.h"
+#include "test_bytes.h"
 #include "lhiew/disassembler.h"
 #include "lhiew/editor.h"
 #include "lhiew/architecture.h"
 
 static void setup_with_bytes(const uint8_t *data, size_t len) {
     RESET_GLOBAL_CFG();
-    global_cfg.num_bytes = len;
-    if (len) {
-        global_cfg.file = malloc(len);
-        memcpy(global_cfg.file, data, len);
-    }
-
+    view_bytes(data, len);
     global_cfg.cur_screencols = 80;
     global_cfg.screencols = 80;
     global_cfg.screenrows = 10;
@@ -21,8 +17,6 @@ static void setup_with_bytes(const uint8_t *data, size_t len) {
 
 static void teardown(void) {
     free_disassembler_buffer();
-    free(global_cfg.file);
-    global_cfg.file = NULL;
 }
 
 static void test_disassemble_nops(void) {
@@ -42,6 +36,29 @@ static void test_disassemble_nops(void) {
     ASSERT(strstr(global_cfg.disassembler_buffer[0].diss_str, "nop") != NULL);
 
     teardown();
+}
+
+static int keep_row(const disassemblerRow *row, void *context) {
+    *(disassemblerRow *)context = *row;
+    return 0;
+}
+
+static void test_instruction_spans_two_windows(void) {
+    /* movabs $0x1122334455667788, %rax: the longest common form, 10 bytes. */
+    const uint8_t code[] = {0x48, 0xb8, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11};
+    const size_t window = 64 * 1024;
+    static uint8_t bytes[2 * 64 * 1024];
+    for (size_t before = 1; before < sizeof(code); ++before) {
+        disassemblerRow row = {0};
+        memset(bytes, 0x90, sizeof(bytes));
+        memcpy(bytes + window - before, code, sizeof(code));
+        setup_with_bytes(bytes, sizeof(bytes));
+        disassemble_from(window - before, keep_row, &row);
+        teardown();
+        ASSERT_EQ(row.start_byte, window - before);
+        ASSERT_EQ(row.end_byte, window - before + sizeof(code));
+        ASSERT(strstr(row.diss_str, "0x1122334455667788") != NULL);
+    }
 }
 
 static void test_disassemble_fills_rows(void) {
@@ -272,7 +289,7 @@ static void test_disassemble_tall_window(void) {
     teardown();
 }
 
-static void test_disassemble_empty_or_missing_file(void) {
+static void test_disassemble_empty_or_unreadable_file(void) {
     setup_with_bytes(NULL, 0);
     global_cfg.disassembler_buffer[0].end_byte = 1;
     strcpy(global_cfg.disassembler_buffer[0].diss_str, "stale instruction");
@@ -280,9 +297,14 @@ static void test_disassemble_empty_or_missing_file(void) {
     ASSERT_EQ(disassemble_block(0), EXIT_SUCCESS);
     ASSERT_EQ(global_cfg.disassembler_buffer[0].end_byte, (size_t)0);
     ASSERT_STR_EQ(global_cfg.disassembler_buffer[0].diss_str, "");
-    global_cfg.num_bytes = 10;
+    ASSERT(!file_report_error());
+    /* The file lost its bytes after it was opened: none may pass for code. */
+    global_cfg.num_bytes = 2;
     ASSERT_EQ(disassemble_block(0), EXIT_SUCCESS);
-    ASSERT_EQ(global_cfg.disassembler_buffer[0].end_byte, (size_t)0);
+    ASSERT_STR_EQ(global_cfg.disassembler_buffer[0].diss_str, "db 00");
+    ASSERT_STR_EQ(global_cfg.disassembler_buffer[1].diss_str, "db 00");
+    ASSERT_EQ(global_cfg.disassembler_buffer[2].end_byte, (size_t)0);
+    ASSERT(file_report_error());
 
     teardown();
 }
@@ -353,6 +375,7 @@ static void test_disassemble_respects_nested_section_mapping(void) {
 int main(void) {
     printf("test_disassembler:\n");
     RUN_TEST(test_disassemble_nops);
+    RUN_TEST(test_instruction_spans_two_windows);
     RUN_TEST(test_disassemble_fills_rows);
     RUN_TEST(test_disassemble_32bit_mode);
     RUN_TEST(test_disassemble_16bit_mode);
@@ -366,7 +389,7 @@ int main(void) {
     RUN_TEST(test_disassemble_centers_near_start_and_with_invalid_bytes);
     RUN_TEST(test_disassemble_invalid_and_truncated_bytes);
     RUN_TEST(test_disassemble_tall_window);
-    RUN_TEST(test_disassemble_empty_or_missing_file);
+    RUN_TEST(test_disassemble_empty_or_unreadable_file);
     RUN_TEST(test_disassemble_without_visible_rows_or_buffer);
     RUN_TEST(test_free_disassembler_buffer_null_safe);
     RUN_TEST(test_disassemble_respects_nested_section_mapping);

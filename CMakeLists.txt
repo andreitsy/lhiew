@@ -83,6 +83,7 @@ endif()
 add_library(lhiew_core STATIC
     src/types.c
     src/append_buffer.c
+    src/byte_source.c
     src/terminal.c
     src/file_buffer.c
     src/file_backup.c
@@ -137,6 +138,10 @@ target_compile_definitions(hex_edit_test_backend PRIVATE
     HEX_PWRITE=hex_test_pwrite HEX_FSYNC=hex_test_fsync HEX_REALLOC=hex_test_realloc
     HEX_PREAD=hex_test_pread)
 target_sources(test_hex_edit PRIVATE $<TARGET_OBJECTS:hex_edit_test_backend>)
+add_library(file_buffer_test_backend OBJECT src/file_buffer.c)
+target_link_libraries(file_buffer_test_backend PRIVATE lhiew_core)
+target_compile_definitions(file_buffer_test_backend PRIVATE FILE_PREAD=file_test_pread)
+target_sources(test_file_buffer PRIVATE $<TARGET_OBJECTS:file_buffer_test_backend>)
 add_library(terminal_test_backend OBJECT src/terminal.c)
 target_link_libraries(terminal_test_backend PRIVATE lhiew_core)
 target_compile_definitions(terminal_test_backend PRIVATE TERMINAL_WRITE=terminal_test_write

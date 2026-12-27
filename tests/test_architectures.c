@@ -7,7 +7,6 @@
 #include "lhiew/input.h"
 #include "lhiew/terminal.h"
 
-#include <sys/mman.h>
 
 #ifndef LHIEW_ARCHITECTURE_FIXTURE_DIR
 #error "LHIEW_ARCHITECTURE_FIXTURE_DIR must name the architecture fixture directory"
@@ -164,8 +163,6 @@ static const fixtureCase raw_cases[] = {
 };
 
 static void cleanup_fixture(void) {
-    if (global_cfg.file && global_cfg.file != MAP_FAILED)
-        munmap(global_cfg.file, global_cfg.num_bytes);
     if (global_cfg.fp)
         fclose(global_cfg.fp);
     free(global_cfg.filename);
@@ -444,7 +441,7 @@ static void test_profile_bounds_and_auto_label(void) {
     }
 }
 
-static void test_detection_cache_requires_same_mapping_and_size(void) {
+static void test_detection_cache_requires_same_file_and_size(void) {
     open_fixture("elf_aarch64.bin");
     ASSERT_NE(architecture_binary_info(), NULL);
     size_t size = global_cfg.num_bytes;
@@ -454,13 +451,15 @@ static void test_detection_cache_requires_same_mapping_and_size(void) {
     ASSERT_EQ(architecture_region(0x100, &region), 0);
     global_cfg.num_bytes = size;
 
-    uint8_t *mapping = global_cfg.file;
-    uint8_t different_file[] = {0x90};
-    global_cfg.file = different_file;
+    FILE *detected = global_cfg.fp;
+    FILE *different_file = tmpfile();
+    ASSERT_NE(different_file, NULL);
+    global_cfg.fp = different_file;
     ASSERT_EQ(architecture_binary_info(), NULL);
     architecture_jump_to_entry();
     ASSERT_EQ(global_cfg.cur_byte, (size_t)0);
-    global_cfg.file = mapping;
+    global_cfg.fp = detected;
+    fclose(different_file);
     ASSERT_NE(architecture_binary_info(), NULL);
     global_cfg.binary_detected = 0;
     ASSERT_EQ(architecture_binary_info(), NULL);
@@ -575,7 +574,7 @@ int main(void) {
     RUN_TEST(test_variable_width_navigation_and_resize);
     RUN_TEST(test_thumb_it_context_survives_centering_and_redraw);
     RUN_TEST(test_profile_bounds_and_auto_label);
-    RUN_TEST(test_detection_cache_requires_same_mapping_and_size);
+    RUN_TEST(test_detection_cache_requires_same_file_and_size);
     RUN_TEST(test_profile_ids_find_their_profile);
     RUN_TEST(test_active_profile_and_selection_label);
     RUN_TEST(test_forward_listing_matches_the_view);

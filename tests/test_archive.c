@@ -5,6 +5,7 @@
 #include "lhiew/executable.h"
 #include "lhiew/input.h"
 #include "test_harness.h"
+#include "test_bytes.h"
 
 typedef struct archiveCase {
     const char *name;
@@ -57,7 +58,7 @@ static void test_signatures(void) {
     for (size_t i = 0; i < CASE_COUNT; ++i) {
         uint8_t data[512];
         make_archive(&cases[i], data);
-        const char *name = archive_name(data, sizeof(data));
+        const char *name = archive_name(memory_source(data, sizeof(data)));
         ASSERT_NE(name, NULL);
         ASSERT_STR_EQ(name, cases[i].name);
     }
@@ -72,12 +73,12 @@ static void test_truncated_headers_are_not_read_past_the_end(void) {
             uint8_t *exact = malloc(size);
             ASSERT_NE(exact, NULL);
             memcpy(exact, data, size);
-            int found = archive_name(exact, size) != NULL;
+            int found = archive_name(memory_source(exact, size)) != NULL;
             free(exact);
             ASSERT_EQ(found, size == cases[i].smallest);
         }
     }
-    ASSERT_EQ(archive_name(NULL, 0), NULL);
+    ASSERT_EQ(archive_name(memory_source(NULL, 0)), NULL);
 }
 
 static void test_chance_matches_stay_raw(void) {
@@ -101,8 +102,8 @@ static void test_chance_matches_stay_raw(void) {
         uint8_t data[512];
         binaryInfo info;
         make_archive(&others[i], data);
-        ASSERT_EQ(archive_name(data, sizeof(data)), NULL);
-        binary_detect(data, sizeof(data), &info);
+        ASSERT_EQ(archive_name(memory_source(data, sizeof(data))), NULL);
+        binary_detect(memory_source(data, sizeof(data)), &info);
         ASSERT_EQ(info.status, BINARY_RAW);
         ASSERT_EQ(info.archive, NULL);
     }
@@ -116,16 +117,16 @@ static void test_detection_and_browser_ask_to_unpack(void) {
         binaryInfo info;
         binaryRegion region;
         make_archive(&cases[i], data);
-        binary_detect(data, sizeof(data), &info);
+        binary_detect(memory_source(data, sizeof(data)), &info);
         ASSERT_EQ(info.status, BINARY_ARCHIVE);
         ASSERT_STR_EQ(info.archive, cases[i].name);
         ASSERT_EQ(info.architecture.id, ARCH_UNKNOWN);
         ASSERT(!info.has_entry);
-        ASSERT(!binary_region_at(data, sizeof(data), &info, 0, &region));
+        ASSERT(!binary_region_at(memory_source(data, sizeof(data)), &info, 0, &region));
         /* The status line has as many characters as message, so it must fit. */
         ASSERT((size_t)snprintf(message, sizeof(message), ARCHIVE_NOTICE, cases[i].name) <
                sizeof(global_cfg.statusmsg));
-        executable_parse(data, sizeof(data), &browser);
+        executable_parse(memory_source(data, sizeof(data)), &browser);
         ASSERT_EQ(browser.status, EXE_UNSUPPORTED);
         ASSERT_STR_EQ(browser.message, message);
         ASSERT_EQ(browser.count, (size_t)0);
@@ -140,7 +141,7 @@ static void test_tar_member_name_is_not_an_executable_header(void) {
         binaryInfo info;
         memcpy(data, names[i], strlen(names[i]));
         memcpy(data + 257, "ustar", 6);
-        binary_detect(data, sizeof(data), &info);
+        binary_detect(memory_source(data, sizeof(data)), &info);
         ASSERT_EQ(info.status, BINARY_ARCHIVE);
         ASSERT_STR_EQ(info.archive, "tar archive");
     }
@@ -152,8 +153,7 @@ static void test_viewer_reports_until_an_architecture_is_chosen(void) {
     size_t x86;
     make_archive(&cases[0], data);
     RESET_GLOBAL_CFG();
-    global_cfg.file = data;
-    global_cfg.num_bytes = sizeof(data);
+    view_bytes(data, sizeof(data));
     global_cfg.screencols = 80;
     global_cfg.disassembler_mode = MODE_LONG_COMPAT_32;
     architecture_detect_file();
@@ -180,6 +180,7 @@ static void test_viewer_reports_until_an_architecture_is_chosen(void) {
     architecture_select(0);
     ASSERT(architecture_report_archive());
     memset(data, 0x90, sizeof(data));
+    view_bytes(data, sizeof(data));
     architecture_select(0);
     ASSERT(!architecture_report_archive());
     ASSERT_EQ(global_cfg.architecture, ARCH_X86);

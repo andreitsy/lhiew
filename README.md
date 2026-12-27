@@ -61,8 +61,8 @@ leave the editor before using view shortcuts such as `m` or `a`.
 ![Hex editor with pending hexadecimal and ASCII changes](pics/hex-editor.png)
 
 Editing overwrites bytes without changing file length. There is no application
-file-size cap, but the file must fit the platform's file-offset types and virtual
-address space. Only changed bytes are written on save. Nonempty regular files
+file-size cap: files are read through a few small windows, so they need not fit in
+memory or in the address space. Only changed bytes are written on save. Nonempty regular files
 must be writable to enter editing; read-only files can still be viewed.
 Before enabling edits, LHiew creates **`<filename>.backup`**. The first backup is
 preserved across saves and later sessions; it is never replaced automatically.

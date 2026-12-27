@@ -1,6 +1,7 @@
 #pragma once
 
 #include "lhiew/append_buffer.h"
+#include "lhiew/byte_source.h"
 #include "lhiew/types.h"
 
 /* Translate typed prompt text into pattern bytes. Hexadecimal input accepts
@@ -10,9 +11,11 @@
 int search_compile(const char *text, size_t text_length, int ascii,
                    uint8_t *pattern, size_t *length);
 /* Scan for a match starting at or after from (forward), or at or before from
-   (backward). Returns nonzero and sets *found on a match. */
-int search_find(const uint8_t *data, size_t size, const uint8_t *pattern,
-                size_t length, size_t from, int backward, size_t *found);
+   (backward), for a pattern of at most SEARCH_PATTERN_MAX bytes. Returns nonzero
+   and sets *found on a match. A scan ends at bytes that cannot be read; without a
+   match before them, file->failed tells. */
+int search_find(byteSource *file, const uint8_t *pattern, size_t length,
+                size_t from, int backward, size_t *found);
 
 /* Store the pattern that later searches use. Zero, with a status message and
    the previous pattern kept, if the text is empty or cannot be compiled. */

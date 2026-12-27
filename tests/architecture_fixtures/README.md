@@ -21,7 +21,7 @@ the complete instruction sequence: instruction boundaries, mnemonic, and operand
 The same suite exercises manual profiles, restoring Auto detection, mapped branch
 targets, malformed headers, invalid/truncated instructions, navigation, and resizing.
 It also checks out-of-range profile selection, automatic profile labels and
-rejection of detection metadata after the mapped pointer or file size changes.
+rejection of detection metadata after the open file or its size changes.
 Use the [Debug, Release and sanitizer build matrix](../../docs/development.md#build-and-test)
 to exercise the same independent expectations under different compiler modes.
 

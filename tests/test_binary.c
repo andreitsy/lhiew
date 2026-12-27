@@ -1,6 +1,7 @@
 #include "lhiew/types.h"
 #include "lhiew/binary.h"
 #include "test_harness.h"
+#include "test_bytes.h"
 
 static void put16(uint8_t *p, uint16_t value, int be) {
     p[be ? 1 : 0] = (uint8_t)value;
@@ -69,7 +70,7 @@ static void test_elf_architectures_and_addresses(void) {
             binaryInfo info;
             binaryRegion region;
             make_elf(data, cases[i].wide, be, cases[i].machine);
-            binary_detect(data, sizeof(data), &info);
+            binary_detect(memory_source(data, sizeof(data)), &info);
             int unsupported = (cases[i].id == ARCH_SPARC32 || cases[i].id == ARCH_SPARC64 ||
                                cases[i].id == ARCH_SYSTEMZ || cases[i].id == ARCH_M68K) ? !be :
                               (cases[i].id == ARCH_RISCV32 || cases[i].id == ARCH_RISCV64 ||
@@ -81,13 +82,13 @@ static void test_elf_architectures_and_addresses(void) {
                       cases[i].id == ARCH_X86 || cases[i].id == ARCH_AARCH64 ? 0 : be);
             ASSERT_EQ(info.entry_offset, (size_t)260);
             ASSERT(info.has_entry);
-            ASSERT(binary_region_at(data, sizeof(data), &info, 260, &region));
+            ASSERT(binary_region_at(memory_source(data, sizeof(data)), &info, 260, &region));
             ASSERT_EQ(region.offset, (size_t)256);
             ASSERT_EQ(region.size, (size_t)16);
             ASSERT_EQ(region.address, UINT64_C(0x401000));
             ASSERT(region.executable);
-            ASSERT(!binary_region_at(data, sizeof(data), &info, 272, &region));
-            ASSERT(!binary_region_at(data, sizeof(data), &info, 0, &region));
+            ASSERT(!binary_region_at(memory_source(data, sizeof(data)), &info, 272, &region));
+            ASSERT(!binary_region_at(memory_source(data, sizeof(data)), &info, 0, &region));
         }
     }
 }
@@ -98,27 +99,27 @@ static void test_elf_machine_modes(void) {
     make_elf(data, 0, 1, 40);
     put32(data + 24, 0x401005, 1);
     put32(data + 36, 0x00800000, 1);
-    binary_detect(data, sizeof(data), &info);
+    binary_detect(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.architecture.id, ARCH_THUMB);
     ASSERT_EQ(info.architecture.big_endian, 0);
     ASSERT_EQ(info.entry_offset, (size_t)260);
     make_elf(data, 0, 0, 62); /* x32 ABI still uses 64-bit x86 instructions. */
-    binary_detect(data, sizeof(data), &info);
+    binary_detect(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.architecture.x86_mode, MODE_LONG_COMPAT_64);
     make_elf(data, 0, 1, 8);
     put32(data + 36, 0x60000000, 1); /* MIPS64 ISA, ELF32 ABI. */
-    binary_detect(data, sizeof(data), &info);
+    binary_detect(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.architecture.id, ARCH_MIPS64);
     put32(data + 36, 0x02000000, 1); /* microMIPS is not ordinary MIPS32. */
-    binary_detect(data, sizeof(data), &info);
+    binary_detect(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, BINARY_UNSUPPORTED);
     ASSERT_EQ(info.architecture.id, ARCH_UNKNOWN);
     make_elf(data, 0, 0, 243);
     put32(data + 36, 0x20, 0); /* RV64 ILP32. */
-    binary_detect(data, sizeof(data), &info);
+    binary_detect(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.architecture.id, ARCH_RISCV64);
     make_elf(data, 1, 0, 258); /* LoongArch needs a different decoder. */
-    binary_detect(data, sizeof(data), &info);
+    binary_detect(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, BINARY_UNSUPPORTED);
     ASSERT_EQ(info.architecture.id, ARCH_UNKNOWN);
 }
@@ -131,10 +132,10 @@ static void test_elf_unaligned_headers(void) {
             make_elf(data, wide, be, wide ? 21 : 20);
             binaryInfo info;
             binaryRegion region;
-            binary_detect(data, 512, &info);
+            binary_detect(memory_source(data, 512), &info);
             ASSERT_EQ(info.status, BINARY_DETECTED);
             ASSERT_EQ(info.entry_offset, (size_t)260);
-            ASSERT(binary_region_at(data, 512, &info, 260, &region));
+            ASSERT(binary_region_at(memory_source(data, 512), &info, 260, &region));
             ASSERT_EQ(region.address, UINT64_C(0x401000));
             ASSERT_EQ(region.offset, (size_t)256);
             ASSERT_EQ(region.size, (size_t)16);
@@ -174,18 +175,18 @@ static void test_elf_relocatable_sections_and_extended_counts(void) {
                 put32(data + section + 16, 256, be);
                 put32(data + section + 20, 16, be);
             }
-            binary_detect(data, sizeof(data), &info);
+            binary_detect(memory_source(data, sizeof(data)), &info);
             ASSERT_EQ(info.status, BINARY_DETECTED);
             ASSERT_EQ(info.entry_offset, (size_t)256);
-            ASSERT(binary_region_at(data, sizeof(data), &info, 264, &region));
+            ASSERT(binary_region_at(memory_source(data, sizeof(data)), &info, 264, &region));
             ASSERT_EQ(region.address, UINT64_C(0));
             ASSERT_EQ(region.offset, (size_t)256);
             /* SHT_NOBITS must not expose bytes even if sh_offset points inside. */
             put32(data + section + 4, 8, be);
-            binary_detect(data, sizeof(data), &info);
+            binary_detect(memory_source(data, sizeof(data)), &info);
             ASSERT_EQ(info.status, BINARY_DETECTED);
             ASSERT(!info.has_entry);
-            ASSERT(!binary_region_at(data, sizeof(data), &info, 264, &region));
+            ASSERT(!binary_region_at(memory_source(data, sizeof(data)), &info, 264, &region));
         }
     }
 }
@@ -196,28 +197,28 @@ static void test_elf_rejects_overflow_and_invalid_extents(void) {
     binaryRegion region;
     make_elf(data, 1, 0, 62);
     put64(data + 32, UINT64_MAX - 8, 0);
-    binary_detect(data, sizeof(data), &info);
+    binary_detect(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, BINARY_MALFORMED);
-    ASSERT(!binary_region_at(data, sizeof(data), &info, 256, &region));
+    ASSERT(!binary_region_at(memory_source(data, sizeof(data)), &info, 256, &region));
     make_elf(data, 1, 0, 62);
     put64(data + 64 + 32, UINT64_MAX, 0);
-    binary_detect(data, sizeof(data), &info);
+    binary_detect(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, BINARY_MALFORMED);
     make_elf(data, 1, 0, 62);
     put64(data + 64 + 16, UINT64_MAX - 4, 0);
-    binary_detect(data, sizeof(data), &info);
+    binary_detect(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, BINARY_MALFORMED);
     make_elf(data, 1, 0, 62);
     put64(data + 64 + 40, 4, 0);
-    binary_detect(data, sizeof(data), &info);
+    binary_detect(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, BINARY_MALFORMED);
     make_elf(data, 1, 0, 62);
     put16(data + 54, 1, 0);
-    binary_detect(data, sizeof(data), &info);
+    binary_detect(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, BINARY_MALFORMED);
     make_elf(data, 1, 0, 62);
     put16(data + 56, 0xffff, 0);
-    binary_detect(data, sizeof(data), &info);
+    binary_detect(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, BINARY_MALFORMED);
 }
 
@@ -258,28 +259,28 @@ static void test_pe_sections_modes_and_bounds(void) {
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
         int wide = cases[i].machine == 0x8664 || cases[i].machine == 0xaa64;
         make_pe(data, wide, cases[i].machine);
-        binary_detect(data, sizeof(data), &info);
+        binary_detect(memory_source(data, sizeof(data)), &info);
         ASSERT_EQ(info.status, BINARY_DETECTED);
         ASSERT_EQ(info.architecture.id, cases[i].id);
         ASSERT_EQ(info.entry_offset, (size_t)516);
-        ASSERT(binary_region_at(data, sizeof(data), &info, 516, &region));
+        ASSERT(binary_region_at(memory_source(data, sizeof(data)), &info, 516, &region));
         ASSERT_EQ(region.address, wide ? UINT64_C(0x140001000) : UINT64_C(0x401000));
         ASSERT_EQ(region.size, (size_t)16); /* Raw alignment padding is not code. */
-        ASSERT(!binary_region_at(data, sizeof(data), &info, 528, &region));
+        ASSERT(!binary_region_at(memory_source(data, sizeof(data)), &info, 528, &region));
     }
     size_t section = make_pe(data, 1, 0xa641); /* ARM64EC hybrid. */
-    binary_detect(data, sizeof(data), &info);
+    binary_detect(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, BINARY_UNSUPPORTED);
     put32(data + section + 20, UINT32_MAX, 0);
-    binary_detect(data, sizeof(data), &info);
+    binary_detect(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, BINARY_MALFORMED);
     make_pe(data, 1, 0x8664);
     put64(data + 88 + 24, UINT64_MAX - 10, 0);
-    binary_detect(data, sizeof(data), &info);
+    binary_detect(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, BINARY_MALFORMED);
     make_pe(data, 1, 0x8664);
     put32(data + 88 + 108, 16, 0); /* Directory table exceeds optional header. */
-    binary_detect(data, sizeof(data), &info);
+    binary_detect(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, BINARY_MALFORMED);
 }
 
@@ -298,16 +299,16 @@ static void test_te_header_adjustment(void) {
     put32(data + 40 + 16, 16, 0);
     put32(data + 40 + 20, 0x158, 0); /* 0x158 - (0x120 - 40) = 96. */
     put32(data + 40 + 36, 0x20000000, 0);
-    binary_detect(data, sizeof(data), &info);
+    binary_detect(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, BINARY_DETECTED);
     ASSERT_EQ(info.format, BINARY_FORMAT_TE);
     ASSERT_EQ(info.architecture.id, ARCH_AARCH64);
     ASSERT_EQ(info.entry_offset, (size_t)100);
-    ASSERT(binary_region_at(data, sizeof(data), &info, 100, &region));
+    ASSERT(binary_region_at(memory_source(data, sizeof(data)), &info, 100, &region));
     ASSERT_EQ(region.offset, (size_t)96);
     ASSERT_EQ(region.address, UINT64_C(0x80001000));
     put32(data + 40 + 20, 1, 0);
-    binary_detect(data, sizeof(data), &info);
+    binary_detect(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, BINARY_MALFORMED);
 }
 
@@ -321,29 +322,29 @@ static void test_mz_and_extended_dos_formats(void) {
     put16(data + 8, 4, 0);
     put16(data + 20, 3, 0);
     put16(data + 22, 1, 0);
-    binary_detect(data, sizeof(data), &info);
+    binary_detect(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, BINARY_DETECTED);
     ASSERT_EQ(info.architecture.x86_mode, REAL);
     ASSERT_EQ(info.entry_offset, (size_t)83);
-    ASSERT(binary_region_at(data, sizeof(data), &info, 83, &region));
+    ASSERT(binary_region_at(memory_source(data, sizeof(data)), &info, 83, &region));
     ASSERT_EQ(region.address, UINT64_C(0));
     ASSERT_EQ(region.offset, (size_t)64);
     put32(data + 60, 96, 0);
     const char *signatures[] = {"NE", "LE", "LX"};
     for (size_t i = 0; i < 3; ++i) {
         memcpy(data + 96, signatures[i], 2);
-        binary_detect(data, sizeof(data), &info);
+        binary_detect(memory_source(data, sizeof(data)), &info);
         ASSERT_EQ(info.status, BINARY_UNSUPPORTED);
         ASSERT_EQ(info.architecture.id, ARCH_UNKNOWN);
         ASSERT(!info.has_entry);
     }
     put32(data + 60, UINT32_MAX, 0);
-    binary_detect(data, sizeof(data), &info);
+    binary_detect(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, BINARY_MALFORMED);
     put32(data + 60, 0, 0);
     put16(data + 6, 100, 0);
     put16(data + 24, 28, 0);
-    binary_detect(data, sizeof(data), &info);
+    binary_detect(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, BINARY_MALFORMED);
 }
 
@@ -395,12 +396,12 @@ static void test_macho_endian_sections_and_commands(void) {
     for (int wide = 0; wide <= 1; ++wide) {
         for (int be = 0; be <= 1; ++be) {
             make_macho(data, wide, be, wide ? 0x01000012 : 18);
-            binary_detect(data, sizeof(data), &info);
+            binary_detect(memory_source(data, sizeof(data)), &info);
             ASSERT_EQ(info.status, BINARY_DETECTED);
             ASSERT_EQ(info.architecture.id, wide ? ARCH_PPC64 : ARCH_PPC32);
             ASSERT_EQ(info.architecture.big_endian, be);
             ASSERT_EQ(info.entry_offset, (size_t)260);
-            ASSERT(binary_region_at(data, sizeof(data), &info, 260, &region));
+            ASSERT(binary_region_at(memory_source(data, sizeof(data)), &info, 260, &region));
             ASSERT_EQ(region.offset, (size_t)256);
             ASSERT_EQ(region.size, (size_t)16);
             ASSERT_EQ(region.address, wide ? UINT64_C(0x100000100) : UINT64_C(0x10100));
@@ -408,15 +409,15 @@ static void test_macho_endian_sections_and_commands(void) {
     }
     make_macho(data, 1, 0, 0x0100000c);
     put32(data + 32 + 4, UINT32_MAX, 0);
-    binary_detect(data, sizeof(data), &info);
+    binary_detect(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, BINARY_MALFORMED);
     make_macho(data, 1, 0, 0x0100000c);
     put32(data + 32 + 64, UINT32_MAX, 0);
-    binary_detect(data, sizeof(data), &info);
+    binary_detect(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, BINARY_MALFORMED);
     make_macho(data, 1, 0, 0x0100000c);
     put64(data + 32 + 72 + 32, UINT64_MAX - 1, 0);
-    binary_detect(data, sizeof(data), &info);
+    binary_detect(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, BINARY_MALFORMED);
 }
 
@@ -426,30 +427,30 @@ static void test_macho_main_uses_segment_address_and_permissions(void) {
     binaryRegion region;
     make_macho(data, 1, 0, 0x0100000c);
     put32(data + 32 + 72 + 64, 0, 0); /* No instruction attributes on section. */
-    binary_detect(data, sizeof(data), &info);
+    binary_detect(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, BINARY_DETECTED);
     ASSERT_EQ(info.entry_offset, (size_t)260);
-    ASSERT(binary_region_at(data, sizeof(data), &info, 260, &region));
+    ASSERT(binary_region_at(memory_source(data, sizeof(data)), &info, 260, &region));
     ASSERT(region.executable);
 
     put64(data + 32 + 40, 128, 0); /* Nonzero __TEXT file offset. */
     put64(data + 32 + 48, 384, 0);
     put64(data + 32 + 72 + 32, 0x100000080, 0);
     put64(data + 32 + 152 + 8, 132, 0); /* VM offset132 maps to file260. */
-    binary_detect(data, sizeof(data), &info);
+    binary_detect(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, BINARY_DETECTED);
     ASSERT_EQ(info.entry_offset, (size_t)260);
-    ASSERT(binary_region_at(data, sizeof(data), &info, 260, &region));
+    ASSERT(binary_region_at(memory_source(data, sizeof(data)), &info, 260, &region));
     ASSERT_EQ(region.address, UINT64_C(0x100000080));
     ASSERT(region.executable);
 
     put32(data + 32 + 60, 1, 0); /* Readable, not executable. */
-    binary_detect(data, sizeof(data), &info);
+    binary_detect(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, BINARY_MALFORMED);
     ASSERT(!info.has_entry);
     put32(data + 32 + 60, 5, 0);
     put64(data + 32 + 152 + 8, UINT64_MAX, 0);
-    binary_detect(data, sizeof(data), &info);
+    binary_detect(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, BINARY_MALFORMED);
     ASSERT(!info.has_entry);
 }
@@ -472,33 +473,33 @@ static void test_nested_sections_limit_segment_mappings(void) {
     put64(data + 192 + 16, 0x700000, 0);
     put64(data + 192 + 24, 256, 0);
     put64(data + 192 + 32, 16, 0);
-    binary_detect(data, sizeof(data), &info);
+    binary_detect(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, BINARY_DETECTED);
     ASSERT_EQ(info.entry_offset, (size_t)260);
-    ASSERT(binary_region_at(data, sizeof(data), &info, 255, &region));
+    ASSERT(binary_region_at(memory_source(data, sizeof(data)), &info, 255, &region));
     ASSERT_EQ(region.offset, (size_t)0);
     ASSERT_EQ(region.size, (size_t)256); /* Only one byte may be decoded here. */
     ASSERT_EQ(region.address, UINT64_C(0x400000));
-    ASSERT(binary_region_at(data, sizeof(data), &info, 256, &region));
+    ASSERT(binary_region_at(memory_source(data, sizeof(data)), &info, 256, &region));
     ASSERT_EQ(region.offset, (size_t)256);
     ASSERT_EQ(region.size, (size_t)16);
     ASSERT_EQ(region.address, UINT64_C(0x700000));
-    ASSERT(binary_region_at(data, sizeof(data), &info, 272, &region));
+    ASSERT(binary_region_at(memory_source(data, sizeof(data)), &info, 272, &region));
     ASSERT_EQ(region.offset, (size_t)272); /* Lookback cannot start in .text. */
     ASSERT_EQ(region.size, (size_t)240);
     ASSERT_EQ(region.address, UINT64_C(0x400110));
 
     make_macho(data, 1, 0, 0x0100000c);
     put64(data + 32 + 72 + 32, 0x700000, 0);
-    binary_detect(data, sizeof(data), &info);
+    binary_detect(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, BINARY_DETECTED);
-    ASSERT(binary_region_at(data, sizeof(data), &info, 255, &region));
+    ASSERT(binary_region_at(memory_source(data, sizeof(data)), &info, 255, &region));
     ASSERT_EQ(region.offset, (size_t)0);
     ASSERT_EQ(region.size, (size_t)256);
-    ASSERT(binary_region_at(data, sizeof(data), &info, 256, &region));
+    ASSERT(binary_region_at(memory_source(data, sizeof(data)), &info, 256, &region));
     ASSERT_EQ(region.address, UINT64_C(0x700000));
     ASSERT_EQ(region.size, (size_t)16);
-    ASSERT(binary_region_at(data, sizeof(data), &info, 272, &region));
+    ASSERT(binary_region_at(memory_source(data, sizeof(data)), &info, 272, &region));
     ASSERT_EQ(region.offset, (size_t)272);
     ASSERT_EQ(region.size, (size_t)240);
     ASSERT_EQ(region.address, UINT64_C(0x100000110));
@@ -521,13 +522,13 @@ static void test_macho_fat_is_explicitly_unsupported(void) {
                 put32(data + 20, 128, be);
                 put32(data + 24, 7, be);
             }
-            binary_detect(data, sizeof(data), &info);
+            binary_detect(memory_source(data, sizeof(data)), &info);
             ASSERT_EQ(info.status, BINARY_UNSUPPORTED);
             ASSERT_EQ(info.format, BINARY_FORMAT_MACHO_FAT);
             ASSERT_EQ(info.architecture.id, ARCH_UNKNOWN);
             ASSERT(!info.has_entry);
             put32(data + (wide ? 32 : 24), 64, be);
-            binary_detect(data, sizeof(data), &info);
+            binary_detect(memory_source(data, sizeof(data)), &info);
             ASSERT_EQ(info.status, BINARY_MALFORMED);
         }
     }
@@ -544,17 +545,17 @@ static void test_truncated_headers_and_raw_bytes(void) {
         else if (format == 2) make_macho(data, 1, 0, 0x0100000c);
         else make_pe(data, 1, 0x8664);
         for (size_t size = 4; size < header_sizes[format]; ++size) {
-            binary_detect(data, size, &info);
+            binary_detect(memory_source(data, size), &info);
             ASSERT_EQ(info.status, BINARY_MALFORMED);
             ASSERT_EQ(info.architecture.id, ARCH_UNKNOWN);
-            ASSERT(!binary_region_at(data, size, &info, 0, &region));
+            ASSERT(!binary_region_at(memory_source(data, size), &info, 0, &region));
         }
     }
-    binary_detect(NULL, 0, &info);
+    binary_detect(memory_source(NULL, 0), &info);
     ASSERT_EQ(info.status, BINARY_RAW);
     ASSERT_EQ(info.architecture.id, ARCH_UNKNOWN);
     memset(data, 0x90, sizeof(data));
-    binary_detect(data, sizeof(data), &info);
+    binary_detect(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, BINARY_RAW);
     ASSERT_EQ(info.architecture.id, ARCH_UNKNOWN);
     ASSERT_STR_EQ(binary_format_name(info.format), "Raw");
@@ -580,7 +581,7 @@ static void test_nlm_i386_images_and_entry(void) {
     make_nlm_image(data);
     binaryInfo info;
     binaryRegion region;
-    binary_detect(data, sizeof(data), &info);
+    binary_detect(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, BINARY_DETECTED);
     ASSERT_EQ(info.format, BINARY_FORMAT_NLM);
     ASSERT_STR_EQ(binary_format_name(info.format), "NLM");
@@ -589,22 +590,22 @@ static void test_nlm_i386_images_and_entry(void) {
     ASSERT(!info.architecture.big_endian);
     ASSERT(info.has_entry);
     ASSERT_EQ(info.entry_offset, (size_t)260);
-    ASSERT(binary_region_at(data, sizeof(data), &info, 260, &region));
+    ASSERT(binary_region_at(memory_source(data, sizeof(data)), &info, 260, &region));
     ASSERT_EQ(region.offset, (size_t)256);
     ASSERT_EQ(region.size, (size_t)32);
     ASSERT_EQ(region.address, UINT64_C(256));
     ASSERT(region.executable);
-    ASSERT(binary_region_at(data, sizeof(data), &info, 383, &region));
+    ASSERT(binary_region_at(memory_source(data, sizeof(data)), &info, 383, &region));
     ASSERT_EQ(region.offset, (size_t)320);
     ASSERT_EQ(region.size, (size_t)64);
     ASSERT_EQ(region.address, UINT64_C(320));
     ASSERT(!region.executable);
-    ASSERT(!binary_region_at(data, sizeof(data), &info, 255, &region));
-    ASSERT(!binary_region_at(data, sizeof(data), &info, 288, &region));
-    ASSERT(!binary_region_at(data, sizeof(data), &info, 384, &region));
+    ASSERT(!binary_region_at(memory_source(data, sizeof(data)), &info, 255, &region));
+    ASSERT(!binary_region_at(memory_source(data, sizeof(data)), &info, 288, &region));
+    ASSERT(!binary_region_at(memory_source(data, sizeof(data)), &info, 384, &region));
     put32(data + 46, 0, 0);
     put32(data + 110, 0, 0);
-    binary_detect(data, sizeof(data), &info);
+    binary_detect(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, BINARY_DETECTED);
     ASSERT(!info.has_entry);
 }
@@ -620,33 +621,33 @@ static void test_nlm_malformed_and_unsupported_headers(void) {
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
         make_nlm_image(data);
         put32(data + cases[i].field, cases[i].value, 0);
-        binary_detect(data, sizeof(data), &info);
+        binary_detect(memory_source(data, sizeof(data)), &info);
         ASSERT_EQ(info.status, BINARY_MALFORMED);
         ASSERT_EQ(info.architecture.id, ARCH_UNKNOWN);
         ASSERT(!info.has_entry);
-        ASSERT(!binary_region_at(data, sizeof(data), &info, 260, &region));
+        ASSERT(!binary_region_at(memory_source(data, sizeof(data)), &info, 260, &region));
     }
     make_nlm_image(data);
     for (size_t length = 8; length < 150; ++length) {
-        binary_detect(data, length, &info);
+        binary_detect(memory_source(data, length), &info);
         ASSERT_EQ(info.status, BINARY_MALFORMED);
     }
     data[130] = 128;
-    binary_detect(data, sizeof(data), &info);
+    binary_detect(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, BINARY_MALFORMED);
     make_nlm_image(data);
     data[37] = 'X';
-    binary_detect(data, sizeof(data), &info);
+    binary_detect(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, BINARY_MALFORMED);
     make_nlm_image(data);
     put32(data + 24, 5, 0);
-    binary_detect(data, sizeof(data), &info);
+    binary_detect(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, BINARY_UNSUPPORTED);
     ASSERT_EQ(info.architecture.id, ARCH_UNKNOWN);
     ASSERT(!info.has_entry);
-    ASSERT(!binary_region_at(data, sizeof(data), &info, 260, &region));
+    ASSERT(!binary_region_at(memory_source(data, sizeof(data)), &info, 260, &region));
     memcpy(data, "NetWare PowerPC Module \x1a", 24);
-    binary_detect(data, sizeof(data), &info);
+    binary_detect(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, BINARY_UNSUPPORTED);
 }
 
