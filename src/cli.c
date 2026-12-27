@@ -1,6 +1,7 @@
 #include "lhiew/types.h"
 #include "lhiew/cli.h"
 #include "lhiew/addressing.h"
+#include "lhiew/analysis.h"
 #include "lhiew/append_buffer.h"
 #include "lhiew/architecture.h"
 #include "lhiew/block_ops.h"
@@ -46,7 +47,7 @@ typedef enum cliArgument {
     OPT_REPLACE_HEX, OPT_REPLACE_TEXT, OPT_IGNORE_CASE,
     OPT_BACKWARD, OPT_NAME, OPT_ORDINAL, OPT_EXPR, OPT_PROGRAM, OPT_SCRIPT, OPT_XOR,
     OPT_OUTPUT, OPT_DEST_OFFSET, OPT_NOP, OPT_RANDOM,
-    OPT_MIN_LEN, OPT_FILTER, OPT_UTF16, OPT_MODULE,
+    OPT_MIN_LEN, OPT_FILTER, OPT_UTF16, OPT_MODULE, OPT_PATTERN,
     OPT_DRY_RUN, OPT_JSON, OPT_HELP, OPT_LIMIT,
     ARG_FILE, ARG_END, ARG_INVALID
 } cliArgument;
@@ -85,6 +86,7 @@ static const cliOption option_table[OPT_LIMIT] = {
     [OPT_FILTER] = {"--filter", "PATTERN", "Hiew wildcard filter (*, ?, {a-z}, !negate)"},
     [OPT_UTF16] = {"--utf16", NULL, "Extract UTF-16LE strings instead of ASCII"},
     [OPT_MODULE] = {"--module", "PATH", "Path to a shared-object (.so) plugin"},
+    [OPT_PATTERN] = {"--pattern", "PATTERN", "Instruction wildcard sequence (use / between instructions)"},
     [OPT_DRY_RUN] = {"--dry-run", NULL, "Show the change without writing FILE or a backup"},
     [OPT_JSON] = {"--json", NULL, "Print one JSON object"},
     [OPT_HELP] = {"--help", NULL, "Show this help"},
@@ -1043,6 +1045,169 @@ static int run_plugin(const cliOptions *options) {
     return CLI_OK;
 }
 
+static int run_xrefs(const cliOptions *options) {
+    if (global_cfg.num_bytes && global_cfg.cur_byte >= global_cfg.num_bytes)
+        return report("offset 0x%zx is past the end of the file", global_cfg.cur_byte);
+    size_t target_offset = global_cfg.cur_byte;
+    uint64_t target_addr = (uint64_t)target_offset;
+    (void)addressing_offset_to_local(target_offset, &target_addr);
+
+    file_refresh();
+    xrefList list = {0};
+    if (!analysis_find_xrefs(target_addr, target_offset, &list, options->count, NULL, NULL)) {
+        analysis_xref_list_free(&list);
+        return report("failed to scan cross-references");
+    }
+
+    if (json) {
+        put("{\"target_offset\":\"0x%zx\",\"target_address\":\"0x%" PRIx64 "\"",
+            target_offset, target_addr);
+        begin_rows(",\"rows\":");
+        for (size_t i = 0; i < list.count && keep_listing(); ++i) {
+            const xrefEntry *e = &list.items[i];
+            begin_json_row(e->offset);
+            put(",\"address\":\"0x%" PRIx64 "\",\"kind\":\"%s\",\"text\":",
+                e->address, analysis_xref_kind_name(e->kind));
+            put_json_string(e->context, strlen(e->context));
+            put_text("}");
+        }
+        put("\n],\"truncated\":%s}\n", list.truncated ? "true" : "false");
+    } else {
+        for (size_t i = 0; i < list.count && keep_listing(); ++i) {
+            const xrefEntry *e = &list.items[i];
+            char offset_str[24];
+            editor_format_offset(offset_str, sizeof(offset_str), e->offset, 0);
+            put("%s  %-4s  ", offset_str, analysis_xref_kind_name(e->kind));
+            put_text(e->context);
+            put_text("\n");
+        }
+        if (!list.count)
+            report("no references to 0x%" PRIx64 " (offset 0x%zx)", target_addr, target_offset);
+        else if (list.truncated && !options->values[OPT_COUNT]) {
+            flush_output();
+            if (!output_error)
+                report("stopped after %zu; set --count to see more", options->count);
+        }
+    }
+    analysis_xref_list_free(&list);
+    return CLI_OK;
+}
+
+static int run_offtbl(const cliOptions *options) {
+    size_t start = global_cfg.cur_byte;
+    file_refresh();
+    offTblList list = {0};
+    if (!analysis_inspect_offtbl(start, options->count, &list)) {
+        analysis_offtbl_list_free(&list);
+        return report("failed to inspect pointer table");
+    }
+
+    if (json)
+        put("{\"offset\":\"0x%zx\",\"pointer_size\":%zu", start, list.pointer_size);
+    begin_rows(json ? ",\"rows\":" : "");
+    for (size_t i = 0; i < list.count && keep_listing(); ++i) {
+        const offTblEntry *e = &list.items[i];
+        if (!json) {
+            char slot_str[24];
+            editor_format_offset(slot_str, sizeof(slot_str), e->slot_offset, 0);
+            if (e->pointer_size == 8)
+                put("%s  %016" PRIx64, slot_str, e->value);
+            else
+                put("%s  %08" PRIx64, slot_str, e->value);
+            if (e->mapped) {
+                char tgt_str[24];
+                editor_format_offset(tgt_str, sizeof(tgt_str), e->target_offset, 0);
+                put(" -> %s", tgt_str);
+                if (e->label[0]) {
+                    put("  [%s] ", analysis_offtbl_kind_name(e->kind));
+                    put_text(e->label);
+                }
+            } else {
+                put_text("  (unmapped)");
+            }
+            put_text("\n");
+        } else {
+            begin_json_row(e->slot_offset);
+            put(",\"value\":\"0x%" PRIx64 "\",\"mapped\":%s,\"target_offset\":",
+                e->value, e->mapped ? "true" : "false");
+            if (e->mapped)
+                put("\"0x%zx\"", e->target_offset);
+            else
+                put_text("null");
+            put(",\"kind\":\"%s\",\"label\":", analysis_offtbl_kind_name(e->kind));
+            put_json_string(e->label, strlen(e->label));
+            put_text("}");
+        }
+    }
+    size_t next_off = start + list.count * list.pointer_size;
+    int more = list.count == options->count && next_off < global_cfg.num_bytes;
+    if (more)
+        global_cfg.cur_byte = next_off;
+    analysis_offtbl_list_free(&list);
+    return finish_rows(options, more);
+}
+
+static int run_disasm_search(const cliOptions *options) {
+    const char *pattern = options->values[OPT_PATTERN];
+    if (!pattern)
+        return report("disasm-search needs --pattern");
+    size_t from = options->values[OPT_OFFSET] ? global_cfg.cur_byte : 0;
+
+    file_refresh();
+    insnMatchList list = {0};
+    if (!analysis_search_instructions(from, pattern, options->count, &list, NULL, NULL)) {
+        analysis_insn_match_list_free(&list);
+        return report("invalid --pattern '%s' (use 1..%d parts separated by /)",
+                      pattern, ANALYSIS_SEQ_MAX_PARTS);
+    }
+
+    int status = list.count ? CLI_OK : CLI_NO_MATCH;
+    size_t next_off = 0;
+    int more = list.truncated && list.count &&
+               list.items[list.count - 1].offset + 1 < global_cfg.num_bytes;
+    if (more)
+        next_off = list.items[list.count - 1].offset + 1;
+
+    if (json) {
+        put_text("{\"pattern\":");
+        put_json_string(pattern, strlen(pattern));
+        begin_rows(",\"rows\":");
+        for (size_t i = 0; i < list.count && keep_listing(); ++i) {
+            const insnMatch *m = &list.items[i];
+            begin_json_row(m->offset);
+            put(",\"address\":\"0x%" PRIx64 "\",\"length\":%zu,\"instructions\":%zu,\"text\":",
+                m->address, m->end_offset - m->offset, m->insn_count);
+            put_json_string(m->text, strlen(m->text));
+            put_text("}");
+        }
+        put_text("\n],\"next_offset\":");
+        if (more)
+            put("\"0x%zx\"", next_off);
+        else
+            put_text("null");
+        put(",\"truncated\":%s}\n", list.truncated ? "true" : "false");
+    } else {
+        for (size_t i = 0; i < list.count && keep_listing(); ++i) {
+            const insnMatch *m = &list.items[i];
+            char offset_str[24];
+            editor_format_offset(offset_str, sizeof(offset_str), m->offset, 0);
+            put("%s  ", offset_str);
+            put_text(m->text);
+            put_text("\n");
+        }
+        if (!list.count)
+            report("instruction sequence '%s' not found", pattern);
+        else if (more && !options->values[OPT_COUNT]) {
+            flush_output();
+            if (!output_error)
+                report("stopped after %zu; continue with --offset 0x%zx or set --count",
+                       options->count, next_off);
+        }
+    }
+    analysis_insn_match_list_free(&list);
+    return status;
+}
+
 /* --- Arguments --- */
 
 #define LISTING (BIT(OPT_OFFSET) | BIT(OPT_COUNT) | BIT(OPT_WIDTH) | BIT(OPT_JSON))
@@ -1069,6 +1234,17 @@ static const cliCommand commands[] = {
      BIT(OPT_OFFSET) | BIT(OPT_COUNT) | BIT(OPT_MIN_LEN) | BIT(OPT_FILTER) |
          BIT(OPT_UTF16) | BIT(OPT_JSON),
      100, "Extract printable ASCII or UTF-16LE strings"},
+    {"xrefs", run_xrefs, DISASSEMBLER_MODE,
+     BIT(OPT_OFFSET) | BIT(OPT_COUNT) | BIT(OPT_ARCH) | BIT(OPT_BASE) |
+         BIT(OPT_SYNTAX) | BIT(OPT_JSON),
+     100, "Find calls, jumps and pointer references to --offset"},
+    {"offtbl", run_offtbl, HEX_MODE,
+     BIT(OPT_OFFSET) | BIT(OPT_COUNT) | BIT(OPT_BASE) | BIT(OPT_JSON),
+     16, "Inspect consecutive 32/64-bit pointer slots starting at --offset"},
+    {"disasm-search", run_disasm_search, DISASSEMBLER_MODE,
+     BIT(OPT_PATTERN) | BIT(OPT_OFFSET) | BIT(OPT_COUNT) | BIT(OPT_ARCH) |
+         BIT(OPT_BASE) | BIT(OPT_SYNTAX) | BIT(OPT_JSON),
+     100, "Search instructions for a / wildcard sequence (1..16 instructions)"},
     {"imports", run_imports, HEX_MODE, BIT(OPT_FILTER) | BIT(OPT_JSON), 0,
      "List imported modules and symbols (ELF, PE, TE, Mach-O, NE, LE, LX, MZ, NLM)"},
     {"headers", run_headers, HEX_MODE, BIT(OPT_FILTER) | BIT(OPT_JSON), 0,

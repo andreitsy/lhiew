@@ -44,6 +44,11 @@ same edits.
 | x86 syntax toggle: `i` (in Disassembler mode) | `disasm --syntax intel` or `--syntax att` |
 | Search: `F7`, `s`, `Tab` text, `F4` scope, `F6`/`Alt-I` case, `Alt-?` `??`, `Alt-S`/`Shift-Alt-S` yank | `search --hex`, `search --text`, `--ignore-case` |
 | Repeat a search: `n`, `N`, `Shift-F7` | `search` lists every match; `--backward` reverses the order |
+| Disassembler instruction sequence search: `F7-F7`, `/` | `disasm-search --pattern`, `--offset`, `--arch`, `--syntax` |
+| Jump to last aborted scan offset: `F7-F10` | *(interactive only)* |
+| Go to pointer under cursor: `Ctrl-G`, `G` | *(interactive only)* |
+| Cross-references (`Refer`): `F6`, `Ctrl-F6` | `xrefs --offset`, `--count`, `--arch`, `--syntax` |
+| Pointer table view (`OffTbl`) | `offtbl --offset`, `--count` |
 | Search and replace | `replace --hex`/`--text` with `--replace-hex`/`--replace-text` |
 | Extract strings: `Alt-F6`, `Tab`, `f`/`/` | `strings --min-len`, `strings --utf16`, `strings --filter` |
 | Executable browser: `F8`, `b`, then `Tab` | `imports`, `headers` |
@@ -86,6 +91,9 @@ there may be no further match from `next_offset` on.
 | `info` | `size`, `detected`, `architecture`, `selection`, `entry` or `null` |
 | `text`, `hex`, `disasm`, `search` | `rows`, each with `offset`, `bytes`, `text` and, for `disasm`, `address`; `next_offset` |
 | `strings` | `rows`, each with `offset`, `length`, `byte_length`, `encoding` (`ascii` or `utf16le`), `text`; `next_offset` |
+| `xrefs` | `target_offset`, `target_address`, `rows` (`offset`, `address`, `kind` `CALL`/`JMP`/`PTR`, `text`), `truncated` |
+| `offtbl` | `offset`, `pointer_size`, `rows` (`offset`, `value`, `mapped`, `target_offset` or `null`, `kind`, `label`), `next_offset` |
+| `disasm-search` | `pattern`, `rows` (`offset`, `address`, `length`, `instructions`, `text`), `next_offset`, `truncated` |
 | `imports`, `headers` | `format`, `status`, `message`; `rows`, each with `offset`, `length`, `kind`, `text`, `editable` and, for imports, `name` or `ordinal` |
 | `patch`, `edit-import`, `crypt`, `fill` | `before` and `after` rows, `changed` bytes, `saved` |
 | `replace` | `before` and `after` rows, `matches`, `changed` bytes, `saved` |
@@ -204,7 +212,7 @@ lhiew plugin app.bin --module ./plugins/patcher.so --offset 0x10 --dry-run
 | Status | Meaning |
 |---|---|
 | 0 | Success |
-| 1 | `search` or `replace` found nothing |
+| 1 | `search`, `replace`, or `disasm-search` found nothing |
 | 2 | An error, explained in one line on stderr |
 
 After an error nothing is printed on stdout, except that `imports` and `headers`

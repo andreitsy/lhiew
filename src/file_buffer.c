@@ -1,6 +1,7 @@
 #include "lhiew/types.h"
 #include "lhiew/file_buffer.h"
 #include "lhiew/addressing.h"
+#include "lhiew/analysis.h"
 #include "lhiew/architecture.h"
 #include "lhiew/block.h"
 #include "lhiew/bookmarks.h"
@@ -226,6 +227,7 @@ int open_file(const char *filename) {
     names_clear();
     names_load_file(NULL);
     addressing_reset_file_state();
+    analysis_reset_file_state();
     file_refresh();
     size_t width = global_cfg.cur_screencols ? global_cfg.cur_screencols : 1;
     global_cfg.numrows = size ? size / width + 1 : 0;

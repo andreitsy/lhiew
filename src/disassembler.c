@@ -118,12 +118,19 @@ static size_t count_packed_run(size_t offset, size_t limit_len, uint8_t target) 
     return count;
 }
 
+static int resolve_disasm_target(uint64_t target_addr, size_t *target_offset) {
+    uint64_t unbased = global_cfg.has_rebase
+        ? target_addr - (uint64_t)global_cfg.rebase_delta : target_addr;
+    return architecture_address_to_offset(unbased, target_offset);
+}
+
 static void extract_capstone_branch(const instructionDecoder *decoder, disassemblerRow *row) {
     const cs_insn *insn = decoder->instruction;
     if (!insn || !insn->detail)
         return;
-    if (!cs_insn_group(decoder->capstone, insn, CS_GRP_JUMP) &&
-        !cs_insn_group(decoder->capstone, insn, CS_GRP_CALL) &&
+    int is_call = cs_insn_group(decoder->capstone, insn, CS_GRP_CALL) != 0;
+    if (!is_call &&
+        !cs_insn_group(decoder->capstone, insn, CS_GRP_JUMP) &&
         !cs_insn_group(decoder->capstone, insn, CS_GRP_BRANCH_RELATIVE))
         return;
 
@@ -153,6 +160,11 @@ static void extract_capstone_branch(const instructionDecoder *decoder, disassemb
             insn->id == RISCV_INS_C_JALR)
             return;
         const cs_riscv *riscv = &insn->detail->riscv;
+        if (insn->id == RISCV_INS_C_JAL ||
+            (insn->id == RISCV_INS_JAL && riscv->op_count >= 2 &&
+             riscv->operands[0].type == RISCV_OP_REG &&
+             riscv->operands[0].reg != RISCV_REG_X0))
+            is_call = 1;
         for (uint8_t i = 0; i < riscv->op_count; ++i) {
             if (riscv->operands[i].type == RISCV_OP_IMM) {
                 target_addr = row->address + (uint64_t)riscv->operands[i].imm;
@@ -164,9 +176,13 @@ static void extract_capstone_branch(const instructionDecoder *decoder, disassemb
     }
 
     size_t target_offset = 0;
-    if (found && architecture_address_to_offset(target_addr, &target_offset)) {
-        row->has_branch_target = 1;
-        row->branch_target = target_offset;
+    if (found) {
+        row->branch_target_addr = target_addr;
+        row->branch_is_call = is_call;
+        if (resolve_disasm_target(target_addr, &target_offset)) {
+            row->has_branch_target = 1;
+            row->branch_target = target_offset;
+        }
     }
 }
 
@@ -174,7 +190,14 @@ static size_t decode_instruction(instructionDecoder *decoder, size_t offset,
                                  size_t anchor, disassemblerRow *row) {
     char *text = row->diss_str;
     row->has_branch_target = 0;
+    row->branch_is_call = 0;
     row->branch_target = 0;
+    row->branch_target_addr = 0;
+    row->has_mem_target = 0;
+    row->mem_is_call = 0;
+    row->mem_is_jump = 0;
+    row->mem_target_addr = 0;
+    row->mem_target_offset = SIZE_MAX;
     row->jump_key = '\0';
     size_t limit_len = global_cfg.num_bytes - offset;
     if (offset < anchor && anchor - offset < limit_len)
@@ -231,10 +254,32 @@ static size_t decode_instruction(instructionDecoder *decoder, size_t offset,
             ZyanU64 target_addr = 0;
             size_t target_offset = 0;
             if (ZYAN_SUCCESS(ZydisCalcAbsoluteAddress(&instruction, &operands[0],
-                                                      row->address, &target_addr)) &&
-                architecture_address_to_offset((uint64_t)target_addr, &target_offset)) {
-                row->has_branch_target = 1;
-                row->branch_target = target_offset;
+                                                      row->address, &target_addr))) {
+                row->branch_target_addr = (uint64_t)target_addr;
+                row->branch_is_call = (instruction.meta.category == ZYDIS_CATEGORY_CALL);
+                if (resolve_disasm_target((uint64_t)target_addr, &target_offset)) {
+                    row->has_branch_target = 1;
+                    row->branch_target = target_offset;
+                }
+            }
+        }
+        for (ZyanU8 op_i = 0; op_i < instruction.operand_count_visible; ++op_i) {
+            if (operands[op_i].type == ZYDIS_OPERAND_TYPE_MEMORY &&
+                (operands[op_i].mem.base == ZYDIS_REGISTER_RIP ||
+                 operands[op_i].mem.base == ZYDIS_REGISTER_EIP)) {
+                ZyanU64 mem_addr = 0;
+                if (ZYAN_SUCCESS(ZydisCalcAbsoluteAddress(&instruction, &operands[op_i],
+                                                          row->address, &mem_addr))) {
+                    size_t mem_off = SIZE_MAX;
+                    row->has_mem_target = 1;
+                    row->mem_is_call = (instruction.meta.category == ZYDIS_CATEGORY_CALL);
+                    row->mem_is_jump = (instruction.meta.category == ZYDIS_CATEGORY_COND_BR ||
+                                        instruction.meta.category == ZYDIS_CATEGORY_UNCOND_BR);
+                    row->mem_target_addr = (uint64_t)mem_addr;
+                    if (resolve_disasm_target((uint64_t)mem_addr, &mem_off))
+                        row->mem_target_offset = mem_off;
+                }
+                break;
             }
         }
         return instruction.length;

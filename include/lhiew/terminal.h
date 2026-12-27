@@ -20,6 +20,7 @@ enum editorKey {
     F5_KEY,
     CTRL_F5,
     F6_KEY,
+    CTRL_F6,
     F7_KEY,
     SHIFT_F7,
     CTRL_F7,

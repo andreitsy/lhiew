@@ -82,13 +82,20 @@ typedef struct architectureSpec {
 } architectureSpec;
 
 typedef struct disassemblerRow {
-    size_t start_byte;
-    size_t end_byte;
+    size_t   start_byte;
+    size_t   end_byte;
     uint64_t address;            /* Runtime address where mapped, else the offset. */
-    int    has_branch_target;
-    size_t branch_target;        /* File offset of direct branch target. */
-    char   jump_key;             /* One-touch jump key ('1'..'9', 'A'..'Z' excl. 'N'), or '\0'. */
-    char   diss_str[DISASSEMBLED_BUFFER_SIZE];
+    int      has_branch_target;
+    int      branch_is_call;     /* Nonzero if direct branch is a call instruction. */
+    size_t   branch_target;      /* File offset of direct branch target. */
+    uint64_t branch_target_addr; /* Target runtime/local address of direct branch. */
+    int      has_mem_target;     /* Nonzero for RIP/EIP-relative memory operand target. */
+    int      mem_is_call;        /* Nonzero if memory-relative operand belongs to call. */
+    int      mem_is_jump;        /* Nonzero if memory-relative operand belongs to jump. */
+    uint64_t mem_target_addr;    /* Target runtime/local address of memory operand. */
+    size_t   mem_target_offset;  /* Mapped file offset of memory target, or SIZE_MAX. */
+    char     jump_key;           /* One-touch jump key ('1'..'9', 'A'..'Z' excl. 'N'), or '\0'. */
+    char     diss_str[DISASSEMBLED_BUFFER_SIZE];
 } disassemblerRow;
 
 typedef struct editorBookmark {
@@ -147,6 +154,7 @@ typedef struct editorConfig {
     char              executable_filter[EXECUTABLE_FILTER_MAX];
     int               search_prompt;
     int               search_ascii;
+    int               search_disasm;
     int               search_backward;
     int               search_ignore_case;
     int               search_block_only;
@@ -190,6 +198,10 @@ typedef struct editorConfig {
     char              macro_input[MACRO_INPUT_MAX];
     int               plugin_menu;
     size_t            plugin_choice;
+    int               refer_browser;
+    size_t            refer_choice;
+    size_t            last_break_offset;
+    int               has_last_break;
     int               intel_syntax;
     int               pack_nops;
     int               pack_int3;

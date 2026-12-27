@@ -1,6 +1,7 @@
 #include "lhiew/types.h"
 #include "lhiew/input.h"
 #include "lhiew/addressing.h"
+#include "lhiew/analysis.h"
 #include "lhiew/architecture.h"
 #include "lhiew/block.h"
 #include "lhiew/block_ops.h"
@@ -318,6 +319,8 @@ static void leave_editor(int quit) {
         macros_manager_close();
     if (global_cfg.plugin_menu)
         plugin_menu_close();
+    if (global_cfg.refer_browser)
+        analysis_refer_close();
     if (global_cfg.editing && hex_edit_dirty_count()) {
         global_cfg.edit_exit_prompt = quit ? 2 : 1;
         return;
@@ -487,6 +490,12 @@ static void edit_keypress(int key) {
             return;
         case F5_KEY:
             open_goto_prompt();
+            return;
+        case F6_KEY:
+            analysis_refer_open();
+            return;
+        case CTRL_F6:
+            analysis_refer_next();
             return;
         case F7_KEY:
             search_open_prompt();
@@ -677,6 +686,10 @@ static void dispatch_key_internal(int c, int from_macro) {
         plugin_menu_keypress(c);
         return;
     }
+    if (global_cfg.refer_browser) {
+        analysis_refer_keypress(c);
+        return;
+    }
     if (global_cfg.editing) {
         edit_keypress(c);
         return;
@@ -752,6 +765,22 @@ static void dispatch_key_internal(int c, int from_macro) {
             break;
         case CTRL_F5:
             open_rebase_prompt();
+            break;
+        case F6_KEY:
+            analysis_refer_open();
+            break;
+        case CTRL_F6:
+            analysis_refer_next();
+            break;
+        case CTRL_KEY('g'):
+            analysis_go_cursor();
+            break;
+        case 'G':
+            if (global_cfg.mode == HEX_MODE)
+                analysis_go_cursor();
+            else if (global_cfg.mode == DISASSEMBLER_MODE &&
+                     !disassembler_jump_follow('G'))
+                analysis_go_cursor();
             break;
         case 127:
         case CTRL_KEY('h'):

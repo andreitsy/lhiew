@@ -259,6 +259,7 @@ int editor_read_key(void) {
             if (!strcmp(seq, "15;5~") || !strcmp(seq, "15^")) return CTRL_F5;
             if (!strcmp(seq, "17~")) return F6_KEY;
             if (!strcmp(seq, "17;3~")) return ALT_F6;
+            if (!strcmp(seq, "17;5~") || !strcmp(seq, "17^")) return CTRL_F6;
             if (!strcmp(seq, "18~")) return F7_KEY;
             if (!strcmp(seq, "18;2~") || !strcmp(seq, "31~")) return SHIFT_F7;
             if (!strcmp(seq, "18;5~") || !strcmp(seq, "18^")) return CTRL_F7;

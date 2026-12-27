@@ -87,10 +87,10 @@ Block marking is LHiew's largest workflow prerequisite: it gates block export/im
 - [x] **One-touch direct branch following (`1`–`9`, `A`–`M`, `O`–`Z`, `0` / `BkSp`)**
   - *Done:* Decoded direct `call`/`jmp`/branch targets for x86, ARM, Thumb, AArch64, and RISC-V are mapped to file offsets, assigned sequential keys from `1`–`9` and `A`–`Z` (excluding `N`, reserved for backward search), rendered as `[1]`..`[Z]` in Disassembler view, and followed in one keypress with a 64-entry return stack (`0` / `BkSp` undoes the jump).
   - *Remaining:* Offset-based indirect calls/jumps (Hiew 7.00+ memory-indirect `[addr]` pointer dereferencing into IAT/GOT/vtables with `;.target_va --- (N)` annotation) and configurable `jumpTable`.
-- [ ] **Go to pointer under cursor (`GoCurs` / `JumpUnderCursor`)**
-  - *Requirement:* Read a 32-bit or 64-bit pointer at `cur_byte` (using container pointer width, or 32-bit fallback on raw files per Hiew 8.74), map VA-to-offset if applicable, and jump there with return-stack support.
-- [ ] **Cross-references (`F6` / `Ctrl-F6` `Refer`) and pointer table view (`OffTbl`)**
-  - *Requirement:* Scan executable code (and named data items, per Hiew 8.65) for direct branches, RIP-relative displacements, and pointer-sized references targeting the current address. Present matches in a navigable `Refer` menu (Hiew 8.73) with `Escape` cancellation and `Ctrl-F6` repeat. Add an `OffTbl` view resolving pointer arrays against user names, exports, imports, and strings (Hiew 8.66).
+- [x] **Go to pointer under cursor (`GoCurs` / `JumpUnderCursor`)**
+  - *Done:* `analysis_go_cursor` (`Ctrl-G` / `G` in Hex & Disassembler view) reads a 32-bit or 64-bit pointer at `cur_byte` (container width/endian when detected, 32-bit LE fallback on raw files per Hiew 8.74), maps local/VA via `addressing_local_to_offset` (falling back to raw file offset within `num_bytes`), pushes `cur_byte` onto `jump_stack`, and jumps via `switch_mode()`.
+- [x] **Cross-references (`F6` / `Ctrl-F6` `Refer`) and pointer table view (`OffTbl`)**
+  - *Done:* `analysis_find_xrefs` scans executable regions (or whole file when raw) for direct calls/jumps, RIP-relative references, and pointer-sized 32/64-bit LE/BE references, exposed via the interactive `F6` Refer browser (`Enter` pushes `jump_stack` and jumps, `Ctrl-F6` jumps to next xref, `Esc` closes) and `lhiew xrefs`. `analysis_inspect_offtbl` and `lhiew offtbl` inspect pointer tables resolving user names, executable imports/headers, strings, and regions per Hiew 8.66.
 - [x] **x86 Intel syntax support & disassembly display toggles**
   - *Done:* Added `intel_syntax` toggle (`i` in Disassembler mode, `--syntax intel|att` in `lhiew disasm`), forced instruction resynchronization at `cur_byte` (`/`), `PackNops` / `PackInt3` collapsing of consecutive `nop` (`0x90`) / `int3` (`0xCC`) runs, and `Ctrl-F7` `FindOtherByte` (`search_find_other_byte`) skipping identical filler bytes in the active search direction.
   - *Remaining:* 1-byte/instruction data-step toggle (`Alt-F9`) and `$` to copy the current offset/address to the clipboard.
@@ -111,9 +111,8 @@ Block marking is LHiew's largest workflow prerequisite: it gates block export/im
 
 LHiew's `src/search.c` currently matches exact hex pairs or case-sensitive ASCII up to 64 bytes in a single uninterruptible pass.
 
-- [ ] **Interruptible progress bar & search abort (`Escape`, `F7-F10` last break address)**
-  - *Gap:* Scanning multi-gigabyte files blocks input until completion.
-  - *Requirement:* Chunk long scans, render an inline status-bar progress indicator, poll for `Escape` to abort cleanly, and record the abort offset so `F7-F10` jumps to the last break address (Hiew 8.76).
+- [x] **Interruptible progress bar & search abort (`Escape`, `F7-F10` last break address)**
+  - *Done:* Added `analysisProgressFn` callback, `analysis_interactive_progress` (throttled status-bar progress redraw + non-blocking `Escape` abort polling), `last_break_offset` / `has_last_break` state in `editorConfig`, and `F7-F10` / `analysis_goto_last_break()` jumping back to the last abort offset (Hiew 8.76).
 - [x] **Unified Hiew wildcard engine (`?`, `*`, `{ABC}`, `{A-D}`, `{!ABC}`, leading `!`)**
   - *Done:* Reusable bounded linear/polynomial wildcard matcher implemented in `include/lhiew/wildcard.h` and `src/wildcard.c`, ready to be shared across instruction pattern search, import/symbol table filters (`F8-F7`), and text string extraction (`Alt-F6`).
 - [x] **Expanded byte/text search (`Alt-?`, 512-byte patterns, case sensitivity, scopes, `Alt-S`)**
@@ -121,10 +120,9 @@ LHiew's `src/search.c` currently matches exact hex pairs or case-sensitive ASCII
   - *Remaining:* UTF-16LE/BE and UTF-8 string search modes and `XLT` uppercase mapping (awaits Section 8).
 - [x] **Search and replace (whole-file and block-scoped)**
   - *Done:* Implemented `search_replace_range` staging equal-length non-overlapping byte replacements through `hex_edit_begin()` + `hex_edit_patch()` (preserving `<filename>.backup` safety), and added `lhiew replace` CLI command with `--hex`/`--text`, `--replace-hex`/`--replace-text`, `--offset`, `--count`, `--ignore-case`, `--dry-run`, and `--json`.
-- [ ] **Disassembler instruction & multi-instruction sequence search (`F7-F7`, `/`, `Ctrl-Enter`)**
-  - *Requirement:* In Disassembler mode, support two instruction search modes:
-    1. **Assembled opcode search:** Assemble a concrete instruction (forced via `Ctrl-Enter` when operands contain `*` scale factors like `mov eax, [eax*2]`) and scan for its exact bytes.
-    2. **Wildcard disassembly sequence search:** When wildcards or `/` separators are present (e.g., `push *10 / call * / add *`), decode instructions across executable regions (or whole file when global) and match formatted instruction text sequence-by-sequence without tripping over trailing comments (Hiew 8.82).
+- [x] **Disassembler instruction & multi-instruction sequence search (`F7-F7`, `/`, `Ctrl-Enter`)**
+  - *Done:* `analysis_search_instructions` (interactive `F7-F7` prompt toggle and `lhiew disasm-search --pattern`) splits `/` into 1–16 consecutive instruction wildcard patterns, decodes forward across executable regions (or whole file when raw), matches case-insensitively with `wildcard_match()` while stripping trailing `; comment` annotations (Hiew 8.82), and supports progress abort + `F7-F10`.
+  - *Remaining:* Assembled opcode search (`Ctrl-Enter`) awaits the inline assembler above.
 - [x] **Text string extractor (`Alt-F6` / `lhiew strings`)**
   - *Done:* Streamed bounded-memory ASCII and UTF-16LE string extractor (`include/lhiew/strings.h`, `src/strings.c`) with configurable `min_length` (clamped to minimum 4), case-insensitive Hiew wildcard filtering across the first 1,000 characters, block/whole-file scoping, interactive `Alt-F6` browser, and `lhiew strings` CLI command.
 

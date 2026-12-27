@@ -801,6 +801,93 @@ int binary_offset_for_address(byteSource *file, const binaryInfo *info,
     return binary_address_to_offset(file, info, address, offset);
 }
 
+int binary_enum_regions(byteSource *file, const binaryInfo *info,
+                        int (*visit)(const binaryRegion *region, void *ctx),
+                        void *ctx) {
+    if (!file || !info || !visit ||
+        (info->status != BINARY_DETECTED && info->status != BINARY_UNSUPPORTED))
+        return 0;
+    size_t size = file->size;
+    int visited = 0;
+    binaryRegion region;
+
+    if (info->format == BINARY_FORMAT_ELF) {
+        int found_section = 0;
+        for (size_t i = 0; i < info->secondary_count; ++i) {
+            if (elf_section_alloc(file, info, i, &region)) {
+                found_section = 1;
+                visited = 1;
+                if (!visit(&region, ctx))
+                    return 1;
+            }
+        }
+        if (!found_section) {
+            for (size_t i = 0; i < info->table_count; ++i) {
+                if (elf_segment(file, info, i, &region)) {
+                    visited = 1;
+                    if (!visit(&region, ctx))
+                        return 1;
+                }
+            }
+        }
+    } else if (info->format == BINARY_FORMAT_PE || info->format == BINARY_FORMAT_TE) {
+        for (size_t i = 0; i < info->table_count; ++i) {
+            if (pe_section(file, info, i, &region)) {
+                visited = 1;
+                if (!visit(&region, ctx))
+                    return 1;
+            }
+        }
+    } else if (info->format == BINARY_FORMAT_MZ) {
+        if (set_region(size, info->data_offset, info->data_size, 0, 1, &region)) {
+            visited = 1;
+            (void)visit(&region, ctx);
+        }
+    } else if (info->format == BINARY_FORMAT_NLM) {
+        if (set_region(size, info->data_offset, info->data_size, info->data_offset, 1, &region)) {
+            visited = 1;
+            if (!visit(&region, ctx))
+                return 1;
+        }
+        if (set_region(size, info->table_offset, info->table_count, info->table_offset, 0, &region)) {
+            visited = 1;
+            (void)visit(&region, ctx);
+        }
+    } else if (info->format == BINARY_FORMAT_MACHO) {
+        int be = info->container_big_endian;
+        size_t command_offset = info->table_offset;
+        for (size_t i = 0; i < info->table_count; ++i) {
+            uint8_t p[MACHO_COMMAND];
+            if (!read_head(file, command_offset, p, sizeof(p)))
+                break;
+            uint32_t command = read_u32(p, be);
+            if (command == 1 || command == 0x19) {
+                int wide = command == 0x19;
+                size_t count = read_u32(p + (wide ? 64 : 48), be);
+                if (count > 0) {
+                    size_t fixed = wide ? 72 : 56;
+                    size_t stride = wide ? 80 : 68;
+                    uint8_t s[80];
+                    for (size_t j = 0; j < count &&
+                         source_read(file, command_offset + fixed + j * stride, s, stride); ++j) {
+                        if (macho_section(s, size, be, wide, &region)) {
+                            visited = 1;
+                            if (!visit(&region, ctx))
+                                return 1;
+                        }
+                    }
+                } else if (macho_segment(p, size, be, wide, &region)) {
+                    visited = 1;
+                    if (!visit(&region, ctx))
+                        return 1;
+                }
+            }
+            command_offset += read_u32(p + 4, be);
+        }
+    }
+    return visited;
+}
+
 const char *binary_format_name(binaryFormat format) {
     switch (format) {
         case BINARY_FORMAT_ELF: return "ELF";

@@ -195,6 +195,15 @@ int architecture_region(size_t offset, binaryRegion *region) {
            binary_region_at(&file, info, offset, region);
 }
 
+int architecture_enum_regions(int (*visit)(const binaryRegion *region, void *ctx),
+                              void *ctx) {
+    const binaryInfo *info = architecture_binary_info();
+    byteSource file = file_source();
+    return info && (info->status == BINARY_DETECTED ||
+                    (info->status == BINARY_UNSUPPORTED && global_cfg.architecture_manual)) &&
+           binary_enum_regions(&file, info, visit, ctx);
+}
+
 int architecture_address_to_offset(uint64_t address, size_t *offset) {
     if (!offset || !global_cfg.num_bytes)
         return 0;

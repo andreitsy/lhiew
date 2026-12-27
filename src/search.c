@@ -1,5 +1,6 @@
 #include "lhiew/types.h"
 #include "lhiew/search.h"
+#include "lhiew/analysis.h"
 #include "lhiew/block.h"
 #include "lhiew/editor.h"
 #include "lhiew/file_buffer.h"
@@ -169,10 +170,16 @@ static int find_in_block_masked(const uint8_t *data, size_t size, const uint8_t 
     return 0;
 }
 
-int search_find_masked(byteSource *file, const uint8_t *pattern, const uint8_t *mask,
-                       size_t length, size_t from, size_t range_start, size_t range_end,
-                       int backward, int ignore_case, size_t *found) {
+static int search_find_masked_ex(byteSource *file, const uint8_t *pattern, const uint8_t *mask,
+                                 size_t length, size_t from, size_t range_start, size_t range_end,
+                                 int backward, int ignore_case, size_t *found,
+                                 analysisProgressFn progress, void *progress_ctx,
+                                 int *aborted, size_t *break_offset) {
     static uint8_t block[SEARCH_BLOCK + SEARCH_PATTERN_MAX];
+    if (aborted)
+        *aborted = 0;
+    if (break_offset)
+        *break_offset = 0;
     if (!file || !pattern || !found || !length || length > SEARCH_PATTERN_MAX)
         return 0;
     if (range_end > file->size)
@@ -195,6 +202,14 @@ int search_find_masked(byteSource *file, const uint8_t *pattern, const uint8_t *
        which it could match is tried once, with all its bytes at hand. */
     size_t starts = SEARCH_FIRST_BLOCK;
     for (;;) {
+        if (progress && !progress(from, file->size, progress_ctx)) {
+            if (aborted)
+                *aborted = 1;
+            if (break_offset)
+                *break_offset = from;
+            analysis_record_break(from);
+            return 0;
+        }
         size_t begin;
         size_t end;
         if (!backward) {
@@ -224,6 +239,13 @@ int search_find_masked(byteSource *file, const uint8_t *pattern, const uint8_t *
         if (!file->failed && starts < SEARCH_BLOCK)
             starts *= 2;
     }
+}
+
+int search_find_masked(byteSource *file, const uint8_t *pattern, const uint8_t *mask,
+                       size_t length, size_t from, size_t range_start, size_t range_end,
+                       int backward, int ignore_case, size_t *found) {
+    return search_find_masked_ex(file, pattern, mask, length, from, range_start, range_end,
+                                 backward, ignore_case, found, NULL, NULL, NULL, NULL);
 }
 
 int search_find(byteSource *file, const uint8_t *pattern, size_t length,
@@ -412,10 +434,20 @@ int search_run(size_t from, int backward) {
     }
     const uint8_t *mask = global_cfg.search_has_mask ? global_cfg.search_mask : NULL;
     size_t found = 0;
-    if (!search_find_masked(&file, global_cfg.search_pattern, mask,
-                            global_cfg.search_pattern_length, from,
-                            range_start, range_end, backward,
-                            global_cfg.search_ignore_case, &found)) {
+    int aborted = 0;
+    size_t break_offset = 0;
+    analysisProgressState prog = {.label = "Searching"};
+    if (!search_find_masked_ex(&file, global_cfg.search_pattern, mask,
+                               global_cfg.search_pattern_length, from,
+                               range_start, range_end, backward,
+                               global_cfg.search_ignore_case, &found,
+                               analysis_interactive_progress, &prog,
+                               &aborted, &break_offset)) {
+        if (aborted) {
+            editor_set_status_message("Search aborted at %zx (F7-F10 returns)", break_offset);
+            macros_notify_search_failed();
+            return 0;
+        }
         if (file.failed && file_report_error()) {
             macros_notify_search_failed();
             return 0;
@@ -444,6 +476,13 @@ int search_repeat_start(int backward, size_t *from) {
 }
 
 int search_repeat(int backward) {
+    if (global_cfg.search_disasm) {
+        if (backward) {
+            editor_set_status_message("Instruction sequence search is forward-only");
+            return 0;
+        }
+        return analysis_repeat_insn_search();
+    }
     global_cfg.search_backward = backward != 0;
     if (!global_cfg.search_pattern_length) {
         editor_set_status_message("No previous search; F7 enters a pattern");
@@ -556,12 +595,25 @@ void search_keypress(int key) {
         global_cfg.statusmsg[0] = '\0';
         return;
     }
-    if (key == '\t') {
-        global_cfg.search_ascii = !global_cfg.search_ascii;
+    if (key == F7_KEY) {
+        global_cfg.search_disasm = !global_cfg.search_disasm;
         global_cfg.statusmsg[0] = '\0';
         return;
     }
-    if (key == F4_KEY) {
+    if (key == F10_KEY) {
+        global_cfg.search_prompt = 0;
+        analysis_goto_last_break();
+        return;
+    }
+    if (key == '\t') {
+        if (global_cfg.search_disasm)
+            global_cfg.search_disasm = 0;
+        else
+            global_cfg.search_ascii = !global_cfg.search_ascii;
+        global_cfg.statusmsg[0] = '\0';
+        return;
+    }
+    if (key == F4_KEY && !global_cfg.search_disasm) {
         global_cfg.search_block_only = !global_cfg.search_block_only;
         if (global_cfg.search_block_only && !block_has_selection())
             editor_set_status_message("Block scope selected (no block marked)");
@@ -569,13 +621,13 @@ void search_keypress(int key) {
             global_cfg.statusmsg[0] = '\0';
         return;
     }
-    if (key == F6_KEY || key == ALT_I) {
+    if ((key == F6_KEY || key == ALT_I) && !global_cfg.search_disasm) {
         global_cfg.search_ignore_case = !global_cfg.search_ignore_case;
         global_cfg.statusmsg[0] = '\0';
         return;
     }
     if (key == ALT_QUESTION) {
-        if (global_cfg.search_ascii) {
+        if (global_cfg.search_ascii || global_cfg.search_disasm) {
             editor_set_status_message("Wildcard ?? is available in hex mode");
             return;
         }
@@ -591,6 +643,15 @@ void search_keypress(int key) {
         return;
     }
     if (key == '\r' || key == '\n') {
+        if (global_cfg.search_disasm) {
+            if (!global_cfg.search_input_length) {
+                editor_set_status_message("Enter instruction pattern (e.g. push * / call *)");
+                return;
+            }
+            global_cfg.search_prompt = 0;
+            analysis_run_insn_search(global_cfg.cur_byte, global_cfg.search_input);
+            return;
+        }
         if (!search_set_pattern(global_cfg.search_input, global_cfg.search_input_length,
                                 global_cfg.search_ascii))
             return;
@@ -599,7 +660,7 @@ void search_keypress(int key) {
         search_run(global_cfg.cur_byte, global_cfg.search_backward);
         return;
     }
-    size_t room = global_cfg.search_ascii ? SEARCH_PATTERN_MAX
+    size_t room = (global_cfg.search_ascii || global_cfg.search_disasm) ? SEARCH_PATTERN_MAX
         : sizeof(global_cfg.search_input) - 1;
     int edited = editor_prompt_key(global_cfg.search_input, &global_cfg.search_input_length,
                                    room + 1, key);
@@ -610,6 +671,12 @@ void search_keypress(int key) {
 }
 
 void search_draw_prompt(append_buffer *ab) {
+    if (global_cfg.search_disasm) {
+        editor_draw_prompt(ab, "Search instructions (/ sequence, * ? wildcards)",
+                           global_cfg.search_input, global_cfg.search_input_length,
+                           "Enter find | F7 hex/text | F10 last break | Ctrl-U clear | Esc cancel");
+        return;
+    }
     char title[96];
     snprintf(title, sizeof(title), "Search %s (%s%s%s)",
              global_cfg.search_ascii ? "text" : "hex bytes",
@@ -617,10 +684,14 @@ void search_draw_prompt(append_buffer *ab) {
              global_cfg.search_ignore_case ? ", nocase" : "",
              global_cfg.search_block_only ? ", block" : "");
     editor_draw_prompt(ab, title, global_cfg.search_input, global_cfg.search_input_length,
-                       "Tab hex/text | F4 file/block | F6/Alt-I case | Alt-? ?? | Ctrl-U clear");
+                       "Tab hex/text | F4 scope | F6 case | F7 insn | F10 break | Alt-? ??");
 }
 
 const char *search_prompt_message(void) {
+    if (global_cfg.search_disasm) {
+        return global_cfg.screencols < 48 ? "Enter find | F7 bytes | Esc cancel"
+            : "Enter find | F7 byte search | F10 last break | Esc cancel";
+    }
     return global_cfg.screencols < 48 ? "Enter find | Tab | Esc cancel"
-        : "Enter find | Tab hex/text | F4 scope | F6 case | Esc cancel";
+        : "Enter find | Tab hex/text | F4 scope | F6 case | F7 insn | F10 break | Esc";
 }

@@ -944,6 +944,126 @@ class StringsTests(CliTestCase):
             viewer.expect_mode("text", 13, 24)
             viewer.quit()
 
+    def test_xrefs_cli_json_and_text(self):
+        # Raw x86-32: 0x00 call 0x20, 0x08 jmp 0x20, 0x20 ret, 0x30 ptr32(0x20)
+        data = bytearray(b"\x90" * 64)
+        data[0x00:0x05] = b"\xe8\x1b\x00\x00\x00"
+        data[0x08:0x0a] = b"\xeb\x16"
+        data[0x20] = 0xc3
+        data[0x30:0x34] = (0x20).to_bytes(4, "little")
+        path = self.file(bytes(data))
+
+        res = self.json("xrefs", path, "--offset", "0x20")
+        self.assertEqual(res["target_offset"], "0x20")
+        self.assertEqual(res["target_address"], "0x20")
+        self.assertFalse(res["truncated"])
+        self.assertEqual(
+            [(r["offset"], r["kind"]) for r in res["rows"]],
+            [("0x0", "CALL"), ("0x8", "JMP"), ("0x30", "PTR")],
+        )
+
+        capped = self.json("xrefs", path, "--offset", "0x20", "--count", "2")
+        self.assertEqual(len(capped["rows"]), 2)
+        self.assertTrue(capped["truncated"])
+
+        lines = self.lines("xrefs", path, "--offset", "0x20")
+        self.assertEqual(len(lines), 3)
+        self.assertIn("CALL", lines[0])
+        self.assertIn("JMP", lines[1])
+        self.assertIn("PTR", lines[2])
+
+    def test_offtbl_cli_json_and_text(self):
+        # Raw 32-bit LE pointer table: slot 0 -> ASCII string, slot 1 -> unmapped, slot 2 -> offset 0
+        data = bytearray(64)
+        data[0x00:0x04] = (0x20).to_bytes(4, "little")
+        data[0x04:0x08] = (0xdeadbeef).to_bytes(4, "little")
+        data[0x08:0x0c] = (0x28).to_bytes(4, "little")
+        data[0x20:0x27] = b"MyLabel"
+        data[0x28:0x2e] = b"Second"
+        path = self.file(bytes(data))
+
+        res = self.json("offtbl", path, "--offset", "0x0", "--count", "2")
+        self.assertEqual(res["pointer_size"], 4)
+        self.assertEqual(res["next_offset"], "0x8")
+        self.assertEqual(len(res["rows"]), 2)
+        self.assertEqual(res["rows"][0]["target_offset"], "0x20")
+        self.assertEqual(res["rows"][0]["kind"], "string")
+        self.assertEqual(res["rows"][0]["label"], '"MyLabel"')
+        self.assertFalse(res["rows"][1]["mapped"])
+        self.assertIsNone(res["rows"][1]["target_offset"])
+        self.assertEqual(res["rows"][1]["kind"], "unmapped")
+
+        lines = self.lines("offtbl", path, "--offset", "0x0", "--count", "2")
+        self.assertEqual(len(lines), 2)
+        self.assertIn('"MyLabel"', lines[0])
+        self.assertIn("(unmapped)", lines[1])
+
+    def test_disasm_search_cli_and_syntax(self):
+        # x86-64 raw: 0x00 gap sequence (push rbp; nop; call +0; add rsp, 0x10),
+        # 0x10 real match (push rbp; call +0; add rsp, 0x10; ret)
+        data = bytearray(b"\x90" * 64)
+        data[0x00:0x0b] = b"\x55\x90\xe8\x00\x00\x00\x00\x48\x83\xc4\x10"
+        data[0x10:0x1b] = b"\x55\xe8\x00\x00\x00\x00\x48\x83\xc4\x10\xc3"
+        path = self.file(bytes(data))
+
+        res = self.json("disasm-search", path, "--arch", "x86-64",
+                        "--pattern", "push * / call * / add *")
+        self.assertEqual([r["offset"] for r in res["rows"]], ["0x10"])
+        self.assertEqual(res["rows"][0]["instructions"], 3)
+
+        intel = self.json("disasm-search", path, "--arch", "x86-64", "--syntax", "intel",
+                          "--pattern", "push rbp / call * / add rsp, *")
+        self.assertEqual([r["offset"] for r in intel["rows"]], ["0x10"])
+
+        lines = self.lines("disasm-search", path, "--arch", "x86-64",
+                           "--pattern", "push * / call * / add *")
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].startswith("00000010  "))
+
+        # No match returns exit status 1.
+        empty = self.json("disasm-search", path, "--arch", "x86-64",
+                          "--pattern", "syscall / ret", status=1)
+        self.assertEqual(empty["rows"], [])
+
+        # Missing or invalid pattern returns exit status 2.
+        self.assertIn("needs --pattern", self.error("disasm-search", path))
+        self.assertIn("invalid --pattern",
+                      self.error("disasm-search", path, "--pattern", "push * / "))
+
+    def test_interactive_go_cursor_refer_and_f7_f7(self):
+        # Raw x86-32: 0x00 call 0x20, 0x08 jmp 0x20, 0x10 push ebp; call 0x20; add esp, 4,
+        # 0x20 ret, 0x30 ptr32(0x20)
+        data = bytearray(b"\x90" * 64)
+        data[0x00:0x05] = b"\xe8\x1b\x00\x00\x00"
+        data[0x08:0x0a] = b"\xeb\x16"
+        data[0x10:0x19] = b"\x55\xe8\x0a\x00\x00\x00\x83\xc4\x04"
+        data[0x20] = 0xc3
+        data[0x30:0x34] = (0x20).to_bytes(4, "little")
+        path = self.file(bytes(data))
+
+        with Viewer(self.binary, path, 80, 24) as viewer:
+            viewer.expect_mode("text", 0, len(data))
+            # Switch to Hex mode, go to 0x30 (pointer 0x20), press G (GoCurs) -> jumps to 0x20.
+            viewer.press(b"mg30\rG")
+            viewer.expect_mode("hex", 0x20, len(data))
+            # Press F6 (Refer) at 0x20 -> opens Refer menu showing CALL/JMP/PTR.
+            viewer.press(b"\x1b[17~")
+            viewer.expect(lambda frame: "References to 0x20" in frame.lines[0]
+                          and any("CALL" in line for line in frame.lines),
+                          "Refer browser list")
+            # Press Enter on first xref (0x00 CALL), then Ctrl-F6 to jump to next xref (0x08 JMP).
+            viewer.press(b"\r")
+            viewer.expect_mode("hex", 0x00, len(data))
+            viewer.press(b"\x1b[17;5~")
+            viewer.expect_mode("hex", 0x08, len(data))
+            # Switch to Disassembler mode, press F7-F7 for instruction sequence search.
+            viewer.press(b"m\x1b[18~\x1b[18~")
+            viewer.expect(lambda frame: frame.lines[0].startswith("Search instructions"),
+                          "F7-F7 instruction search prompt")
+            viewer.press(b"push * / call * / add *\r")
+            viewer.expect_mode("asm", 0x10, len(data))
+            viewer.quit()
+
 
 class PluginTests(CliTestCase):
     def plugin_path(self, env_name, fallback_name):

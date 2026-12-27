@@ -58,6 +58,11 @@ typedef struct binaryInfo {
 void binary_detect(byteSource *file, binaryInfo *info);
 int binary_region_at(byteSource *file, const binaryInfo *info,
                      size_t offset, binaryRegion *region);
+/* Visit mapped regions of info in table order. visit returns nonzero to continue,
+   zero to stop early. Returns nonzero if any region was visited. */
+int binary_enum_regions(byteSource *file, const binaryInfo *info,
+                        int (*visit)(const binaryRegion *region, void *ctx),
+                        void *ctx);
 int binary_address_to_offset(byteSource *file, const binaryInfo *info,
                              uint64_t address, size_t *offset);
 int binary_offset_for_address(byteSource *file, const binaryInfo *info,

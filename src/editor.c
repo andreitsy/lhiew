@@ -1,5 +1,6 @@
 #include "lhiew/types.h"
 #include "lhiew/editor.h"
+#include "lhiew/analysis.h"
 #include "lhiew/color_markers.h"
 #include "lhiew/disassembler.h"
 #include "lhiew/macros.h"
@@ -138,6 +139,7 @@ void init_editor(size_t rows, size_t cols) {
     names_clear();
     macros_reset();
     plugin_unload_all();
+    analysis_reset_file_state();
     editor_resize(rows, cols);
     atexit(free_disassembler_buffer);
 }
