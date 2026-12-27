@@ -52,8 +52,11 @@ enlarging restores the selected byte.
 `architecture` and `big_endian` select the wider CPU profile. `init_editor()`
 defaults to x86-32. File headers override those defaults; raw files retain the
 x86 fallback, while unsupported/malformed headers select `ARCH_UNKNOWN` and
-render bytes. `architecture_select()` clears cached rows without moving
-`cur_byte`; selecting Auto re-detects the header (raw resets to x86-32).
+render bytes. Archives and compressed files also select `ARCH_UNKNOWN`;
+`architecture_report_archive()` sets the message asking to unpack them on opening
+and on entering assembly, until a manual choice. `architecture_select()` clears
+cached rows without moving `cur_byte`; selecting Auto re-detects the header (raw
+resets to x86-32).
 
 Shift-F1 or `a` opens the scrollable architecture menu. `architecture_menu` and
 `architecture_choice` hold its state; Escape cancels, Enter applies. `o` cycles

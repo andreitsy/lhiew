@@ -93,6 +93,7 @@ add_library(lhiew_core STATIC
     src/disassembler.c
     src/architecture.c
     src/binary.c
+    src/archive.c
     src/search.c
     src/executable.c
     src/executable_pe.c
@@ -124,7 +125,7 @@ function(lhiew_add_test name)
 endfunction()
 
 foreach(module append_buffer types terminal editor file_buffer file_backup hex_edit
-        render input disassembler binary_fixtures architectures binary search
+        render input disassembler binary_fixtures architectures binary archive search
         executable_pe executable_ne executable_linear executable_nlm)
     lhiew_add_test(${module})
 endforeach()

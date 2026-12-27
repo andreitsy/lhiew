@@ -1,5 +1,6 @@
 #include "lhiew/types.h"
 #include "lhiew/binary.h"
+#include "lhiew/archive.h"
 #include "byte_reader.h"
 #include "nlm_internal.h"
 
@@ -502,6 +503,12 @@ void binary_detect(const uint8_t *data, size_t size, binaryInfo *info) {
     memset(info, 0, sizeof(*info));
     set_architecture(info, ARCH_UNKNOWN, 0);
     if (!data || !size) return;
+    /* First, because a tar archive starts with a file name such as "MZ.txt". */
+    info->archive = archive_name(data, size);
+    if (info->archive) {
+        info->status = BINARY_ARCHIVE;
+        return;
+    }
     int valid = 1;
     if (size >= 4 && !memcmp(data, "\x7f" "ELF", 4)) valid = detect_elf(data, size, info);
     else if (size >= 8 && !memcmp(data, "NetWare ", 8)) valid = detect_nlm(data, size, info);

@@ -7,6 +7,7 @@ typedef enum binaryDetectStatus {
     BINARY_DETECTED,
     BINARY_UNSUPPORTED,
     BINARY_MALFORMED,
+    BINARY_ARCHIVE,
 } binaryDetectStatus;
 
 typedef enum binaryFormat {
@@ -34,6 +35,7 @@ typedef struct binaryInfo {
     architectureSpec architecture;
     binaryDetectStatus status;
     binaryFormat format;
+    const char *archive;         /* Its archive_name for BINARY_ARCHIVE, else NULL. */
     int has_entry;
     size_t entry_offset;
     /* Validated container metadata; instruction byte order can differ. */
