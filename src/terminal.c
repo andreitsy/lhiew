@@ -123,6 +123,10 @@ int editor_read_key(void) {
         if (read(STDIN_FILENO, &introducer, 1) != 1) return '\x1b';
         if (introducer == '*')
             return ALT_STAR;
+        if (introducer >= '0' && introducer <= '8')
+            return ALT_0 + (introducer - '0');
+        if (introducer == '-')
+            return ALT_MINUS;
         if (introducer != '[' && introducer != 'O')
             return 0;
         char seq[32];

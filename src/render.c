@@ -2,6 +2,7 @@
 #include "lhiew/render.h"
 #include "lhiew/architecture.h"
 #include "lhiew/block.h"
+#include "lhiew/bookmarks.h"
 #include "lhiew/disassembler.h"
 #include "lhiew/editor.h"
 #include "lhiew/executable_browser.h"
@@ -351,6 +352,15 @@ void editor_draw_status_bar(append_buffer *ab) {
             memcpy(status + len, blk, blk_len + 1);
     }
     size_t status_len = strlen(status);
+    char bmarks[BOOKMARK_COUNT + 1];
+    bookmarks_format(bmarks, sizeof(bmarks));
+    if (status_len + BOOKMARK_COUNT + 1 + 10 <= width &&
+        status_len + BOOKMARK_COUNT + 1 < sizeof(status)) {
+        memmove(status + BOOKMARK_COUNT + 1, status, status_len + 1);
+        memcpy(status, bmarks, BOOKMARK_COUNT);
+        status[BOOKMARK_COUNT] = ' ';
+        status_len += BOOKMARK_COUNT + 1;
+    }
     if (status_len > width)
         status_len = width;
 

@@ -2,6 +2,7 @@
 #include "lhiew/input.h"
 #include "lhiew/architecture.h"
 #include "lhiew/block.h"
+#include "lhiew/bookmarks.h"
 #include "lhiew/disassembler.h"
 #include "lhiew/editor.h"
 #include "lhiew/executable_browser.h"
@@ -517,6 +518,28 @@ void editor_process_keypress(void) {
             break;
         case 'N':
             search_repeat(1);
+            break;
+        case '+':
+            bookmarks_push();
+            break;
+        case '-':
+            bookmarks_restore_current();
+            break;
+        case ALT_MINUS:
+            bookmarks_delete_current();
+            break;
+        case ALT_0:
+            bookmarks_clear_mode();
+            break;
+        case ALT_1:
+        case ALT_2:
+        case ALT_3:
+        case ALT_4:
+        case ALT_5:
+        case ALT_6:
+        case ALT_7:
+        case ALT_8:
+            bookmarks_restore((size_t)(c - ALT_1 + 1));
             break;
         case CTRL_KEY('m'):
             editor_change_mode(global_cfg.mode == 0 ? DISASSEMBLER_MODE : global_cfg.mode - 1);

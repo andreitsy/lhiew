@@ -15,7 +15,9 @@
 #define SCREENCOLS_MIN     24
 #define SCREENROWS_MIN     5
 /* Longest byte pattern a search accepts; the typed form needs twice the room. */
-#define SEARCH_PATTERN_MAX 64
+#define SEARCH_PATTERN_MAX  64
+#define BOOKMARK_COUNT      8
+#define BOOKMARK_MODE_COUNT 3
 
 #define EDITOR_VERSION     "0.0.2"
 #define TEXT_MODE_STR      "Text Mode"
@@ -72,6 +74,17 @@ typedef struct disassemblerRow {
     char   diss_str[DISASSEMBLED_BUFFER_SIZE];
 } disassemblerRow;
 
+typedef struct editorBookmark {
+    size_t cur_byte;
+    size_t rowoff;
+    int    valid;
+} editorBookmark;
+
+typedef struct modeBookmarks {
+    editorBookmark slots[BOOKMARK_COUNT];
+    size_t         active;       /* 1..BOOKMARK_COUNT, or 0 if none active. */
+} modeBookmarks;
+
 typedef struct editorConfig {
     size_t            cx;
     size_t            cy;
@@ -115,6 +128,7 @@ typedef struct editorConfig {
     int               block_state;
     size_t            block_start;
     size_t            block_end;
+    modeBookmarks     bookmarks[BOOKMARK_MODE_COUNT];
     time_t            statusmsg_time;
     FILE             *fp;
     char             *filename;

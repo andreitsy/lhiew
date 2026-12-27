@@ -64,7 +64,7 @@ LHiew's `F5` (`g`) only accepts an absolute hexadecimal file offset, and disasse
 - [ ] **Manual rebasing (`Ctrl-F5` / `*XX`)**
   - *Gap:* Raw firmware images, bootloaders, and ROM dumps have no header load address; LHiew always decodes them at base `0`.
   - *Requirement:* Add a user-configurable base delta applied to all displayed offsets and branch targets. Support entering an explicit base constant or `*XX` (rebasing so the current cursor offset `YY` maps to `XX`; pressing `Ctrl-F5` twice sets `*0` at the cursor). Expose `--base` in `lhiew disasm`.
-- [ ] **Per-mode screen bookmarks (`+`, `Alt-1`..`Alt-8`, `-`, `Alt--`, `Alt-0`)**
+- [x] **Per-mode screen bookmarks (`+`, `Alt-1`..`Alt-8`, `-`, `Alt--`, `Alt-0`)**
   - *Gap:* No bookmarking exists.
   - *Requirement:* Maintain up to 8 saved screen states **independently per view mode** (`Text`, `Hex`, `Decode`). `+` pushes the current state into the next free slot `1..8`, `Alt-1`..`Alt-8` restores by index, `-` restores the most recent, `Alt--` deletes current, and `Alt-0` clears all. Display the 8-slot indicator (`--------` with `1..8` and `*` for active) in the status bar.
 

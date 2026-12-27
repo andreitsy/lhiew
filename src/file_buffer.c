@@ -2,6 +2,7 @@
 #include "lhiew/file_buffer.h"
 #include "lhiew/architecture.h"
 #include "lhiew/block.h"
+#include "lhiew/bookmarks.h"
 #include "lhiew/hex_edit.h"
 #include "lhiew/render.h"
 #include "lhiew/terminal.h"
@@ -214,6 +215,7 @@ int open_file(const char *filename) {
     global_cfg.fp = stream;
     global_cfg.num_bytes = size;
     block_clear();
+    bookmarks_clear_all();
     file_refresh();
     size_t width = global_cfg.cur_screencols ? global_cfg.cur_screencols : 1;
     global_cfg.numrows = size ? size / width + 1 : 0;
