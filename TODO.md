@@ -132,8 +132,8 @@ LHiew's `src/search.c` currently matches exact hex pairs or case-sensitive ASCII
 - [ ] **Interruptible progress bar & search abort (`Escape`, `F7-F10` last break address)**
   - *Gap:* Scanning multi-gigabyte files blocks input until completion.
   - *Requirement:* Chunk long scans, render an inline status-bar progress indicator, poll for `Escape` to abort cleanly, and record the abort offset so `F7-F10` jumps to the last break address (Hiew 8.76).
-- [ ] **Unified Hiew wildcard engine (`?`, `*`, `{ABC}`, `{A-D}`, `{!ABC}`, leading `!`)**
-  - *Requirement:* Implement a single reusable bounded wildcard matcher shared across instruction pattern search, import/symbol table filters (`F8-F7`), and text string extraction (`Alt-F6`).
+- [x] **Unified Hiew wildcard engine (`?`, `*`, `{ABC}`, `{A-D}`, `{!ABC}`, leading `!`)**
+  - *Done:* Reusable bounded linear/polynomial wildcard matcher implemented in `include/lhiew/wildcard.h` and `src/wildcard.c`, ready to be shared across instruction pattern search, import/symbol table filters (`F8-F7`), and text string extraction (`Alt-F6`).
 - [ ] **Expanded byte/text search (`Alt-?`, 512-byte patterns, case sensitivity, scopes, `Alt-S`)**
   - *Requirement:*
     - Raise `SEARCH_PATTERN_MAX` from 64 to **512 bytes** (Hiew 8.65).
