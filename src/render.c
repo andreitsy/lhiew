@@ -10,6 +10,7 @@
 #include "lhiew/color_markers.h"
 #include "lhiew/disassembler.h"
 #include "lhiew/editor.h"
+#include "lhiew/executable.h"
 #include "lhiew/executable_browser.h"
 #include "lhiew/file_buffer.h"
 #include "lhiew/hex_edit.h"
@@ -66,7 +67,7 @@ static int block_overlaps(size_t start, size_t end) {
 }
 
 static void append_styled(append_buffer *ab, const char *text, size_t length,
-                          int selected, int blocked, uint8_t color) {
+                          int selected, int blocked, uint8_t color, int fixup) {
     int styled = 1;
     if (selected && blocked) {
         append_to_buffer(ab, "\x1b[1;7;36m", 9);
@@ -81,6 +82,8 @@ static void append_styled(append_buffer *ab, const char *text, size_t length,
             append_to_buffer(ab, seq, seq_len);
         else
             styled = 0;
+    } else if (fixup) {
+        append_to_buffer(ab, "\x1b[33m", 5);
     } else {
         styled = 0;
     }
@@ -95,14 +98,15 @@ static void append_hex_byte(append_buffer *ab, size_t position, size_t cursor) {
     char hex[] = {digits[byte >> 4], digits[byte & 15]};
     int is_blocked = cursor != NO_CURSOR && block_contains(position);
     uint8_t color = cursor != NO_CURSOR ? color_markers_color_at((uint64_t)position) : 0;
-    append_styled(ab, hex, sizeof(hex), position == cursor, is_blocked, color);
+    int is_fixup = cursor != NO_CURSOR && executable_is_fixup(position);
+    append_styled(ab, hex, sizeof(hex), position == cursor, is_blocked, color, is_fixup);
 }
 
 static void append_offset(append_buffer *ab, size_t offset, int selected,
                           int blocked, uint8_t color) {
     char text[24];
     size_t length = editor_format_offset(text, sizeof(text), offset, 0);
-    append_styled(ab, text, length, selected, blocked, color);
+    append_styled(ab, text, length, selected, blocked, color, 0);
     append_to_buffer(ab, "  ", 2);
 }
 
@@ -282,7 +286,8 @@ void draw_hex_at(append_buffer *ab, size_t start, size_t length, size_t cursor) 
         int is_blocked = j < length && cursor != NO_CURSOR && block_contains(start + j);
         uint8_t color = j < length && cursor != NO_CURSOR
             ? color_markers_color_at((uint64_t)(start + j)) : 0;
-        append_styled(ab, cell, cell_len, is_cursor, is_blocked, color);
+        int is_fixup = j < length && cursor != NO_CURSOR && executable_is_fixup(start + j);
+        append_styled(ab, cell, cell_len, is_cursor, is_blocked, color, is_fixup);
     }
     append_to_buffer(ab, "|", 1);
 }
@@ -320,6 +325,7 @@ void draw_instruction(append_buffer *ab, const disassemblerRow *row, size_t curs
         append_to_buffer(ab, "  ", 2);
         available -= 32;
     }
+    int has_fixup = cursor != NO_CURSOR && executable_range_has_fixup(row->start_byte, row->end_byte);
     int styled = 1;
     if (selected && blocked) {
         append_to_buffer(ab, "\x1b[1;7;36m", 9);
@@ -334,6 +340,8 @@ void draw_instruction(append_buffer *ab, const disassemblerRow *row, size_t curs
             append_to_buffer(ab, seq, seq_len);
         else
             styled = 0;
+    } else if (has_fixup) {
+        append_to_buffer(ab, "\x1b[33m", 5);
     } else {
         styled = 0;
     }

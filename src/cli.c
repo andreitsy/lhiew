@@ -46,7 +46,7 @@ typedef enum cliArgument {
     OPT_OFFSET = 0, OPT_AROUND, OPT_COUNT, OPT_ARCH, OPT_BASE, OPT_SYNTAX, OPT_WIDTH, OPT_HEX, OPT_TEXT,
     OPT_REPLACE_HEX, OPT_REPLACE_TEXT, OPT_IGNORE_CASE,
     OPT_BACKWARD, OPT_NAME, OPT_ORDINAL, OPT_EXPR, OPT_PROGRAM, OPT_SCRIPT, OPT_XOR,
-    OPT_OUTPUT, OPT_DEST_OFFSET, OPT_NOP, OPT_RANDOM,
+    OPT_OUTPUT, OPT_DEST_OFFSET, OPT_EXTRACT_OFFSET, OPT_NOP, OPT_RANDOM,
     OPT_MIN_LEN, OPT_FILTER, OPT_UTF16, OPT_MODULE, OPT_PATTERN,
     OPT_DRY_RUN, OPT_JSON, OPT_HELP, OPT_LIMIT,
     ARG_FILE, ARG_END, ARG_INVALID
@@ -78,8 +78,9 @@ static const cliOption option_table[OPT_LIMIT] = {
     [OPT_PROGRAM] = {"--program", "TEXT", "Crypt VM instructions (separated by newlines)"},
     [OPT_SCRIPT] = {"--script", "PATH", "Read Crypt VM instructions from a .cry file"},
     [OPT_XOR] = {"--xor", "HEX", "Repeating hexadecimal XOR key, such as \"de ad\""},
-    [OPT_OUTPUT] = {"--output", "PATH", "Destination file path for extract"},
+    [OPT_OUTPUT] = {"--output", "PATH", "Destination file path for extract or resources"},
     [OPT_DEST_OFFSET] = {"--dest-offset", "OFFSET", "Destination offset (0x..., 0, or append)"},
+    [OPT_EXTRACT_OFFSET] = {"--extract-offset", "OFFSET", "Resource file offset to extract to --output"},
     [OPT_NOP] = {"--nop", NULL, "Fill with architecture-appropriate NOP bytes"},
     [OPT_RANDOM] = {"--random", NULL, "Fill with random bytes"},
     [OPT_MIN_LEN] = {"--min-len", "N", "Minimum string length (default 4, minimum 4)"},
@@ -394,7 +395,9 @@ static int run_calc(const cliOptions *options) {
 /* --- Executable tables --- */
 
 static void put_record(const executableRow *row) {
-    static const char *const kinds[] = {"header", "region", "module", "import"};
+    static const char *const kinds[] = {
+        "header", "region", "module", "import", "export", "resource", "exception"
+    };
     if (!json) {
         executable_draw_row(&out, row, SIZE_MAX);
         put_text("\n");
@@ -403,19 +406,50 @@ static void put_record(const executableRow *row) {
     begin_json_row(row->offset);
     put(",\"length\":%zu,\"kind\":\"%s\",\"text\":", row->length, kinds[row->kind]);
     put_json_string(row->label, strlen(row->label));
+    if (row->kind == EXE_EXPORT) {
+        put(",\"rva\":\"0x%" PRIx32 "\"", row->rva);
+    } else if (row->kind == EXE_RESOURCE) {
+        put(",\"rva\":\"0x%" PRIx32 "\",\"codepage\":%" PRIu32, row->rva, row->extra_rva);
+    } else if (row->kind == EXE_EXCEPTION) {
+        put(",\"begin_rva\":\"0x%" PRIx32 "\",\"end_rva\":\"0x%" PRIx32 "\",\"unwind_rva\":\"0x%" PRIx32 "\"",
+            row->rva, row->end_rva, row->extra_rva);
+    }
     if (row->name_offset != SIZE_MAX) {
         char name[256];
-        file_read(row->name_offset, name, row->name_length);
+        size_t nlen = row->name_length < sizeof(name) ? row->name_length : sizeof(name) - 1;
+        file_read(row->name_offset, name, nlen);
+        name[nlen] = '\0';
         put_text(",\"name\":");
-        put_json_string(name, row->name_length);
+        put_json_string(name, nlen);
+        if (row->kind == EXE_EXPORT) {
+            char undec[256];
+            if (executable_undecorate_msvc(name, undec, sizeof(undec))) {
+                put_text(",\"undecorated\":");
+                put_json_string(undec, strlen(undec));
+            }
+        }
     }
-    if (row->ordinal_offset != SIZE_MAX)
+    if (row->is_hex_field) {
+        put(",\"value\":\"0x%" PRIx64 "\"", row->field_value);
+    } else if (row->ordinal_offset != SIZE_MAX || row->has_ordinal) {
         put(",\"ordinal\":%" PRIu32, row->ordinal);
+    }
     put(",\"editable\":%s}", row->editable ? "true" : "false");
 }
 
+static const char *empty_tab_notice(executableTab tab) {
+    switch (tab) {
+        case EXE_TAB_HEADERS:    return "no header records";
+        case EXE_TAB_IMPORTS:    return "no imports";
+        case EXE_TAB_EXPORTS:    return "no exports";
+        case EXE_TAB_RESOURCES:  return "no resources";
+        case EXE_TAB_EXCEPTIONS: return "no exception handlers";
+    }
+    return "no records";
+}
+
 /* A table that ends early still lists what it holds, but as an error. */
-static int list_records(const cliOptions *options, int imports) {
+static int list_records(const cliOptions *options, executableTab tab) {
     static const char *const statuses[] = {"ok", "unsupported", "malformed", "limit"};
     const char *filter = options->values[OPT_FILTER];
     size_t filter_len = filter ? strlen(filter) : 0;
@@ -429,7 +463,7 @@ static int list_records(const cliOptions *options, int imports) {
     }
     begin_rows(",\"rows\":");
     for (size_t i = 0; i < records.count && keep_listing(); ++i) {
-        if (executable_row_is_import(&records.rows[i]) != imports)
+        if (!executable_row_in_tab(&records.rows[i], tab))
             continue;
         if (filter_len && !executable_row_matches_filter(&records.rows[i], filter, filter_len))
             continue;
@@ -442,19 +476,68 @@ static int list_records(const cliOptions *options, int imports) {
     if (records.status != EXE_OK)
         return report("%s", records.message);
     if (!json && !shown)
-        report("%s", filter_len ? "no matching records"
-                                : (imports ? "no imports" : "no header records"));
+        report("%s", filter_len ? "no matching records" : empty_tab_notice(tab));
     if (!json && records.message[0])
         report("%s", records.message);
     return CLI_OK;
 }
 
 static int run_imports(const cliOptions *options) {
-    return list_records(options, 1);
+    return list_records(options, EXE_TAB_IMPORTS);
 }
 
 static int run_headers(const cliOptions *options) {
-    return list_records(options, 0);
+    return list_records(options, EXE_TAB_HEADERS);
+}
+
+static int run_exports(const cliOptions *options) {
+    return list_records(options, EXE_TAB_EXPORTS);
+}
+
+static int run_exceptions(const cliOptions *options) {
+    return list_records(options, EXE_TAB_EXCEPTIONS);
+}
+
+static int run_resources(const cliOptions *options) {
+    const char *extract_arg = options->values[OPT_EXTRACT_OFFSET];
+    const char *output_path = options->values[OPT_OUTPUT];
+    if (!extract_arg && !output_path)
+        return list_records(options, EXE_TAB_RESOURCES);
+    if (!extract_arg || !output_path)
+        return report("resources extraction needs both --extract-offset and --output");
+    if (!cli_offset_allowed(extract_arg))
+        return report("offset '%s' needs a 0x prefix, unless it is 0, entry or end", extract_arg);
+    size_t target = 0;
+    char errbuf[160] = {0};
+    if (!addressing_parse_goto(extract_arg, strlen(extract_arg), &target, errbuf, sizeof(errbuf)))
+        return report("offset '%s': %s", extract_arg, errbuf);
+    file_refresh();
+    byteSource file = file_source();
+    executable_parse(&file, &records);
+    if (records.status != EXE_OK)
+        return report("%s", records.message);
+    const executableRow *match = NULL;
+    for (size_t i = 0; i < records.count; ++i) {
+        if (records.rows[i].kind == EXE_RESOURCE && records.rows[i].offset == target) {
+            if (match && match->length != records.rows[i].length)
+                return report("multiple resources with different sizes at 0x%zx", target);
+            match = &records.rows[i];
+        }
+    }
+    if (!match)
+        return report("no resource at 0x%zx; 'lhiew resources' lists their offsets", target);
+    if (!executable_extract_resource_from(&file, match->offset, match->length,
+                                          output_path, errbuf, sizeof(errbuf)))
+        return report("%s", errbuf);
+    if (json) {
+        put("{\"offset\":\"0x%zx\",\"length\":%zu,\"output\":", match->offset, match->length);
+        put_json_string(output_path, strlen(output_path));
+        put(",\"written\":%zu}\n", match->length);
+    } else {
+        put("Extracted resource (%zu byte%s) from 0x%zx to %s\n",
+            match->length, match->length == 1 ? "" : "s", match->offset, output_path);
+    }
+    return CLI_OK;
 }
 
 /* --- Editing --- */
@@ -1249,6 +1332,13 @@ static const cliCommand commands[] = {
      "List imported modules and symbols (ELF, PE, TE, Mach-O, NE, LE, LX, MZ, NLM)"},
     {"headers", run_headers, HEX_MODE, BIT(OPT_FILTER) | BIT(OPT_JSON), 0,
      "List headers, sections and segments (ELF, PE, TE, Mach-O, NE, LE, LX, MZ, NLM)"},
+    {"exports", run_exports, HEX_MODE, BIT(OPT_FILTER) | BIT(OPT_JSON), 0,
+     "List exported symbols (PE, NE, LE, LX)"},
+    {"resources", run_resources, HEX_MODE,
+     BIT(OPT_EXTRACT_OFFSET) | BIT(OPT_OUTPUT) | BIT(OPT_FILTER) | BIT(OPT_JSON), 0,
+     "List PE resources or extract one with --extract-offset and --output"},
+    {"exceptions", run_exceptions, HEX_MODE, BIT(OPT_FILTER) | BIT(OPT_JSON), 0,
+     "List PE exception handler records (.pdata RUNTIME_FUNCTION)"},
     {"patch", run_patch, HEX_MODE, EDITING | BIT(OPT_HEX) | BIT(OPT_TEXT), 0,
      "Overwrite bytes; repeat --offset, --hex and --text to write more"},
     {"edit-import", run_edit_import, HEX_MODE, EDITING | BIT(OPT_NAME) | BIT(OPT_ORDINAL), 0,
@@ -1526,6 +1616,7 @@ int cli_main(int argc, char *argv[]) {
     int status = run_command(argc, argv);
     if (status != CLI_ERROR)
         flush_output();
+    executable_free(&records);
     free_append_buffer(&out);
     if (output_error)
         status = report("cannot write output: %s", strerror(output_error));

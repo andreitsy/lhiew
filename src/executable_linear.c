@@ -145,6 +145,58 @@ malformed:
     return exe_error(info, EXE_MALFORMED, "Invalid or truncated LE/LX fixup record");
 }
 
+/* Parse LE/LX Resident and Non-Resident Name Table export entries
+   (length-prefixed ASCII name + 16-bit ordinal; ordinal 0 is module name/desc). */
+static int linear_export_table(byteSource *file, size_t start, size_t end,
+                               const char *scope, executableInfo *info) {
+    if (start >= end || end > file->size) return 1;
+    size_t cursor = start;
+    size_t count = 0;
+    while (cursor < end && count < 65536) {
+        size_t len = source_byte(file, cursor);
+        if (!len) break;
+        if (!byte_span(end, cursor + 1, len + 2)) break;
+        char name[256];
+        if (!source_read(file, cursor + 1, name, len)) return 0;
+        if (memchr(name, 0, len)) break;
+        name[len] = '\0';
+        uint16_t ordinal = source_le16(file, cursor + 1 + len);
+        if (ordinal > 0) {
+            executableRow *row = exe_add(info, EXE_EXPORT, cursor, 1 + len + 2,
+                                         "%s (#%u %s)", name, ordinal, scope);
+            if (!row) return 0;
+            row->ordinal = ordinal;
+            row->has_ordinal = 1;
+            row->name_offset = cursor + 1;
+            row->name_length = len;
+            row->editable = 0;
+        }
+        cursor += 1 + len + 2;
+        count++;
+    }
+    return 1;
+}
+
+static int linear_exports(byteSource *file, size_t header,
+                          const uint8_t h[LINEAR_HEADER_SIZE], executableInfo *info) {
+    size_t size = file->size;
+    size_t res_off = 0;
+    uint32_t res_rel = read_le32(h + 0x58);
+    if (res_rel && linear_relative(size, header, res_rel, &res_off) &&
+        res_off >= header + LINEAR_HEADER_SIZE) {
+        if (!linear_export_table(file, res_off, size, "resident", info))
+            return 0;
+    }
+    uint32_t nonres_off = read_le32(h + 0x88);
+    uint32_t nonres_len = read_le32(h + 0x8c);
+    if (nonres_off && nonres_len && byte_span(size, nonres_off, nonres_len)) {
+        if (!linear_export_table(file, nonres_off, (size_t)nonres_off + nonres_len,
+                                 "non-resident", info))
+            return 0;
+    }
+    return 1;
+}
+
 int exe_parse_linear(byteSource *file, size_t header,
                       executableInfo *info) {
     size_t size = file->size;
@@ -162,7 +214,8 @@ int exe_parse_linear(byteSource *file, size_t header,
     size_t pages = read_le32(h + 0x14);
     size_t fixups = 0, records = 0, module_table = SIZE_MAX, procedures = SIZE_MAX;
     if (!section_size && !count && !read_le32(h + 0x68) &&
-        !read_le32(h + 0x6c) && !read_le32(h + 0x70) && !read_le32(h + 0x78)) return 1;
+        !read_le32(h + 0x6c) && !read_le32(h + 0x70) && !read_le32(h + 0x78))
+        return linear_exports(file, header, h, info);
     if (count > UINT16_MAX)
         return exe_error(info, EXE_LIMIT, "Too many LE/LX import modules");
     if (!linear_relative(size, header, read_le32(h + 0x68), &fixups) ||
@@ -244,7 +297,7 @@ int exe_parse_linear(byteSource *file, size_t header,
     if (!editable)
         snprintf(info->message, sizeof(info->message),
                  "Imports are read-only: nonzero fixup checksum is not regenerated");
-    success = 1;
+    success = linear_exports(file, header, h, info);
     goto done;
 malformed_names:
     exe_error(info, EXE_MALFORMED, "Invalid LE/LX import tables or page boundaries");

@@ -1211,6 +1211,219 @@ class PluginTests(CliTestCase):
                 os.environ["LHIEW_SAMPLE_PLUGIN_ACTION"] = previous_act
 
 
+class PeTablesAndFixupsTests(CliTestCase):
+    @staticmethod
+    def rich_pe64():
+        import struct
+        data = bytearray(0x1000)
+        data[:2] = b"MZ"
+        struct.pack_into("<I", data, 0x3c, 0x80)
+        data[0x80:0x84] = b"PE\0\0"
+        struct.pack_into("<H", data, 0x84, 0x8664)
+        struct.pack_into("<H", data, 0x86, 1)
+        struct.pack_into("<I", data, 0x88, 1700000000)  # 2023-11-14 22:13:20 UTC
+        struct.pack_into("<H", data, 0x94, 240)
+        opt = 0x98
+        struct.pack_into("<H", data, opt, 0x20b)
+        struct.pack_into("<I", data, opt + 16, 0x1000)
+        struct.pack_into("<Q", data, opt + 24, 0x140000000)
+        struct.pack_into("<I", data, opt + 60, 0x200)
+        dirs = opt + 112
+        struct.pack_into("<I", data, dirs - 4, 16)
+        # Directory 0: Exports at RVA 0x1400 (file 0x600), size 0x180
+        struct.pack_into("<II", data, dirs + 0 * 8, 0x1400, 0x180)
+        # Directory 1: Imports at RVA 0x1000 (file 0x200), size 40
+        struct.pack_into("<II", data, dirs + 1 * 8, 0x1000, 40)
+        # Directory 2: Resources at RVA 0x1600 (file 0x800), size 0x200
+        struct.pack_into("<II", data, dirs + 2 * 8, 0x1600, 0x200)
+        # Directory 3: Exceptions at RVA 0x1900 (file 0xb00), size 24 (2 entries)
+        struct.pack_into("<II", data, dirs + 3 * 8, 0x1900, 24)
+        # Directory 5: Base Relocations at RVA 0x1a00 (file 0xc00), size 12
+        struct.pack_into("<II", data, dirs + 5 * 8, 0x1a00, 12)
+        # Directory 13: Delay Imports at RVA 0x1b00 (file 0xd00), size 64
+        struct.pack_into("<II", data, dirs + 13 * 8, 0x1b00, 64)
+
+        sec = opt + 240
+        data[sec:sec + 8] = b".text\0\0\0"
+        struct.pack_into("<IIII", data, sec + 8, 0xe00, 0x1000, 0xe00, 0x200)
+        struct.pack_into("<I", data, sec + 36, 0x60000020)
+
+        # Standard import: KERNEL32.dll!ExitProcess
+        struct.pack_into("<I", data, 0x200, 0x1080)
+        struct.pack_into("<I", data, 0x20c, 0x1060)
+        struct.pack_into("<I", data, 0x210, 0x10c0)
+        data[0x260:0x26d] = b"KERNEL32.dll\0"
+        for off in (0x280, 0x2c0):
+            struct.pack_into("<Q", data, off, 0x1100)
+        data[0x302:0x30e] = b"ExitProcess\0"
+
+        # Exports (file 0x600): MYLIB.dll, base=1, 2 funcs (Plain + MSVC C++ + forwarder)
+        struct.pack_into("<I", data, 0x600 + 12, 0x1480)
+        struct.pack_into("<I", data, 0x600 + 16, 1)
+        struct.pack_into("<I", data, 0x600 + 20, 3)
+        struct.pack_into("<I", data, 0x600 + 24, 3)
+        struct.pack_into("<I", data, 0x600 + 28, 0x1430)
+        struct.pack_into("<I", data, 0x600 + 32, 0x1440)
+        struct.pack_into("<I", data, 0x600 + 36, 0x1450)
+        struct.pack_into("<III", data, 0x630, 0x1010, 0x1020, 0x1500)
+        struct.pack_into("<III", data, 0x640, 0x1490, 0x14a0, 0x14c0)
+        struct.pack_into("<HHH", data, 0x650, 0, 1, 2)
+        data[0x680:0x68a] = b"MYLIB.dll\0"
+        data[0x690:0x696] = b"Start\0"
+        data[0x6a0:0x6b3] = b"?Add@Math@@SAHHH@Z\0"
+        data[0x6c0:0x6c9] = b"FwdSleep\0"
+        data[0x700:0x70f] = b"KERNEL32.Sleep\0"
+
+        # Resources (file 0x800): RT_MANIFEST (24) / #1 / lang 0x0409 -> RVA 0x1700 (file 0x900)
+        struct.pack_into("<H", data, 0x800 + 14, 1)
+        struct.pack_into("<II", data, 0x800 + 16, 24, 0x80000020)
+        struct.pack_into("<H", data, 0x820 + 14, 1)
+        struct.pack_into("<II", data, 0x820 + 16, 1, 0x80000040)
+        struct.pack_into("<H", data, 0x840 + 14, 1)
+        struct.pack_into("<II", data, 0x840 + 16, 0x0409, 0x60)
+        struct.pack_into("<III", data, 0x860, 0x1700, 11, 65001)
+        data[0x900:0x90b] = b"<assembly/>"
+
+        # Exceptions (file 0xb00): 2 RUNTIME_FUNCTION entries
+        struct.pack_into("<III", data, 0xb00, 0x1010, 0x1040, 0x1980)
+        struct.pack_into("<III", data, 0xb0c, 0x1050, 0x1070, 0x19a0)
+
+        # Base relocations (file 0xc00): DIR64 at RVA 0x1020 (file 0x220..0x227)
+        struct.pack_into("<II", data, 0xc00, 0x1000, 12)
+        struct.pack_into("<HH", data, 0xc08, (10 << 12) | 0x020, 0)
+
+        # Delay imports (file 0xd00): RVA-based DELAY64.dll!LazyCall + #77
+        struct.pack_into("<I", data, 0xd00 + 0, 1)
+        struct.pack_into("<I", data, 0xd00 + 4, 0x1b60)
+        struct.pack_into("<I", data, 0xd00 + 12, 0x1b80)
+        struct.pack_into("<I", data, 0xd00 + 16, 0x1ba0)
+        data[0xd60:0xd6c] = b"DELAY64.dll\0"
+        struct.pack_into("<QQQ", data, 0xda0, 0x1bd0, (1 << 63) | 77, 0)
+        data[0xdd2:0xddb] = b"LazyCall\0"
+
+        return bytes(data)
+
+    def test_exports_resources_exceptions_delay_imports_and_headers_cli(self):
+        path = self.file(self.rich_pe64(), "rich64.exe")
+
+        # Exports JSON + MSVC undecoration + wildcard filter
+        exp = self.json("exports", path)
+        self.assertEqual((exp["format"], exp["status"]), ("PE32+", "ok"))
+        self.assertEqual(len(exp["rows"]), 3)
+        self.assertEqual(exp["rows"][0]["name"], "Start")
+        self.assertEqual(exp["rows"][0]["ordinal"], 1)
+        self.assertEqual(exp["rows"][0]["rva"], "0x1010")
+        self.assertEqual(exp["rows"][0]["offset"], "0x210")
+        self.assertEqual(exp["rows"][1]["undecorated"], "int Math::Add(int, int)")
+        self.assertIn("KERNEL32.Sleep", exp["rows"][2]["text"])
+
+        filtered_exp = self.json("exports", path, "--filter", "*Add*")
+        self.assertEqual(len(filtered_exp["rows"]), 1)
+        self.assertEqual(filtered_exp["rows"][0]["name"], "?Add@Math@@SAHHH@Z")
+
+        # Imports JSON includes both standard and [delay] imports
+        imp = self.json("imports", path)
+        texts = [row["text"] for row in imp["rows"]]
+        self.assertIn("Module KERNEL32.dll", texts)
+        self.assertIn("KERNEL32.dll!ExitProcess", texts)
+        self.assertIn("Module DELAY64.dll [delay]", texts)
+        self.assertIn("DELAY64.dll!LazyCall [delay]", texts)
+        self.assertIn("DELAY64.dll!#77 [delay]", texts)
+
+        # Resources JSON + raw extraction
+        rsrc = self.json("resources", path)
+        self.assertEqual(len(rsrc["rows"]), 1)
+        self.assertEqual(rsrc["rows"][0]["offset"], "0x900")
+        self.assertEqual(rsrc["rows"][0]["length"], 11)
+        self.assertEqual(rsrc["rows"][0]["codepage"], 65001)
+        self.assertIn("RT_MANIFEST", rsrc["rows"][0]["text"])
+
+        extracted = self.directory / "manifest.xml"
+        ext_res = self.json("resources", path, "--extract-offset", "0x900", "--output", extracted)
+        self.assertEqual((ext_res["offset"], ext_res["written"]), ("0x900", 11))
+        self.assertEqual(extracted.read_bytes(), b"<assembly/>")
+
+        # Resource extraction validation errors
+        self.assertIn("both --extract-offset and --output",
+                      self.error("resources", path, "--extract-offset", "0x900"))
+        self.assertIn("no resource at 0x200",
+                      self.error("resources", path, "--extract-offset", "0x200",
+                                 "--output", self.directory / "none.bin"))
+
+        # Exceptions JSON & text output
+        exc = self.json("exceptions", path)
+        self.assertEqual(len(exc["rows"]), 2)
+        self.assertEqual(exc["rows"][0]["offset"], "0x210")
+        self.assertEqual(exc["rows"][0]["begin_rva"], "0x1010")
+        self.assertEqual(exc["rows"][0]["end_rva"], "0x1040")
+        self.assertEqual(exc["rows"][0]["unwind_rva"], "0x1980")
+        self.assertIn("Func RVA=00001010..00001040 unwind=00001980",
+                      self.lines("exceptions", path)[0])
+
+        # Headers JSON includes UTC timestamp and editable ImageBase/section fields
+        hdr = self.json("headers", path)
+        self.assertIn("2023-11-14 22:13:20 UTC", hdr["rows"][0]["text"])
+        imgbase_rows = [r for r in hdr["rows"] if "Field ImageBase=" in r["text"]]
+        self.assertEqual(len(imgbase_rows), 1)
+        self.assertTrue(imgbase_rows[0]["editable"])
+        self.assertEqual(imgbase_rows[0]["value"], "0x140000000")
+
+    def test_interactive_pe_browser_views_and_header_edit(self):
+        path = self.file(self.rich_pe64(), "rich64_pty.exe")
+        F8 = b"\x1b[19~"
+        F12 = b"\x1b[24~"
+        ALT_F4 = b"\x1b[1;3S"
+        CLEAR = b"\x15"
+        with Viewer(self.binary, path, 100, 24) as viewer:
+            viewer.expect_mode("text", 0, len(self.rich_pe64()))
+            viewer.press(F8)
+            viewer.expect(lambda f: "PE32+ Imports" in f.lines[0]
+                          and any("DELAY64.dll" in l for l in f.lines),
+                          "imports with delay module")
+            # F9 switches to Exports when not editing
+            viewer.press(F9)
+            viewer.expect(lambda f: "PE32+ Exports" in f.lines[0]
+                          and any("Math::Add" in l for l in f.lines),
+                          "exports view via F8-F9")
+            # F12 switches to Resources
+            viewer.press(F12)
+            viewer.expect(lambda f: "PE32+ Resources" in f.lines[0]
+                          and any("RT_MANIFEST" in l for l in f.lines),
+                          "resources view via F8-F12")
+            # Alt-F4 switches to Exceptions
+            viewer.press(ALT_F4)
+            viewer.expect(lambda f: "PE32+ Exceptions" in f.lines[0]
+                          and any("Func RVA=00001010" in l for l in f.lines),
+                          "exceptions view via F8-Alt-F4")
+            # Tab cycles from Exceptions -> Imports -> Headers/regions
+            viewer.press(b"\t")
+            viewer.expect(lambda f: "PE32+ Imports" in f.lines[0], "tab wraps to imports")
+            viewer.press(b"\t")
+            frame = viewer.expect(lambda f: "PE32+ Headers/regions" in f.lines[0]
+                                  and any("2023-11-14 22:13:20 UTC" in l for l in f.lines),
+                                  "headers view with UTC timestamp")
+            # Find Field ImageBase row index and edit it via F3 -> F9 save
+            img_idx = None
+            for idx, line in enumerate(frame.lines[1:-2]):
+                if "Field ImageBase=" in line:
+                    img_idx = idx
+                    break
+            self.assertIsNotNone(img_idx)
+            viewer.press(b"\x1b[B" * img_idx + F3)
+            viewer.expect(lambda f: "Edit hex field (8 bytes)" in f.lines[0],
+                          "hex field edit prompt")
+            viewer.press(CLEAR + b"0x180000000\r")
+            viewer.expect(lambda f: "Header edit staged" in f.lines[-1],
+                          "staged header edit")
+            viewer.press(F9)
+            viewer.expect(lambda f: f.lines[-1].startswith("Saved "), "saved header edit")
+            viewer.quit()
+        updated = self.json("headers", path)
+        imgbase_rows = [r for r in updated["rows"] if "Field ImageBase=" in r["text"]]
+        self.assertEqual(imgbase_rows[0]["value"], "0x180000000")
+        self.assertTrue(Path(f"{path}.backup").exists())
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)

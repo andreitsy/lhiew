@@ -140,16 +140,18 @@ LHiew detects ELF/PE/TE/Mach-O/MZ/NLM for disassembly, while `src/executable*.c`
   - *Requirement:* Let users pick a slice in fat/universal Mach-O binaries (scoping architecture, entry, and address mappings to the chosen slice) and inspect hybrid PE images.
 - [ ] **NE, LE/LX, and extended NetWare (`NLM`/`DSK`/`LAN`) architecture & mapping parity**
   - *Requirement:* Wire NE (16-bit real/protected x86) and LE/LX (16/32-bit x86) into automatic architecture detection and segment/object runtime address resolution; support VxD/VMM service call naming (`VMMcall`/`VxDcall`) for LE drivers; broaden NetWare parser support beyond primary i386 v4 `.nlm` to `.dsk`, `.lan`, and related module headers.
-- [ ] **Exports & Symbol tables (`F8-F9`, ELF/Mach-O `SymTab` & `DT_STRTAB`)**
-  - *Progress:* ELF `.dynsym`/`.symtab` + `DT_NEEDED`/`DT_STRTAB` and Mach-O `LC_SYMTAB` + `LC_LOAD_DYLIB` are now browsable in `F8` (with `F8-F7` wildcard filtering and Enter-to-jump offset navigation) and `lhiew imports`.
-  - *Remaining:* PE/NE/LE/LX export directories (`F8-F9`), sorting, C++/MSVC export undecoration, and inline symbol rendering on disassembly operands.
-- [ ] **Import browser enhancements (`F8-F7` filter, delay imports, inline operand resolution)**
-  - *Progress:* Added `F8-F7` (and `/`) case-insensitive Hiew wildcard filtering in `src/executable_browser.c` (plus `--filter` in `lhiew imports` and `lhiew headers`) with matched counts in the title and `Esc` clear/cancel.
-  - *Remaining:* Optional alphabetical DLL sorting, PE delay-load import table decoding, and inline disassembly annotations showing imported symbol names on indirect calls/jumps.
-- [ ] **PE Resource Table browser (`F8-F12`) & Exception Handlers table (`F8-Alt-F4`)**
-  - *Requirement:* Parse PE `.rsrc` trees with sorting and raw resource extraction/saving to disk (`F8-F12`, Hiew 8.21/8.24), and parse PE `.pdata` / `IMAGE_DIRECTORY_ENTRY_EXCEPTION` records (`F8-Alt-F4`, Hiew 8.75).
-- [ ] **Structured header & section editing + PE/MZ fixup highlighting**
-  - *Requirement:* Allow editing key header fields in place via `F8` (PE ImageBase, section flags/RVA/raw offsets, UTC timestamp view/toggle `Alt-F9`, Mach-O header/flags, NE header fields) through the existing `hex_edit_patch` transaction path, and highlight relocation/fixup byte spans in Hex and Disassembler views for PE and MZ images (Hiew 7.00).
+- [x] **Exports & Symbol tables (`F8-F9`, ELF/Mach-O `SymTab` & `DT_STRTAB`)**
+  - *Done:* ELF `.dynsym`/`.symtab` + `DT_NEEDED`/`DT_STRTAB`, Mach-O `LC_SYMTAB` + `LC_LOAD_DYLIB`, PE Export Directory (`IMAGE_DIRECTORY_ENTRY_EXPORT`, including DLL name, ordinal base, named/ordinal/forwarded exports, and bounded MSVC C++ `?Name@Scope@@...` undecoration via `executable_undecorate_msvc`), and NE/LE/LX Resident & Non-Resident Name Table exports, browsable in `F8` (`F8-F9` / `Tab`, with `F8-F7` wildcard filtering and Enter-to-jump) and `lhiew exports`.
+  - *Remaining:* Alphabetical export sorting and inline symbol rendering on disassembly operands.
+- [x] **Import browser enhancements (`F8-F7` filter, delay imports, inline operand resolution)**
+  - *Done:* Added `F8-F7` (and `/`) case-insensitive Hiew wildcard filtering in `src/executable_browser.c` (plus `--filter` in `lhiew imports`, `headers`, `exports`, `resources`, `exceptions`), and PE Delay-Load Import (`IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT`, both RVA-based and VA-based `ImgDelayDescr` records) decoding as `[delay]` module and import rows alongside standard imports.
+  - *Remaining:* Optional alphabetical DLL sorting and inline disassembly annotations showing imported symbol names on indirect calls/jumps.
+- [x] **PE Resource Table browser (`F8-F12`) & Exception Handlers table (`F8-Alt-F4`)**
+  - *Done:* Bounded 3-level PE `.rsrc` directory tree parser (Type / Name-or-ID / Language -> `IMAGE_RESOURCE_DATA_ENTRY`) with depth/entry caps, raw resource extraction (`executable_extract_resource`, `F8-F12` + `F2`, and `lhiew resources --extract-offset OFF --output PATH`), and PE `.pdata` / `IMAGE_DIRECTORY_ENTRY_EXCEPTION` 12-byte `RUNTIME_FUNCTION` table browser (`F8-Alt-F4` and `lhiew exceptions`).
+  - *Remaining:* Interactive resource sorting.
+- [x] **Structured header & section editing + PE/MZ fixup highlighting**
+  - *Done:* Readable UTC formatting (`YYYY-MM-DD HH:MM:SS UTC`) for PE COFF `TimeDateStamp`, in-place fixed-width hex editing via `F8` (`F3` -> `hex_edit_patch` transaction path) for PE32/PE32+ `ImageBase`, `TimeDateStamp`, and section `VirtualAddress`/`PointerToRawData`/`Characteristics`, plus bounded sorted PE Base Relocation (`HIGH`/`LOW`/`HIGHLOW`/`HIGHADJ`/`DIR64`) and DOS MZ relocation span collection (`executable_collect_fixups` / `executable_is_fixup`) highlighting relocated bytes in Hex and Disassembler views.
+  - *Remaining:* Interactive UTC/raw timestamp toggle (`Alt-F9`) and structured Mach-O/NE header field editors.
 
 ---
 

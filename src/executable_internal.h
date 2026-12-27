@@ -20,3 +20,6 @@ int exe_parse_elf(byteSource *file, executableInfo *info);
 int exe_parse_macho(byteSource *file, executableInfo *info);
 int exe_parse_te(byteSource *file, executableInfo *info);
 int exe_parse_mz(byteSource *file, executableInfo *info);
+int exe_fixups_add(executableFixups *fixups, size_t start, size_t length);
+int exe_collect_pe_fixups(byteSource *file, size_t header, executableFixups *fixups);
+int exe_collect_mz_fixups(byteSource *file, executableFixups *fixups);

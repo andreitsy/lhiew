@@ -298,6 +298,40 @@ static void test_linear_unknown_encodings_and_work_limit(void) {
     }
 }
 
+static void test_linear_resident_and_nonresident_exports(void) {
+    linearFixture f;
+    make_fixture(&f, 1, 1, 2);
+    uint8_t *h = f.bytes + f.header;
+    const uint8_t res[] = {
+        5, 'M', 'Y', 'L', 'I', 'B', 0, 0,
+        8, 'E', 'x', 'p', 'E', 'n', 't', 'r', 'y', 2, 0,
+        0
+    };
+    const uint8_t nonres[] = {
+        4, 'D', 'e', 's', 'c', 0, 0,
+        7, 'N', 'o', 'n', 'R', 'e', 's', '1', 11, 0,
+        0
+    };
+    put32(h + 0x58, 0x300);
+    memcpy(f.bytes + f.header + 0x300, res, sizeof(res));
+    put32(h + 0x88, (uint32_t)(f.header + 0x340));
+    put32(h + 0x8c, (uint32_t)sizeof(nonres));
+    memcpy(f.bytes + f.header + 0x340, nonres, sizeof(nonres));
+
+    executableInfo info = {0};
+    executable_parse(memory_source(f.bytes, f.size), &info);
+    ASSERT_EQ(info.status, EXE_OK);
+    executableRow *e0 = find_row(&info, EXE_EXPORT, 0);
+    executableRow *e1 = find_row(&info, EXE_EXPORT, 1);
+    ASSERT(e0 && e1);
+    ASSERT(find_row(&info, EXE_EXPORT, 2) == NULL);
+    ASSERT_EQ(e0->ordinal, 2u);
+    ASSERT_STR_EQ(e0->label, "ExpEntry (#2 resident)");
+    ASSERT_EQ(e1->ordinal, 11u);
+    ASSERT_STR_EQ(e1->label, "NonRes1 (#11 non-resident)");
+    executable_free(&info);
+}
+
 int main(void) {
     RUN_TEST(test_linear_names_ordinals_and_wrappers);
     RUN_TEST(test_linear_in_place_name_and_ordinal_roundtrip);
@@ -308,5 +342,6 @@ int main(void) {
     RUN_TEST(test_linear_invalid_fixups);
     RUN_TEST(test_linear_invalid_tables);
     RUN_TEST(test_linear_unknown_encodings_and_work_limit);
+    RUN_TEST(test_linear_resident_and_nonresident_exports);
     TEST_REPORT();
 }

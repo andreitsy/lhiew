@@ -6,6 +6,7 @@
 #include "lhiew/block.h"
 #include "lhiew/bookmarks.h"
 #include "lhiew/color_markers.h"
+#include "lhiew/executable.h"
 #include "lhiew/hex_edit.h"
 #include "lhiew/names.h"
 #include "lhiew/render.h"
@@ -193,6 +194,7 @@ int reload_file_in_editor(void) {
     global_cfg.num_bytes = size;
     global_cfg.binary_detected = 0;
     file_refresh();
+    executable_fixups_refresh();
     return 1;
 }
 
@@ -233,6 +235,7 @@ int open_file(const char *filename) {
     global_cfg.numrows = size ? size / width + 1 : 0;
     architecture_detect_file();
     architecture_report_archive();
+    executable_fixups_refresh();
     return 1;
 }
 

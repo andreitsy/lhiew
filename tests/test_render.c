@@ -2,6 +2,7 @@
 #include "test_harness.h"
 #include "lhiew/append_buffer.h"
 #include "lhiew/editor.h"
+#include "lhiew/executable.h"
 #include "lhiew/file_buffer.h"
 #include "lhiew/hex_edit.h"
 #include "lhiew/render.h"
@@ -676,6 +677,56 @@ static void test_offset_formatting_above_four_gib(void) {
     teardown();
 }
 
+static void test_fixup_highlighting_in_hex_and_disasm(void) {
+    uint8_t mz[512];
+    memset(mz, 0x90, sizeof(mz));
+    memcpy(mz, "MZ", 2);
+    mz[2] = 0; mz[3] = 0;      /* last page = 512 */
+    mz[4] = 1; mz[5] = 0;      /* 1 page */
+    mz[6] = 1; mz[7] = 0;      /* 1 relocation */
+    mz[8] = 4; mz[9] = 0;      /* 4 paragraphs = 0x40 header bytes */
+    mz[24] = 0x1c; mz[25] = 0; /* e_lfarlc = 0x1c */
+    mz[0x1c] = 0; mz[0x1d] = 0;/* off = 0 */
+    mz[0x1e] = 0; mz[0x1f] = 0;/* seg = 0 -> file offset 0x40..0x41 */
+
+    ASSERT(setup_file_data(mz, sizeof(mz)));
+    ASSERT(executable_is_fixup(0x40));
+    ASSERT(executable_is_fixup(0x41));
+    ASSERT(!executable_is_fixup(0x42));
+
+    global_cfg.mode = HEX_MODE;
+    editor_resize(8, 80);
+
+    /* With cursor != NO_CURSOR, relocated bytes 0x40..0x41 get ANSI fixup color. */
+    append_buffer ab = ABUF_INIT;
+    draw_hex_at(&ab, 0x40, 4, 0x43);
+    append_to_buffer(&ab, "", 1);
+    ASSERT(strstr(ab.buffer, "\x1b[33m90\x1b[m") != NULL);
+    ASSERT(strstr(ab.buffer, "\x1b[7m90\x1b[m") != NULL);
+    free_append_buffer(&ab);
+
+    /* With NO_CURSOR (CLI output), zero ANSI escapes are emitted. */
+    draw_hex_at(&ab, 0x40, 4, NO_CURSOR);
+    ASSERT(memchr(ab.buffer, '\x1b', ab.len) == NULL);
+    free_append_buffer(&ab);
+
+    /* Disassembly row overlapping fixup gets highlighted when cursor != NO_CURSOR. */
+    const disassemblerRow row = {
+        .start_byte = 0x40, .end_byte = 0x42, .address = 0x40, .diss_str = "mov $0x90, %ax"
+    };
+    draw_instruction(&ab, &row, 0x43);
+    append_to_buffer(&ab, "", 1);
+    ASSERT(strstr(ab.buffer, "\x1b[33mmov $0x90, %ax\x1b[m") != NULL);
+    free_append_buffer(&ab);
+
+    draw_instruction(&ab, &row, NO_CURSOR);
+    ASSERT(memchr(ab.buffer, '\x1b', ab.len) == NULL);
+    free_append_buffer(&ab);
+
+    executable_fixups_clear();
+    teardown();
+}
+
 int main(void) {
     printf("test_render:\n");
     RUN_TEST(test_draw_row_text_printable);
@@ -696,5 +747,6 @@ int main(void) {
     RUN_TEST(test_rows_highlight_only_the_given_cursor);
     RUN_TEST(test_offset_formatting_up_to_four_gib_unchanged);
     RUN_TEST(test_offset_formatting_above_four_gib);
+    RUN_TEST(test_fixup_highlighting_in_hex_and_disasm);
     TEST_REPORT();
 }

@@ -51,10 +51,11 @@ same edits.
 | Pointer table view (`OffTbl`) | `offtbl --offset`, `--count` |
 | Search and replace | `replace --hex`/`--text` with `--replace-hex`/`--replace-text` |
 | Extract strings: `Alt-F6`, `Tab`, `f`/`/` | `strings --min-len`, `strings --utf16`, `strings --filter` |
-| Executable browser: `F8`, `b`, then `Tab` | `imports`, `headers` |
-| Filter browser rows: `F7`, `/` in the browser | `imports --filter`, `headers --filter` |
+| Executable browser: `F8`, `b`, then `Tab` / `F9` / `F12` / `Alt-F4` | `imports`, `headers`, `exports`, `resources`, `exceptions` |
+| Filter browser rows: `F7`, `/` in the browser | `imports --filter`, `headers --filter`, `exports --filter`, `resources --filter`, `exceptions --filter` |
+| Extract PE resource: `F2` in Resources tab | `resources --extract-offset OFF --output PATH` |
 | Bytes of a record: `Enter` in the browser | `hex --offset` with the record's offset |
-| Edit an import: `F3` in the browser | `edit-import` |
+| Edit an import or PE header field: `F3` in the browser | `edit-import`, `patch` |
 | Edit bytes and save: `F3`, `Tab`, `F9` | `patch --hex`, `patch --text` |
 | Block PutBlk: `F2` | `extract --offset --count --output` |
 | Block fill: `Alt-F2` | `fill --hex`, `fill --text`, `fill --nop`, `fill --random` |
@@ -94,7 +95,10 @@ there may be no further match from `next_offset` on.
 | `xrefs` | `target_offset`, `target_address`, `rows` (`offset`, `address`, `kind` `CALL`/`JMP`/`PTR`, `text`), `truncated` |
 | `offtbl` | `offset`, `pointer_size`, `rows` (`offset`, `value`, `mapped`, `target_offset` or `null`, `kind`, `label`), `next_offset` |
 | `disasm-search` | `pattern`, `rows` (`offset`, `address`, `length`, `instructions`, `text`), `next_offset`, `truncated` |
-| `imports`, `headers` | `format`, `status`, `message`; `rows`, each with `offset`, `length`, `kind`, `text`, `editable` and, for imports, `name` or `ordinal` |
+| `imports`, `headers` | `format`, `status`, `message`; `rows`, each with `offset`, `length`, `kind`, `text`, `editable` and, for imports, `name` or `ordinal`, or for editable hex header fields, `value` |
+| `exports` | `format`, `status`, `message`; `rows`, each with `offset`, `length`, `kind` (`"export"`), `text`, `rva`, `ordinal`, optional `name` and `undecorated`, `editable` |
+| `resources` | Listing: `format`, `status`, `message`; `rows`, each with `offset`, `length`, `kind` (`"resource"`), `text`, `rva`, `codepage`, `editable`. With `--extract-offset` and `--output`: `offset`, `length`, `output`, `written` |
+| `exceptions` | `format`, `status`, `message`; `rows`, each with `offset`, `length`, `kind` (`"exception"`), `text`, `begin_rva`, `end_rva`, `unwind_rva`, `editable` |
 | `patch`, `edit-import`, `crypt`, `fill` | `before` and `after` rows, `changed` bytes, `saved` |
 | `replace` | `before` and `after` rows, `matches`, `changed` bytes, `saved` |
 | `extract` | `offset`, `count`, `output`, `dest_offset` (`0x...` or `"append"`), `written` |
@@ -107,7 +111,7 @@ there may be no further match from `next_offset` on.
   `auto`, or `auto/raw` for a file without a known header, which decodes as x86-32
   unless `--arch` says otherwise.
 - `status` is `ok`, `unsupported`, `malformed` or `limit`. `kind` is `module` or
-  `import`, or for headers `header` or `region`.
+  `import`, for headers `header` or `region`, or `export`, `resource` or `exception`.
 - `address` is the runtime address of the instruction. Branch operands show the
   target's runtime address, or on RISC-V its distance from `address`. A target in
   the same section is at file offset `offset + target - address`.

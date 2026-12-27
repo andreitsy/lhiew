@@ -46,16 +46,22 @@ LHiew does not verify whether a replacement symbol exists in a target module.
 
 | Format | Browsing and existing-field edits | Limits |
 |---|---|---|
-| PE32 / PE32+ | Header summary, sections, module names, standard import-by-name and import-by-ordinal records; equal-length names and 16-bit ordinal values | Bound imports are browse-only; inconsistent or overlapping metadata is not editable; no export browser |
-| NE | Header, segments, module references and per-segment imported names/ordinals, including additive fixups; 16-bit ordinal fields | Windows self-loading modules are unsupported; standard ordered name/entry tables required; iterated segments stay encoded |
-| LE / LX | Header, object records, module names and external name/ordinal fixups, including source lists and additive forms; existing 8/16/32-bit ordinal fields | Little-endian format level 0 only; nonzero fixup checksum makes imports read-only; overloaded procedure names and entry-table forwarders are not decoded |
+| PE32 / PE32+ | Header summary (with UTC timestamp), sections, editable `ImageBase`/`TimeDateStamp`/section fields, standard and delay-load imports, exports (with forwarders and MSVC C++ undecoration), 3-level resources (with extraction), `.pdata` exception handlers, and base relocation fixup highlighting | Bound and delay imports are browse-only; inconsistent or overlapping metadata is not editable; export names and resources are read-only |
+| NE | Header, segments, module references, per-segment imported names/ordinals (including additive fixups), and Resident/Non-Resident Name Table exports; 16-bit ordinal fields | Windows self-loading modules are unsupported; standard ordered name/entry tables required; iterated segments stay encoded |
+| LE / LX | Header, object records, module names, external name/ordinal fixups (including source lists and additive forms), and Resident/Non-Resident Name Table exports; existing 8/16/32-bit ordinal fields | Little-endian format level 0 only; nonzero fixup checksum makes imports read-only; overloaded procedure names and entry-table forwarders are not decoded |
 | NLM | Primary i386 v4 header, code/data images, module dependencies and global imported symbols | Other versions/CPUs and shared-image import extensions are unsupported; imports have global names, not per-symbol DLL associations |
 
 For unbound PE ordinal imports, the lookup table and matching import-address
 table are changed together. Existing encoding flag bits are retained. If a
 bound PE has no independent lookup table, symbol names/ordinals cannot be
-recovered from its resolved addresses and are not invented. PE delay imports
-are not decoded; a valid delay-directory row allows inspection of its raw bytes.
+recovered from its resolved addresses and are not invented. PE delay-load
+imports (`ImgDelayDescr`, both RVA-based and VA-based) are decoded alongside
+standard imports as read-only `[delay]` rows. In the `F8` browser, `Tab` cycles
+available views (`Imports`, `Headers/regions`, `Exports`, `Resources`,
+`Exceptions`); `F9` (when not editing), `F12`, and `Alt-F4` jump directly to
+Exports, Resources, and Exceptions, and `F2` extracts a selected resource to
+disk. PE base relocations and DOS MZ relocation spans are highlighted in Hex
+and Disassembler views.
 
 NE segment rows jump to encoded segment bytes, or the segment descriptor when
 no file data exists. LE/LX object rows show address/size/flags/page information

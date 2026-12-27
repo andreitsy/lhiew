@@ -254,6 +254,8 @@ int editor_read_key(void) {
             (introducer == '[' && !strcmp(seq, "13~"))) return F3_KEY;
         if ((introducer == 'O' && !strcmp(seq, "S")) ||
             (introducer == '[' && !strcmp(seq, "14~"))) return F4_KEY;
+        if ((introducer == '[' && (!strcmp(seq, "1;3S") || !strcmp(seq, "14;3~"))) ||
+            (introducer == 'O' && !strcmp(seq, "3S"))) return ALT_F4;
         if (introducer == '[') {
             if (!strcmp(seq, "15~")) return F5_KEY;
             if (!strcmp(seq, "15;5~") || !strcmp(seq, "15^")) return CTRL_F5;
@@ -266,6 +268,7 @@ int editor_read_key(void) {
             if (!strcmp(seq, "19~")) return F8_KEY;
             if (!strcmp(seq, "19;3~")) return ALT_F8;
             if (!strcmp(seq, "20~")) return F9_KEY;
+            if (!strcmp(seq, "20;3~")) return ALT_F9;
             if (!strcmp(seq, "21~")) return F10_KEY;
             if (!strcmp(seq, "21;5~") || !strcmp(seq, "21^")) return CTRL_F10;
             if (!strcmp(seq, "23~") || !strcmp(seq, "23;1~")) return F11_KEY;

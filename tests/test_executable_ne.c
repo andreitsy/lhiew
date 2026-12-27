@@ -343,6 +343,41 @@ static void test_ne_self_loading_is_explicitly_unsupported(void) {
     executable_free(&info);
 }
 
+static void test_ne_resident_and_nonresident_exports(void) {
+    uint8_t data[1024];
+    make_ne(data);
+    /* Put Resident Name Table at header + 0x100 (file 0x180) and Non-Resident at 0x300. */
+    put16(data + NE_HEADER + 38, 0x100);
+    const uint8_t res[] = {
+        6, 'M', 'O', 'D', 'U', 'L', 'E', 0, 0, /* ordinal 0 = module name (skipped) */
+        7, 'W', 'n', 'd', 'P', 'r', 'o', 'c', 3, 0,
+        0
+    };
+    memcpy(data + NE_HEADER + 0x100, res, sizeof(res));
+
+    const uint8_t nonres[] = {
+        4, 'D', 'e', 's', 'c', 0, 0, /* ordinal 0 = description (skipped) */
+        6, 'H', 'e', 'l', 'p', 'e', 'r', 9, 0,
+        0
+    };
+    put32(data + NE_HEADER + 44, 0x300);
+    put16(data + NE_HEADER + 32, (uint16_t)sizeof(nonres));
+    memcpy(data + 0x300, nonres, sizeof(nonres));
+
+    executableInfo info = {0};
+    executable_parse(memory_source(data, sizeof(data)), &info);
+    ASSERT_EQ(info.status, EXE_OK);
+    executableRow *e0 = find_row(&info, EXE_EXPORT, 0);
+    executableRow *e1 = find_row(&info, EXE_EXPORT, 1);
+    ASSERT(e0 && e1);
+    ASSERT(find_row(&info, EXE_EXPORT, 2) == NULL);
+    ASSERT_EQ(e0->ordinal, 3u);
+    ASSERT_STR_EQ(e0->label, "WndProc (#3 resident)");
+    ASSERT_EQ(e1->ordinal, 9u);
+    ASSERT_STR_EQ(e1->label, "Helper (#9 non-resident)");
+    executable_free(&info);
+}
+
 int main(void) {
     RUN_TEST(test_ne_name_and_ordinal_imports);
     RUN_TEST(test_ne_reparse_shared_names_and_ordinal);
@@ -358,5 +393,6 @@ int main(void) {
     RUN_TEST(test_ne_zero_length_means_64k_segment);
     RUN_TEST(test_ne_iterated_and_additive_fixups);
     RUN_TEST(test_ne_self_loading_is_explicitly_unsupported);
+    RUN_TEST(test_ne_resident_and_nonresident_exports);
     TEST_REPORT();
 }
