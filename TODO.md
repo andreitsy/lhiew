@@ -180,14 +180,9 @@ LHiew detects ELF/PE/TE/Mach-O/MZ/NLM for disassembly, while `src/executable*.c`
   - *Requirement:* Allow naming any global or local address (`Shift-F12`, permitting leading `$` and symbol characters) and attaching inline comments (`;`). Build an `F12` Names browser with wildcard filtering, jump-to-symbol, symbol base shifting (`F12` -> `F6` rebase offset), and plain-text `.names` import/export (e.g., `nm`/IDA/map output). Render user names and colored comments (`ColorCodeComment`) directly in Disassembler rows, `OffTbl`, and cross-reference lists.
 - [x] **64-bit programmer's calculator (`Alt-=` / `lhiew calc`)**
   - *Done:* Implemented 64-bit recursive-descent expression evaluator (`src/calc.c`) with C arithmetic/bitwise/shift precedence, hex/dec/oct/bin/char literals, live file-context variables (`@b/@w/@d/@q`, `#b/#w/#d/#q`, `@o`, `@O`), interactive `Alt-=` / `=` prompt, and `lhiew calc` CLI command.
-- [ ] **64-bit Crypt system (`Ctrl-F7` in Edit mode, `.cry` programs) & quick XOR (`Edit/F8`)**
-  - *Requirement:*
-    - Quick XOR string transform (`F8` while editing) over the marked block or current offset.
-    - Deterministic 64-bit Crypt VM operating over a marked block in 1-, 2-, 4-, or 8-byte steps (`F2` width toggle):
-      - Up to 32 instruction lines, loadable/storable in text `.cry` files (`[HiewCrypt 6.70]` header, `;` comments).
-      - Full 8/16/32/64-bit GPR bank where `AL`/`AX`/`EAX`/`RAX` carries the current data unit in and out while other registers retain state across iterations.
-      - Operators: `neg`, `mul`, `div`, `mov`, `xor`, `add`, `sub`, `rol`, `ror` (same-width operands), `xchg`, `and`, `or`, and terminating `loop <lineNumber>`.
-      - Hiew 7.40+ unsigned `MUL` (`RAX = RAX * src`) and `DIV` (`RAX = RAX / src`, `RDX = RAX % src`).
+- [x] **64-bit Crypt system (`.cry` programs, `lhiew crypt`) & quick XOR**
+  - *Done:* Core 64-bit Crypt VM (`include/lhiew/crypt.h`, `src/crypt.c`), `.cry` script loader, repeating-key quick XOR (`crypt_xor_bytes`), and `lhiew crypt` CLI subcommand with `--program`, `--script`, `--xor`, `--width 1|2|4|8`, `--dry-run`, and `--json`.
+  - *Remaining UI:* Interactive `Ctrl-F7` Crypt editor / `Edit/F8` quick XOR prompt over marked blocks.
 
 ---
 

@@ -474,6 +474,63 @@ class EditingTests(CliTestCase):
         self.assertEqual([row["kind"] for row in malformed["rows"]], ["header"])
         self.assertIn(malformed["message"], self.run_cli("headers", path, status=2).stderr)
 
+    def test_crypt_xor_program_and_script(self):
+        data = bytes(range(16))
+        path = self.file(data)
+
+        # Quick XOR dry-run leaves file and backup untouched
+        preview = self.json("crypt", path, "--offset", "0x4", "--count", "4",
+                            "--xor", "ff 0f", "--dry-run")
+        self.assert_untouched(path, data)
+        self.assertEqual((preview["changed"], preview["saved"]), (4, False))
+        self.assertEqual(preview["after"][0]["bytes"], "fb0af908")
+
+        # Save XOR and verify backup + round-trip
+        saved = self.json("crypt", path, "--offset", "0x4", "--count", "4", "--xor", "ff 0f")
+        self.assertEqual((saved["changed"], saved["saved"]), (4, True))
+        self.assertEqual(path.read_bytes(), data[:4] + bytes([0xfb, 0x0a, 0xf9, 0x08]) + data[8:])
+        self.assertEqual(Path(f"{path}.backup").read_bytes(), data)
+        self.json("crypt", path, "--offset", "0x4", "--count", "4", "--xor", "ff 0f")
+        self.assertEqual(path.read_bytes(), data)
+
+        # Inline --program with 2-byte rolling XOR and 1 trailing byte preserved
+        prog_path = self.file(bytes([0x10, 0x00, 0x10, 0x00, 0x99]), "prog.bin")
+        prog = "MOV dx, 0\nXOR ax, dx\nADD dx, 1\nLOOP 2\n"
+        res = self.json("crypt", prog_path, "--offset", "0", "--count", "5",
+                        "--program", prog, "--width", "2")
+        self.assertEqual(res["saved"], True)
+        self.assertEqual(prog_path.read_bytes(), bytes([0x10, 0x00, 0x11, 0x00, 0x99]))
+
+        # .cry --script file with header and comments
+        script = self.directory / "invert.cry"
+        script.write_text("[HiewCrypt 6.70]\n; invert bytes\n1. XOR al, 0ffh\n2. LOOP 1\n")
+        script_target = self.file(b"\x00\x55\xaa\xff", "script_target.bin")
+        self.run_cli("crypt", script_target, "--offset", "0", "--count", "4", "--script", script)
+        self.assertEqual(script_target.read_bytes(), b"\xff\xaa\x55\x00")
+
+    def test_rejected_crypt_leaves_no_trace(self):
+        data = bytes(16)
+        path = self.file(data)
+        cases = ((("--count", "4", "--xor", "aa"), "needs --offset and --count"),
+                 (("--offset", "0", "--xor", "aa"), "needs --offset and --count"),
+                 (("--offset", "0", "--count", "4"), "exactly one of --program, --script or --xor"),
+                 (("--offset", "0", "--count", "4", "--xor", "aa", "--program", "XOR al, 1\nLOOP 1"),
+                  "exactly one of"),
+                 (("--offset", "0", "--count", "4", "--xor", "aa", "--width", "2"),
+                  "applies only to --program or --script"),
+                 (("--offset", "0", "--count", "4", "--program", "XOR al, 1\nLOOP 1", "--width", "3"),
+                  "must be 1, 2, 4 or 8"),
+                 (("--offset", "0", "--count", "4", "--xor", "abc"), "complete byte pairs"),
+                 (("--offset", "0xe", "--count", "4", "--xor", "aa"), "past the end of the file"),
+                 (("--offset", "0", "--count", "4", "--program", "BADOP al, 1\nLOOP 1"),
+                  "crypt program error"),
+                 (("--offset", "0", "--count", "4", "--program", "DIV 0\nLOOP 1"),
+                  "division by zero"))
+        for arguments, message in cases:
+            with self.subTest(arguments=arguments):
+                self.assertIn(message, self.error("crypt", path, *arguments))
+                self.assert_untouched(path, data)
+
 
 def archives():
     """The same member in each format that Python can write, by detected name."""

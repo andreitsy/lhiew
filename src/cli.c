@@ -3,6 +3,7 @@
 #include "lhiew/append_buffer.h"
 #include "lhiew/architecture.h"
 #include "lhiew/calc.h"
+#include "lhiew/crypt.h"
 #include "lhiew/disassembler.h"
 #include "lhiew/editor.h"
 #include "lhiew/executable_browser.h"
@@ -36,7 +37,8 @@ enum { CLI_OK = 0, CLI_NO_MATCH = 1, CLI_ERROR = 2 };
 
 typedef enum cliArgument {
     OPT_OFFSET = 0, OPT_AROUND, OPT_COUNT, OPT_ARCH, OPT_WIDTH, OPT_HEX, OPT_TEXT,
-    OPT_BACKWARD, OPT_NAME, OPT_ORDINAL, OPT_EXPR, OPT_DRY_RUN, OPT_JSON, OPT_HELP, OPT_LIMIT,
+    OPT_BACKWARD, OPT_NAME, OPT_ORDINAL, OPT_EXPR, OPT_PROGRAM, OPT_SCRIPT, OPT_XOR,
+    OPT_DRY_RUN, OPT_JSON, OPT_HELP, OPT_LIMIT,
     ARG_FILE, ARG_END, ARG_INVALID
 } cliArgument;
 
@@ -51,13 +53,16 @@ static const cliOption option_table[OPT_LIMIT] = {
     [OPT_AROUND] = {"--around", "OFFSET", "Center the rows on the instruction holding OFFSET"},
     [OPT_COUNT] = {"--count", "N", "Bytes, instructions or matches to show"},
     [OPT_ARCH] = {"--arch", "ID", "Decode for this architecture, not the detected one"},
-    [OPT_WIDTH] = {"--width", "COLUMNS", "Fit rows to this width, as a terminal does"},
+    [OPT_WIDTH] = {"--width", "N", "Terminal width in columns, or unit width (1, 2, 4, 8) for crypt"},
     [OPT_HEX] = {"--hex", "BYTES", "Hexadecimal byte pairs, such as \"de ad be ef\""},
     [OPT_TEXT] = {"--text", "TEXT", "The bytes of TEXT, without escape sequences"},
     [OPT_BACKWARD] = {"--backward", NULL, "Search toward offset 0, by default from the end"},
     [OPT_NAME] = {"--name", "NAME", "New import name, exactly as long as the old one"},
     [OPT_ORDINAL] = {"--ordinal", "N", "New import ordinal, in decimal"},
     [OPT_EXPR] = {"--expr", "EXPR", "64-bit integer expression to evaluate"},
+    [OPT_PROGRAM] = {"--program", "TEXT", "Crypt VM instructions (separated by newlines)"},
+    [OPT_SCRIPT] = {"--script", "PATH", "Read Crypt VM instructions from a .cry file"},
+    [OPT_XOR] = {"--xor", "HEX", "Repeating hexadecimal XOR key, such as \"de ad\""},
     [OPT_DRY_RUN] = {"--dry-run", NULL, "Show the change without writing FILE or a backup"},
     [OPT_JSON] = {"--json", NULL, "Print one JSON object"},
     [OPT_HELP] = {"--help", NULL, "Show this help"},
@@ -549,6 +554,84 @@ static int run_edit_import(const cliOptions *options) {
     return apply_patches(options, edit.patches, edit.count);
 }
 
+static int read_number(const char *text, size_t *number);
+
+static int run_crypt(const cliOptions *options) {
+    if (!options->values[OPT_OFFSET] || !options->values[OPT_COUNT])
+        return report("crypt needs --offset and --count");
+    const char *prog_text = options->values[OPT_PROGRAM];
+    const char *script_path = options->values[OPT_SCRIPT];
+    const char *xor_hex = options->values[OPT_XOR];
+    int modes = (prog_text != NULL) + (script_path != NULL) + (xor_hex != NULL);
+    if (modes != 1)
+        return report("crypt needs exactly one of --program, --script or --xor");
+
+    unsigned unit_width = 1;
+    if (options->values[OPT_WIDTH]) {
+        if (xor_hex)
+            return report("--width applies only to --program or --script");
+        size_t parsed = 0;
+        if (!read_number(options->values[OPT_WIDTH], &parsed) ||
+            (parsed != 1 && parsed != 2 && parsed != 4 && parsed != 8))
+            return report("--width '%s' must be 1, 2, 4 or 8", options->values[OPT_WIDTH]);
+        unit_width = (unsigned)parsed;
+    }
+
+    size_t offset = global_cfg.cur_byte;
+    size_t count = options->count;
+    if (count > global_cfg.num_bytes - offset)
+        return report("the crypt range at 0x%zx ends at 0x%zx, past the end of the file at 0x%zx",
+                      offset, offset + count, global_cfg.num_bytes);
+
+    cryptProgram program;
+    uint8_t *xor_key = NULL;
+    size_t xor_len = 0;
+    char errbuf[160] = {0};
+
+    if (prog_text) {
+        if (!crypt_compile(prog_text, strlen(prog_text), &program, errbuf, sizeof(errbuf)))
+            return report("crypt program error: %s", errbuf);
+    } else if (script_path) {
+        if (!crypt_load_file(script_path, &program, errbuf, sizeof(errbuf)))
+            return report("crypt script error: %s", errbuf);
+    } else {
+        size_t typed = strlen(xor_hex);
+        xor_key = malloc(typed ? typed : 1);
+        if (!xor_key)
+            return report("not enough memory");
+        if (!editor_parse_hex(xor_hex, typed, xor_key, typed / 2, &xor_len) || xor_len == 0) {
+            free(xor_key);
+            return report("--xor '%s' is not complete byte pairs", xor_hex);
+        }
+    }
+
+    uint8_t *buf = malloc(count);
+    if (!buf) {
+        free(xor_key);
+        return report("not enough memory");
+    }
+
+    int status = CLI_ERROR;
+    file_refresh();
+    if (!file_read(offset, buf, count)) {
+        status = file_report_error() ? report_status()
+                                     : report("cannot read range at 0x%zx", offset);
+    } else if (xor_key) {
+        crypt_xor_bytes(buf, count, xor_key, xor_len);
+        hexPatch patch = {offset, buf, count};
+        status = apply_patches(options, &patch, 1);
+    } else if (!crypt_apply_buffer(&program, buf, count, unit_width, errbuf, sizeof(errbuf))) {
+        status = report("crypt execution error: %s", errbuf);
+    } else {
+        hexPatch patch = {offset, buf, count};
+        status = apply_patches(options, &patch, 1);
+    }
+
+    free(buf);
+    free(xor_key);
+    return status;
+}
+
 /* --- Arguments --- */
 
 #define LISTING (BIT(OPT_OFFSET) | BIT(OPT_COUNT) | BIT(OPT_WIDTH) | BIT(OPT_JSON))
@@ -576,6 +659,9 @@ static const cliCommand commands[] = {
      "Rename or renumber the import that 'imports' lists at --offset"},
     {"calc", run_calc, HEX_MODE, BIT(OPT_EXPR) | BIT(OPT_OFFSET) | BIT(OPT_JSON), 0,
      "Evaluate a 64-bit integer expression, optionally with FILE context"},
+    {"crypt", run_crypt, HEX_MODE,
+     EDITING | BIT(OPT_COUNT) | BIT(OPT_PROGRAM) | BIT(OPT_SCRIPT) | BIT(OPT_XOR) | BIT(OPT_WIDTH),
+     0, "Transform a byte range with a 64-bit Crypt VM program or repeating XOR key"},
 };
 
 static const cliCommand *find_command(const char *name) {
@@ -704,7 +790,8 @@ static int open_view(const cliOptions *options, const char *file) {
     /* Instruction text is never cut by default. */
     size_t width = options->command->mode == DISASSEMBLER_MODE ? 256 : 80, profile = 0;
     const char *value = options->values[OPT_WIDTH];
-    if (value && (!read_number(value, &width) || width < SCREENCOLS_MIN || width > UINT16_MAX)) {
+    if (value && strcmp(options->command->name, "crypt") != 0 &&
+        (!read_number(value, &width) || width < SCREENCOLS_MIN || width > UINT16_MAX)) {
         report("--width '%s' is not from %d to %d", value, SCREENCOLS_MIN, UINT16_MAX);
         return 0;
     }

@@ -46,6 +46,7 @@ same edits.
 | Bytes of a record: `Enter` in the browser | `hex --offset` with the record's offset |
 | Edit an import: `F3` in the browser | `edit-import` |
 | Edit bytes and save: `F3`, `Tab`, `F9` | `patch --hex`, `patch --text` |
+| Transform bytes with Crypt VM or XOR | `crypt --program`, `crypt --script`, `crypt --xor` |
 | Try an edit, then discard it: `d` | `--dry-run` |
 | Calculator: `Alt-=`, `=` | `calc --expr` |
 
@@ -71,7 +72,7 @@ there may be no further match from `next_offset` on.
 | `info` | `size`, `detected`, `architecture`, `selection`, `entry` or `null` |
 | `text`, `hex`, `disasm`, `search` | `rows`, each with `offset`, `bytes`, `text` and, for `disasm`, `address`; `next_offset` |
 | `imports`, `headers` | `format`, `status`, `message`; `rows`, each with `offset`, `length`, `kind`, `text`, `editable` and, for imports, `name` or `ordinal` |
-| `patch`, `edit-import` | `before` and `after` rows, `changed` bytes, `saved` |
+| `patch`, `edit-import`, `crypt` | `before` and `after` rows, `changed` bytes, `saved` |
 | `calc` | `hex`, `unsigned`, `signed`, `octal`, `binary` |
 
 - `bytes` is exact. `text` is what the viewer draws, with `.`, `@` or `?` for
@@ -104,7 +105,7 @@ With `--json` there is no note; `detected` in `info` names the format. `imports`
 
 ## Editing
 
-`patch` and `edit-import` follow the rules of [hex editing](hex-editing.md) and
+`patch`, `edit-import`, and `crypt` follow the rules of [hex editing](hex-editing.md) and
 [import editing](executable-imports.md): they overwrite bytes, never change the
 file size, and first save the original as `FILE.backup`, keeping a backup that is
 already there. `--dry-run` makes the same checks and prints the same rows, but
@@ -123,6 +124,15 @@ the old one, and an `--ordinal` must fit the existing field:
 
 ```sh
 lhiew edit-import app.exe --offset 0x280 --name OtherSymbol
+```
+
+`crypt` transforms `--count` bytes starting at `--offset` using either a Hiew
+64-bit Crypt VM program (`--program` or `--script` `.cry` file, with optional
+`--width 1|2|4|8` byte unit size) or a repeating hexadecimal key (`--xor`):
+
+```sh
+lhiew crypt data.bin --offset 0x0 --count 16 --xor "de ad be ef"
+lhiew crypt data.bin --offset 0x10 --count 32 --script decode.cry --width 2 --dry-run
 ```
 
 Repeating an edit is safe: bytes that already hold the new value do not count as
