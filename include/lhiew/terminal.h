@@ -24,6 +24,7 @@ enum editorKey {
     F8_KEY,
     F9_KEY,
     F10_KEY,
+    CTRL_F10,
     F12_KEY,
     SHIFT_F12,
     HOME_KEY,

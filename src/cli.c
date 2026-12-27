@@ -5,6 +5,7 @@
 #include "lhiew/architecture.h"
 #include "lhiew/block_ops.h"
 #include "lhiew/calc.h"
+#include "lhiew/config.h"
 #include "lhiew/crypt.h"
 #include "lhiew/disassembler.h"
 #include "lhiew/editor.h"
@@ -1138,6 +1139,11 @@ int cli_requested(int argc, char *argv[]) {
     if (!isatty(STDIN_FILENO))
         return 1;
     if (argc < 2)
+        return 0;
+    if (!strcmp(argv[1], "help") || !strcmp(argv[1], "--help") ||
+        !strcmp(argv[1], "-h") || !strcmp(argv[1], "--version"))
+        return 1;
+    if (config_is_viewer_flag(argv[1]))
         return 0;
     /* An existing file opens in the viewer even if it is named like a command,
        unless the arguments after it can only belong to that command. */

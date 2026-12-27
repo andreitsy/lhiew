@@ -27,3 +27,9 @@ int hex_edit_patch(const hexPatch *patches, size_t count);
 int hex_edit_save(void);
 void hex_edit_cancel(void);
 size_t hex_edit_dirty_count(void);
+/* Undo or redo the most recent staged byte edit or atomic hex_edit_patch group.
+   Returns 1 on success, 0 when nothing to undo/redo or on error. */
+int hex_edit_undo(void);
+int hex_edit_redo(void);
+size_t hex_edit_undo_count(void);
+size_t hex_edit_redo_count(void);

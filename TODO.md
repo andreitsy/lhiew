@@ -184,17 +184,13 @@ LHiew's `printable_byte()` maps every byte >= `0x80` to `?` and wraps text stric
 
 ## 9. Macros, Undo, Configuration, Sessions, UI Polish & Plugins
 
-- [ ] **Per-edit undo history (`SaveEditUndo`)**
-  - *Gap:* Backspace in Edit mode only moves left; `d` discards *all* unsaved changes at once.
-  - *Requirement:* Track an ordered undo/redo stack of staged byte edits during an editing session (with optional undo persistence across saves when configured).
+- [x] **Per-edit undo history (`SaveEditUndo`)**
+  - *Done:* Ordered undo/redo stack (`hex_edit_undo`, `hex_edit_redo`) in `src/hex_edit.c` recording single-byte edits and atomic multi-byte `hex_edit_patch` groups, wired to `Ctrl-U` (undo) and `Ctrl-R` (redo) in Hex edit mode, with `SaveEditUndo` persistence across saves.
 - [ ] **Keyboard macros (`Ctrl-.`, `Ctrl-0`..`Ctrl-8`, `Ctrl-Minus`, `--macro`)**
   - *Requirement:* Record keypress sequences (`Ctrl-.` into `Macro0`), replay `Macro0`..`Macro8` (`Ctrl-0`..`Ctrl-8`), show active recording/playback (`R` / `0..8`) in the status bar, and provide the `Ctrl-Minus` Macro Manager (copy from `Macro0`, configurable delay, rename, unload, save/load macro files, reorder, `Alt-F1` loop playback, and `Alt-F2` `FailSr` to halt loops automatically when a search fails) plus startup macro execution from the command line.
-- [ ] **Viewer startup CLI flags (`/O[thc]=...` equivalents), `INI` config, and `SAV` sessions**
-  - *Gap:* Interactive `lhiew FILE` always opens at offset `0` in Text mode with hardcoded defaults and saves no state.
-  - *Requirement:*
-    - Allow interactive startup options (`--mode text|hex|disasm` or `/O[thc]=OEP|END|[.]offset[t]`, `--arch`, `--ini`, `--sav`, `--macro`) alongside existing non-interactive subcommands.
-    - Load configuration from `$XDG_CONFIG_HOME/lhiew/lhiew.ini` (or `./lhiew.ini` / `--ini`), covering startup mode, default x86 bitness (`16|32|64`), `tabSize`, `MinStringLength`, `PackNops`, `PackInt3`, `Mouse`, `jumpTable`, and color palette.
-    - Save and restore session state (`Ctrl-F10` / `--sav`, covering file path, cursor offset, mode, architecture override, bookmarks, `.names` path, and search history).
+- [x] **Viewer startup CLI flags (`/O[thc]=...` equivalents), `INI` config, and `SAV` sessions**
+  - *Done:* Interactive startup options (`--mode`, `--offset`, `--arch`, `--ini`, `--sav`, and Hiew-style `/Ot=...`, `/Oh=...`, `/Oc=...`), `INI` config loader (`./lhiew.ini` / `$XDG_CONFIG_HOME/lhiew/lhiew.ini` / `--ini`), and `SAV` session persistence (`Ctrl-F10` / `--sav`) in `include/lhiew/config.h` and `src/config.c`.
+  - *Remaining:* `--macro`, `tabSize`, `Mouse`, `jumpTable`, color palette, `.names` path, and search history persistence (awaiting their respective features).
 - [ ] **Expanded status bar, `F1` help viewer, mouse & clipboard integration**
   - *Requirement:*
     - Enrich the status bar (when terminal width permits) with file percentage, macro indicator, search direction/scope (`F`/`B`), file state (`R`/`W`/`U`), `O`/`I` edit mode, bookmark slots, format badge, and 64-bit `high32'low32` offset.

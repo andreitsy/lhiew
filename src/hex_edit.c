@@ -43,9 +43,21 @@ typedef struct byteChange {
     int written;
 } byteChange;
 
+typedef struct undoEntry {
+    size_t offset;
+    uint8_t old_byte;
+    uint8_t new_byte;
+    uint64_t group_id;
+} undoEntry;
+
 static byteChange *changes;
 static size_t change_count;
 static size_t change_capacity;
+static undoEntry *undo_stack;
+static size_t undo_count;
+static size_t undo_pos;
+static size_t undo_capacity;
+static uint64_t next_group_id;
 static int edit_fd = -1;
 static int preview_only;
 static struct stat baseline;
@@ -180,6 +192,40 @@ static int reserve_changes(size_t needed) {
     return 1;
 }
 
+static int reserve_undo(size_t needed) {
+    if (needed <= undo_capacity)
+        return 1;
+    size_t limit = SIZE_MAX / sizeof(*undo_stack);
+    if (needed > limit) {
+        editor_set_status_message("Undo history limit reached");
+        return 0;
+    }
+    size_t capacity = undo_capacity ? undo_capacity : 64;
+    while (capacity < needed)
+        capacity = capacity > limit / 2 ? limit : capacity * 2;
+    undoEntry *replacement = HEX_REALLOC(undo_stack, capacity * sizeof(*undo_stack));
+    if (!replacement) {
+        editor_set_status_message("Not enough memory for undo history");
+        return 0;
+    }
+    undo_stack = replacement;
+    undo_capacity = capacity;
+    return 1;
+}
+
+static uint8_t current_byte_value(size_t offset, uint8_t saved) {
+    size_t index = find_change(offset);
+    if (index < change_count && changes[index].offset == offset)
+        return changes[index].after;
+    return saved;
+}
+
+static void push_undo_entry(size_t offset, uint8_t old_byte, uint8_t new_byte,
+                            uint64_t group_id) {
+    undo_stack[undo_pos++] = (undoEntry){offset, old_byte, new_byte, group_id};
+    undo_count = undo_pos;
+}
+
 void hex_edit_apply(size_t offset, uint8_t *bytes, size_t length) {
     for (size_t i = find_change(offset);
          i < change_count && changes[i].offset - offset < length; ++i)
@@ -224,7 +270,15 @@ int hex_edit_set_byte(size_t offset, uint8_t value) {
         file_report_error();
         return 0;
     }
-    return stage_byte(offset, saved, value);
+    uint8_t old_byte = current_byte_value(offset, saved);
+    if (old_byte == value)
+        return 1;
+    if (!reserve_changes(change_count + 1) || !reserve_undo(undo_pos + 1))
+        return 0;
+    if (!stage_byte(offset, saved, value))
+        return 0;
+    push_undo_entry(offset, old_byte, value, ++next_group_id);
+    return 1;
 }
 
 int hex_edit_patch(const hexPatch *patches, size_t count) {
@@ -247,7 +301,8 @@ int hex_edit_patch(const hexPatch *patches, size_t count) {
     size_t length = reserve - change_count;
     if (!length)
         return 1;
-    if (!reserve_changes(reserve))
+    if (length > SIZE_MAX - undo_pos ||
+        !reserve_changes(reserve) || !reserve_undo(undo_pos + length))
         return 0;
     uint8_t *saved = malloc(length);
     if (!saved) {
@@ -264,10 +319,19 @@ int hex_edit_patch(const hexPatch *patches, size_t count) {
             return 0;
         }
     }
+    uint64_t group = ++next_group_id;
     next = saved;
     for (size_t i = 0; i < count; ++i) {
-        for (size_t j = 0; j < patches[i].length; ++j)
-            stage_byte(patches[i].offset + j, *next++, patches[i].bytes[j]);
+        for (size_t j = 0; j < patches[i].length; ++j) {
+            size_t off = patches[i].offset + j;
+            uint8_t orig = *next++;
+            uint8_t val = patches[i].bytes[j];
+            uint8_t old_byte = current_byte_value(off, orig);
+            if (old_byte != val) {
+                stage_byte(off, orig, val);
+                push_undo_entry(off, old_byte, val, group);
+            }
+        }
     }
     free(saved);
     return 1;
@@ -348,6 +412,10 @@ int hex_edit_save(void) {
     size_t saved_count = change_count;
     baseline = current;
     change_count = 0;
+    if (!global_cfg.save_edit_undo) {
+        undo_pos = 0;
+        undo_count = 0;
+    }
     file_refresh();
     refresh_metadata();
     editor_set_status_message("Saved %zu byte%s", saved_count, saved_count == 1 ? "" : "s");
@@ -367,6 +435,12 @@ void hex_edit_cancel(void) {
     changes = NULL;
     change_count = 0;
     change_capacity = 0;
+    free(undo_stack);
+    undo_stack = NULL;
+    undo_count = 0;
+    undo_pos = 0;
+    undo_capacity = 0;
+    next_group_id = 0;
     global_cfg.editing = 0;
     global_cfg.edit_ascii = 0;
     global_cfg.edit_nibble = 0;
@@ -376,4 +450,102 @@ void hex_edit_cancel(void) {
 
 size_t hex_edit_dirty_count(void) {
     return change_count;
+}
+
+static int apply_undo_range(size_t start, size_t end, int is_undo) {
+    size_t len = end - start;
+    if (len > SIZE_MAX - change_count || !reserve_changes(change_count + len))
+        return 0;
+    uint8_t single = 0;
+    uint8_t *saved = len == 1 ? &single : malloc(len);
+    if (!saved) {
+        editor_set_status_message("Not enough memory for undo");
+        return 0;
+    }
+    for (size_t i = 0; i < len; ++i) {
+        if (!file_read_saved(undo_stack[start + i].offset, &saved[i], 1)) {
+            file_report_error();
+            if (len > 1)
+                free(saved);
+            return 0;
+        }
+    }
+    if (is_undo) {
+        for (size_t i = len; i > 0; --i) {
+            const undoEntry *entry = &undo_stack[start + i - 1];
+            stage_byte(entry->offset, saved[i - 1], entry->old_byte);
+        }
+        undo_pos = start;
+        global_cfg.cur_byte = undo_stack[start].offset;
+    } else {
+        for (size_t i = 0; i < len; ++i) {
+            const undoEntry *entry = &undo_stack[start + i];
+            stage_byte(entry->offset, saved[i], entry->new_byte);
+        }
+        undo_pos = end;
+        global_cfg.cur_byte = undo_stack[end - 1].offset;
+    }
+    if (len > 1)
+        free(saved);
+    global_cfg.edit_nibble = 0;
+    switch_mode();
+    editor_set_status_message("%s %zu byte%s", is_undo ? "Undid" : "Redid",
+                              len, len == 1 ? "" : "s");
+    return 1;
+}
+
+int hex_edit_undo(void) {
+    if (!global_cfg.editing || edit_fd < 0) {
+        editor_set_status_message("Enter hex editing first");
+        return 0;
+    }
+    if (!undo_pos) {
+        editor_set_status_message("Nothing to undo");
+        return 0;
+    }
+    if (!validate_file())
+        return 0;
+    uint64_t group = undo_stack[undo_pos - 1].group_id;
+    size_t start = undo_pos - 1;
+    while (start > 0 && undo_stack[start - 1].group_id == group)
+        start--;
+    return apply_undo_range(start, undo_pos, 1);
+}
+
+int hex_edit_redo(void) {
+    if (!global_cfg.editing || edit_fd < 0) {
+        editor_set_status_message("Enter hex editing first");
+        return 0;
+    }
+    if (undo_pos >= undo_count) {
+        editor_set_status_message("Nothing to redo");
+        return 0;
+    }
+    if (!validate_file())
+        return 0;
+    uint64_t group = undo_stack[undo_pos].group_id;
+    size_t end = undo_pos + 1;
+    while (end < undo_count && undo_stack[end].group_id == group)
+        end++;
+    return apply_undo_range(undo_pos, end, 0);
+}
+
+static size_t count_groups(size_t start, size_t end) {
+    size_t groups = 0;
+    uint64_t last = 0;
+    for (size_t i = start; i < end; ++i) {
+        if (i == start || undo_stack[i].group_id != last) {
+            groups++;
+            last = undo_stack[i].group_id;
+        }
+    }
+    return groups;
+}
+
+size_t hex_edit_undo_count(void) {
+    return count_groups(0, undo_pos);
+}
+
+size_t hex_edit_redo_count(void) {
+    return count_groups(undo_pos, undo_count);
 }

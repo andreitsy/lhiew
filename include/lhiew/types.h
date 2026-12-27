@@ -27,6 +27,7 @@
 #define GOTO_INPUT_MAX      64
 #define GOTO_HISTORY_MAX    16
 #define JUMP_STACK_MAX      64
+#define SAV_PATH_MAX        512
 
 #define EDITOR_VERSION     "0.0.2"
 #define TEXT_MODE_STR      "Text Mode"
@@ -175,6 +176,8 @@ typedef struct editorConfig {
     int               intel_syntax;
     int               pack_nops;
     int               pack_int3;
+    int               save_edit_undo;
+    char              sav_path[SAV_PATH_MAX];
     int               disasm_sync_active;
     size_t            disasm_sync_offset;
     time_t            statusmsg_time;

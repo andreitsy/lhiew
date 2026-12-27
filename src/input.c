@@ -7,6 +7,7 @@
 #include "lhiew/bookmarks.h"
 #include "lhiew/calc.h"
 #include "lhiew/color_markers.h"
+#include "lhiew/config.h"
 #include "lhiew/disassembler.h"
 #include "lhiew/editor.h"
 #include "lhiew/executable_browser.h"
@@ -468,6 +469,15 @@ static void edit_keypress(int key) {
             if (hex_edit_save())
                 global_cfg.edit_nibble = 0;
             return;
+        case CTRL_F10:
+            config_save_session(NULL);
+            return;
+        case CTRL_KEY('u'):
+            hex_edit_undo();
+            return;
+        case CTRL_KEY('r'):
+            hex_edit_redo();
+            return;
         case F5_KEY:
             open_goto_prompt();
             return;
@@ -621,6 +631,9 @@ void editor_process_keypress(void) {
         case F8_KEY:
         case 'b':
             executable_browser_open();
+            break;
+        case CTRL_F10:
+            config_save_session(NULL);
             break;
         case F2_KEY:
             block_ops_open_put();
