@@ -12,6 +12,7 @@
 #include "lhiew/file_buffer.h"
 #include "lhiew/hex_edit.h"
 #include "lhiew/search.h"
+#include "lhiew/strings.h"
 #include "lhiew/terminal.h"
 
 #include <errno.h>
@@ -427,6 +428,8 @@ void editor_draw_message_bar(append_buffer *ab) {
         message = block_ops_prompt_message();
     } else if (global_cfg.executable_browser && expired) {
         message = executable_browser_message();
+    } else if (global_cfg.strings_browser && expired) {
+        message = strings_browser_message();
     } else if (global_cfg.architecture_menu) {
         message = global_cfg.screencols < 64 ? "Enter apply | Esc cancel"
             : "Up/Down j/k | PgUp/PgDn | Enter apply | Esc cancel | Ctrl-Q quit";
@@ -518,6 +521,8 @@ void editor_draw_screen(append_buffer *ab) {
         block_ops_draw_prompt(ab);
     } else if (global_cfg.executable_browser) {
         executable_browser_draw(ab);
+    } else if (global_cfg.strings_browser) {
+        strings_browser_draw(ab);
     } else if (global_cfg.architecture_menu) {
         draw_architecture_menu(ab);
     } else if (global_cfg.color_picker) {
@@ -542,17 +547,20 @@ void editor_draw_screen(append_buffer *ab) {
     editor_draw_message_bar(ab);
     if (!global_cfg.edit_exit_prompt && (global_cfg.goto_prompt || global_cfg.search_prompt ||
         global_cfg.calc_prompt || global_cfg.block_ops_prompt ||
-        (global_cfg.executable_browser && global_cfg.executable_prompt))) {
+        (global_cfg.executable_browser && global_cfg.executable_prompt) ||
+        (global_cfg.strings_browser && global_cfg.strings_prompt))) {
         size_t length = global_cfg.goto_prompt ? global_cfg.goto_length
             : global_cfg.search_prompt ? global_cfg.search_input_length
             : global_cfg.calc_prompt ? global_cfg.calc_input_length
             : global_cfg.block_ops_prompt ? global_cfg.block_ops_input_length
+            : global_cfg.strings_browser ? global_cfg.strings_filter_length
             : global_cfg.executable_input_length;
         size_t column = length + 3;
         if (column > global_cfg.screencols) column = global_cfg.screencols;
         append_position(ab, 2, column);
         append_to_buffer(ab, "\x1b[?25h", 6);
-    } else if (global_cfg.executable_browser && !global_cfg.edit_exit_prompt) {
+    } else if ((global_cfg.executable_browser || global_cfg.strings_browser) &&
+               !global_cfg.edit_exit_prompt) {
         append_position(ab, 1, 1);
     } else if (global_cfg.editing && edit_view_valid && !global_cfg.edit_exit_prompt &&
                global_cfg.cur_byte < global_cfg.num_bytes) {

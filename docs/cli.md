@@ -42,6 +42,7 @@ same edits.
 | Architecture: `Shift-F1`, `a`, `o` | `disasm --arch ID` |
 | Search: `F7`, `s`, then `Tab` for text | `search --hex`, `search --text` |
 | Repeat a search: `n`, `N`, `Shift-F7` | `search` lists every match; `--backward` reverses the order |
+| Extract strings: `Alt-F6`, `Tab`, `f`/`/` | `strings --min-len`, `strings --utf16`, `strings --filter` |
 | Executable browser: `F8`, `b`, then `Tab` | `imports`, `headers` |
 | Bytes of a record: `Enter` in the browser | `hex --offset` with the record's offset |
 | Edit an import: `F3` in the browser | `edit-import` |
@@ -73,6 +74,7 @@ there may be no further match from `next_offset` on.
 |---|---|
 | `info` | `size`, `detected`, `architecture`, `selection`, `entry` or `null` |
 | `text`, `hex`, `disasm`, `search` | `rows`, each with `offset`, `bytes`, `text` and, for `disasm`, `address`; `next_offset` |
+| `strings` | `rows`, each with `offset`, `length`, `byte_length`, `encoding` (`ascii` or `utf16le`), `text`; `next_offset` |
 | `imports`, `headers` | `format`, `status`, `message`; `rows`, each with `offset`, `length`, `kind`, `text`, `editable` and, for imports, `name` or `ordinal` |
 | `patch`, `edit-import`, `crypt`, `fill` | `before` and `after` rows, `changed` bytes, `saved` |
 | `extract` | `offset`, `count`, `output`, `dest_offset` (`0x...` or `"append"`), `written` |

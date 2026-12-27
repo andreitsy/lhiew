@@ -168,6 +168,7 @@ int editor_read_key(void) {
             (introducer == '[' && !strcmp(seq, "13~"))) return F3_KEY;
         if (introducer == '[') {
             if (!strcmp(seq, "15~")) return F5_KEY;
+            if (!strcmp(seq, "17;3~")) return ALT_F6;
             if (!strcmp(seq, "18~")) return F7_KEY;
             if (!strcmp(seq, "18;2~") || !strcmp(seq, "31~")) return SHIFT_F7;
             if (!strcmp(seq, "19~")) return F8_KEY;

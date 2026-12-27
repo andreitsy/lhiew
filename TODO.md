@@ -144,8 +144,8 @@ LHiew's `src/search.c` currently matches exact hex pairs or case-sensitive ASCII
   - *Requirement:* In Disassembler mode, support two instruction search modes:
     1. **Assembled opcode search:** Assemble a concrete instruction (forced via `Ctrl-Enter` when operands contain `*` scale factors like `mov eax, [eax*2]`) and scan for its exact bytes.
     2. **Wildcard disassembly sequence search:** When wildcards or `/` separators are present (e.g., `push *10 / call * / add *`), decode instructions across executable regions (or whole file when global) and match formatted instruction text sequence-by-sequence without tripping over trailing comments (Hiew 8.82).
-- [ ] **Text string extractor (`Alt-F6` / `lhiew strings`)**
-  - *Requirement:* Extract printable ASCII and UTF-16/UTF-8 strings from the whole file or marked block with configurable `MinStringLength` (minimum 4), wildcard filtering across the first 1,000 characters of each string, and Enter-to-jump navigation.
+- [x] **Text string extractor (`Alt-F6` / `lhiew strings`)**
+  - *Done:* Streamed bounded-memory ASCII and UTF-16LE string extractor (`include/lhiew/strings.h`, `src/strings.c`) with configurable `min_length` (clamped to minimum 4), case-insensitive Hiew wildcard filtering across the first 1,000 characters, block/whole-file scoping, interactive `Alt-F6` browser, and `lhiew strings` CLI command.
 
 ---
 

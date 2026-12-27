@@ -13,6 +13,7 @@
 #include "lhiew/input.h"
 #include "lhiew/render.h"
 #include "lhiew/search.h"
+#include "lhiew/strings.h"
 #include "lhiew/terminal.h"
 
 #include <errno.h>
@@ -40,6 +41,7 @@ typedef enum cliArgument {
     OPT_OFFSET = 0, OPT_AROUND, OPT_COUNT, OPT_ARCH, OPT_WIDTH, OPT_HEX, OPT_TEXT,
     OPT_BACKWARD, OPT_NAME, OPT_ORDINAL, OPT_EXPR, OPT_PROGRAM, OPT_SCRIPT, OPT_XOR,
     OPT_OUTPUT, OPT_DEST_OFFSET, OPT_NOP, OPT_RANDOM,
+    OPT_MIN_LEN, OPT_FILTER, OPT_UTF16,
     OPT_DRY_RUN, OPT_JSON, OPT_HELP, OPT_LIMIT,
     ARG_FILE, ARG_END, ARG_INVALID
 } cliArgument;
@@ -69,6 +71,9 @@ static const cliOption option_table[OPT_LIMIT] = {
     [OPT_DEST_OFFSET] = {"--dest-offset", "OFFSET", "Destination offset (0x..., 0, or append)"},
     [OPT_NOP] = {"--nop", NULL, "Fill with architecture-appropriate NOP bytes"},
     [OPT_RANDOM] = {"--random", NULL, "Fill with random bytes"},
+    [OPT_MIN_LEN] = {"--min-len", "N", "Minimum string length (default 4, minimum 4)"},
+    [OPT_FILTER] = {"--filter", "PATTERN", "Hiew wildcard filter (*, ?, {a-z}, !negate)"},
+    [OPT_UTF16] = {"--utf16", NULL, "Extract UTF-16LE strings instead of ASCII"},
     [OPT_DRY_RUN] = {"--dry-run", NULL, "Show the change without writing FILE or a backup"},
     [OPT_JSON] = {"--json", NULL, "Print one JSON object"},
     [OPT_HELP] = {"--help", NULL, "Show this help"},
@@ -810,6 +815,50 @@ static int run_fill(const cliOptions *options) {
     return CLI_OK;
 }
 
+static int run_strings(const cliOptions *options) {
+    size_t min_len = STRINGS_MIN_LENGTH_DEFAULT;
+    if (options->values[OPT_MIN_LEN] &&
+        !read_number(options->values[OPT_MIN_LEN], &min_len))
+        return report("--min-len '%s' is not a positive number", options->values[OPT_MIN_LEN]);
+    int utf16 = options->values[OPT_UTF16] != NULL;
+    const char *filter = options->values[OPT_FILTER];
+
+    file_refresh();
+    byteSource file = file_source();
+    stringList list = {0};
+    if (!strings_scan(&file, global_cfg.cur_byte, file.size, min_len, utf16,
+                      filter, options->count, &list)) {
+        strings_list_free(&list);
+        return file_report_error() ? report_status()
+                                   : report("failed to extract strings");
+    }
+
+    begin_rows("{\"rows\":");
+    for (size_t i = 0; i < list.count && keep_listing(); ++i) {
+        const stringEntry *entry = &list.items[i];
+        if (!json) {
+            char offset_str[24];
+            editor_format_offset(offset_str, sizeof(offset_str), entry->offset, 0);
+            put("%s  %s  ", offset_str,
+                entry->encoding == STRING_ENC_UTF16LE ? "U16" : "ASC");
+            put_text(entry->text);
+            put_text("\n");
+        } else {
+            begin_json_row(entry->offset);
+            put(",\"length\":%zu,\"byte_length\":%zu,\"encoding\":\"%s\",\"text\":",
+                entry->char_length, entry->byte_length,
+                entry->encoding == STRING_ENC_UTF16LE ? "utf16le" : "ascii");
+            put_json_string(entry->text, strlen(entry->text));
+            put_text("}");
+        }
+    }
+    int more = list.truncated;
+    if (more)
+        global_cfg.cur_byte = list.next_offset;
+    strings_list_free(&list);
+    return finish_rows(options, more);
+}
+
 /* --- Arguments --- */
 
 #define LISTING (BIT(OPT_OFFSET) | BIT(OPT_COUNT) | BIT(OPT_WIDTH) | BIT(OPT_JSON))
@@ -827,6 +876,10 @@ static const cliCommand commands[] = {
     {"search", run_search, HEX_MODE,
      LISTING | BIT(OPT_HEX) | BIT(OPT_TEXT) | BIT(OPT_BACKWARD), 100,
      "Find bytes or text; each row starts at a match"},
+    {"strings", run_strings, HEX_MODE,
+     BIT(OPT_OFFSET) | BIT(OPT_COUNT) | BIT(OPT_MIN_LEN) | BIT(OPT_FILTER) |
+         BIT(OPT_UTF16) | BIT(OPT_JSON),
+     100, "Extract printable ASCII or UTF-16LE strings"},
     {"imports", run_imports, HEX_MODE, BIT(OPT_JSON), 0,
      "List imported modules and symbols (PE, NE, LE, LX, NLM)"},
     {"headers", run_headers, HEX_MODE, BIT(OPT_JSON), 0,

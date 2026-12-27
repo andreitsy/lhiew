@@ -778,6 +778,66 @@ class CalcTests(CliTestCase):
             viewer.quit()
 
 
+class StringsTests(CliTestCase):
+    def test_strings_ascii_and_utf16_json(self):
+        data = (
+            b"\x00abc\x00Hello World\x00\xff"
+            + "WideStr".encode("utf-16le")
+            + b"\x00\x00Kernel32.dll\x00"
+        )
+        path = self.file(data)
+        res = self.json("strings", path)
+        self.assertEqual(
+            [(r["offset"], r["encoding"], r["text"]) for r in res["rows"]],
+            [("0x5", "ascii", "Hello World"), ("0x22", "ascii", "Kernel32.dll")],
+        )
+        self.assertIsNone(res["next_offset"])
+
+        # min-len < 4 clamps to 4, so "abc" is still excluded.
+        clamped = self.json("strings", path, "--min-len", "2")
+        self.assertEqual(len(clamped["rows"]), 2)
+
+        # min-len 12 keeps only "Kernel32.dll".
+        longer = self.json("strings", path, "--min-len", "12")
+        self.assertEqual([r["text"] for r in longer["rows"]], ["Kernel32.dll"])
+
+        # UTF-16LE mode extracts "WideStr".
+        u16 = self.json("strings", path, "--utf16")
+        self.assertEqual(
+            [(r["offset"], r["length"], r["byte_length"], r["encoding"], r["text"])
+             for r in u16["rows"]],
+            [("0x12", 7, 14, "utf16le", "WideStr")],
+        )
+
+        # Wildcard filter and --offset / --count pagination.
+        filtered = self.json("strings", path, "--filter", "*32.dll")
+        self.assertEqual([r["text"] for r in filtered["rows"]], ["Kernel32.dll"])
+
+        page1 = self.json("strings", path, "--count", "1")
+        self.assertEqual([r["text"] for r in page1["rows"]], ["Hello World"])
+        self.assertEqual(page1["next_offset"], "0x10")
+        page2 = self.json("strings", path, "--offset", page1["next_offset"], "--count", "1")
+        self.assertEqual([r["text"] for r in page2["rows"]], ["Kernel32.dll"])
+
+    def test_strings_text_output_and_errors(self):
+        path = self.file(b"\x00AlphaBeta\x00")
+        lines = self.lines("strings", path)
+        self.assertEqual(lines, ["00000001  ASC  AlphaBeta"])
+        self.assertIn("--min-len '0' is not a positive number",
+                      self.error("strings", path, "--min-len", "0"))
+
+    def test_strings_interactive_alt_f6(self):
+        path = self.file(b"\x00\x00FIRST_STR\x00\x00SECOND_STR\x00")
+        with Viewer(self.binary, path, 80, 24) as viewer:
+            viewer.expect_mode("text", 0, 24)
+            viewer.press(b"\x1b[17;3~")
+            viewer.expect(lambda frame: any("FIRST_STR" in line for line in frame.lines),
+                          "strings browser list")
+            viewer.press(b"j\r")
+            viewer.expect_mode("text", 13, 24)
+            viewer.quit()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)

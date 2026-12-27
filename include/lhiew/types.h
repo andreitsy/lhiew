@@ -20,6 +20,8 @@
 #define BOOKMARK_MODE_COUNT 3
 #define CALC_INPUT_MAX      256
 #define BLOCK_OPS_INPUT_MAX 256
+#define STRINGS_FILTER_MAX  256
+#define STRINGS_MIN_LENGTH_DEFAULT 4
 
 #define EDITOR_VERSION     "0.0.2"
 #define TEXT_MODE_STR      "Text Mode"
@@ -140,6 +142,13 @@ typedef struct editorConfig {
     int               block_ops_mode;
     size_t            block_ops_input_length;
     char              block_ops_input[BLOCK_OPS_INPUT_MAX];
+    int               strings_browser;
+    int               strings_prompt;
+    int               strings_utf16;
+    size_t            strings_min_length;
+    size_t            strings_choice;
+    size_t            strings_filter_length;
+    char              strings_filter[STRINGS_FILTER_MAX];
     time_t            statusmsg_time;
     FILE             *fp;
     char             *filename;

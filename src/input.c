@@ -13,6 +13,7 @@
 #include "lhiew/hex_edit.h"
 #include "lhiew/render.h"
 #include "lhiew/search.h"
+#include "lhiew/strings.h"
 #include "lhiew/terminal.h"
 
 #include <stdlib.h>
@@ -300,6 +301,8 @@ static void leave_editor(int quit) {
     global_cfg.calc_prompt = 0;
     global_cfg.color_picker = 0;
     global_cfg.block_ops_prompt = 0;
+    if (global_cfg.strings_browser)
+        strings_browser_close();
     if (global_cfg.editing && hex_edit_dirty_count()) {
         global_cfg.edit_exit_prompt = quit ? 2 : 1;
         return;
@@ -414,6 +417,9 @@ static void edit_keypress(int key) {
         case ALT_F2:
             block_ops_open_fill();
             return;
+        case ALT_F6:
+            strings_browser_open();
+            return;
         case ALT_EQUALS:
             calc_open_prompt();
             return;
@@ -506,6 +512,10 @@ void editor_process_keypress(void) {
         executable_browser_keypress(c);
         return;
     }
+    if (global_cfg.strings_browser) {
+        strings_browser_keypress(c);
+        return;
+    }
     if (global_cfg.editing) {
         edit_keypress(c);
         return;
@@ -531,6 +541,9 @@ void editor_process_keypress(void) {
             break;
         case ALT_F2:
             block_ops_open_fill();
+            break;
+        case ALT_F6:
+            strings_browser_open();
             break;
         case F3_KEY:
             if (hex_edit_begin()) {
