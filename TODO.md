@@ -185,11 +185,11 @@ LHiew's `printable_byte()` maps every byte >= `0x80` to `?` and wraps text stric
 
 - [x] **Per-edit undo history (`SaveEditUndo`)**
   - *Done:* Ordered undo/redo stack (`hex_edit_undo`, `hex_edit_redo`) in `src/hex_edit.c` recording single-byte edits and atomic multi-byte `hex_edit_patch` groups, wired to `Ctrl-U` (undo) and `Ctrl-R` (redo) in Hex edit mode, with `SaveEditUndo` persistence across saves.
-- [ ] **Keyboard macros (`Ctrl-.`, `Ctrl-0`..`Ctrl-8`, `Ctrl-Minus`, `--macro`)**
-  - *Requirement:* Record keypress sequences (`Ctrl-.` into `Macro0`), replay `Macro0`..`Macro8` (`Ctrl-0`..`Ctrl-8`), show active recording/playback (`R` / `0..8`) in the status bar, and provide the `Ctrl-Minus` Macro Manager (copy from `Macro0`, configurable delay, rename, unload, save/load macro files, reorder, `Alt-F1` loop playback, and `Alt-F2` `FailSr` to halt loops automatically when a search fails) plus startup macro execution from the command line.
+- [x] **Keyboard macros (`Ctrl-.`, `Ctrl-0`..`Ctrl-8`, `Ctrl-Minus`, `--macro`)**
+  - *Done:* 9 macro slots (`Macro0`..`Macro8`, up to 4096 keys each) in `include/lhiew/macros.h` and `src/macros.c` with `Ctrl-.` recording into `Macro0`, `Ctrl-0`..`Ctrl-8` playback with recursion (`MACRO_MAX_DEPTH`) and step guards, optional inter-key delay interruptible by `Esc`/`Ctrl-Q`/`Ctrl-C`, status bar `[R]`/`[0]`..`[8]` indicator, `Ctrl-Minus` Macro Manager (`Enter`, `F2`, `F4`, `F5`, `F8`, `F9`/`F10` `[HiewMacro 1.0]` plain-text I/O, `F11`/`F12`/`K`/`J`/`Shift-Up`/`Shift-Down` reorder, `Alt-F1` Loop, `Alt-F2` `FailSr` search-failure halt), and `--macro PATH` / `/MACRO0=PATH` startup execution.
 - [x] **Viewer startup CLI flags (`/O[thc]=...` equivalents), `INI` config, and `SAV` sessions**
-  - *Done:* Interactive startup options (`--mode`, `--offset`, `--arch`, `--ini`, `--sav`, and Hiew-style `/Ot=...`, `/Oh=...`, `/Oc=...`), `INI` config loader (`./lhiew.ini` / `$XDG_CONFIG_HOME/lhiew/lhiew.ini` / `--ini`), and `SAV` session persistence (`Ctrl-F10` / `--sav`) in `include/lhiew/config.h` and `src/config.c`.
-  - *Remaining:* `--macro`, `tabSize`, `Mouse`, `jumpTable`, color palette, `.names` path, and search history persistence (awaiting their respective features).
+  - *Done:* Interactive startup options (`--mode`, `--offset`, `--arch`, `--ini`, `--sav`, `--macro`, and Hiew-style `/Ot=...`, `/Oh=...`, `/Oc=...`, `/MACRO0=...`), `INI` config loader (`./lhiew.ini` / `$XDG_CONFIG_HOME/lhiew/lhiew.ini` / `--ini`), and `SAV` session persistence (`Ctrl-F10` / `--sav`) in `include/lhiew/config.h` and `src/config.c`.
+  - *Remaining:* `tabSize`, `Mouse`, `jumpTable`, color palette, `.names` path, and search history persistence (awaiting their respective features).
 - [ ] **Expanded status bar, `F1` help viewer, mouse & clipboard integration**
   - *Requirement:*
     - Enrich the status bar (when terminal width permits) with file percentage, macro indicator, search direction/scope (`F`/`B`), file state (`R`/`W`/`U`), `O`/`I` edit mode, bookmark slots, format badge, and 64-bit `high32'low32` offset.

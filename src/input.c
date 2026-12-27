@@ -13,6 +13,7 @@
 #include "lhiew/executable_browser.h"
 #include "lhiew/file_buffer.h"
 #include "lhiew/hex_edit.h"
+#include "lhiew/macros.h"
 #include "lhiew/names.h"
 #include "lhiew/render.h"
 #include "lhiew/search.h"
@@ -312,6 +313,8 @@ static void leave_editor(int quit) {
         strings_browser_close();
     if (global_cfg.names_browser)
         names_browser_close();
+    if (global_cfg.macro_manager)
+        macros_manager_close();
     if (global_cfg.editing && hex_edit_dirty_count()) {
         global_cfg.edit_exit_prompt = quit ? 2 : 1;
         return;
@@ -571,14 +574,21 @@ static void edit_keypress(int key) {
     }
 }
 
-void editor_process_keypress(void) {
-    int c = editor_read_key();
+static void dispatch_key_internal(int c, int from_macro) {
     if (global_cfg.edit_exit_prompt) {
+        if (!from_macro && macros_is_recording() && c &&
+            c != CTRL_KEY('q') && c != CTRL_KEY('c') && c != CTRL_KEY('z') &&
+            c != CTRL_DOT && c != CTRL_MINUS)
+            macros_record_key(c);
         edit_exit_keypress(c);
         return;
     }
     /* Ctrl-C quits like Ctrl-Q, so pending edits still reach the exit prompt. */
     if (c == CTRL_KEY('q') || c == CTRL_KEY('c')) {
+        if (macros_is_playing())
+            macros_stop();
+        if (macros_is_recording())
+            macros_record_stop();
         leave_editor(1);
         return;
     }
@@ -590,6 +600,41 @@ void editor_process_keypress(void) {
         editor_refresh_screen();
     if (!c || global_cfg.window_too_small)
         return;
+    /* Ctrl-. toggles macro recording (never recorded itself; ignored in playback). */
+    if (c == CTRL_DOT) {
+        if (!from_macro) {
+            if (global_cfg.macro_manager)
+                macros_manager_close();
+            macros_record_toggle();
+        }
+        return;
+    }
+    if (global_cfg.macro_manager) {
+        macros_keypress(c);
+        return;
+    }
+    if (c == CTRL_MINUS && !from_macro) {
+        if (macros_is_recording())
+            macros_record_stop();
+        if (macros_is_playing())
+            macros_stop();
+        macros_manager_open();
+        return;
+    }
+    if (c >= CTRL_0 && c <= CTRL_8) {
+        size_t slot = (size_t)(c - CTRL_0);
+        if (!from_macro && macros_is_recording()) {
+            if (slot == 0) {
+                editor_set_status_message("Cannot play Macro0 while recording");
+                return;
+            }
+            macros_record_key(c);
+        }
+        macros_play(slot);
+        return;
+    }
+    if (!from_macro && macros_is_recording())
+        macros_record_key(c);
     if (global_cfg.goto_prompt) {
         goto_keypress(c);
         return;
@@ -860,4 +905,22 @@ void editor_process_keypress(void) {
                 disassembler_jump_follow((char)c);
             break;
     }
+}
+
+void editor_dispatch_key(int key) {
+    dispatch_key_internal(key, 0);
+}
+
+void editor_dispatch_macro_key(int key) {
+    dispatch_key_internal(key, 1);
+    macros_finish_step();
+}
+
+void editor_process_keypress(void) {
+    int c = editor_read_key();
+    if (macros_consume_playback_flag()) {
+        editor_dispatch_macro_key(c);
+        return;
+    }
+    editor_dispatch_key(c);
 }

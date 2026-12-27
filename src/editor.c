@@ -2,6 +2,7 @@
 #include "lhiew/editor.h"
 #include "lhiew/color_markers.h"
 #include "lhiew/disassembler.h"
+#include "lhiew/macros.h"
 #include "lhiew/names.h"
 #include "lhiew/terminal.h"
 
@@ -134,6 +135,7 @@ void init_editor(size_t rows, size_t cols) {
     };
     color_markers_clear();
     names_clear();
+    macros_reset();
     editor_resize(rows, cols);
     atexit(free_disassembler_buffer);
 }

@@ -11,6 +11,7 @@ typedef struct viewerStartupOptions {
     const char *arch;            /* --arch ID, or NULL. */
     const char *ini_path;        /* --ini PATH, or NULL. */
     const char *sav_path;        /* --sav PATH, or NULL. */
+    const char *macro_path;      /* --macro PATH or /MACRO0=PATH, or NULL. */
     const char *file_path;       /* Positional FILE operand, or NULL. */
 } viewerStartupOptions;
 
@@ -33,7 +34,7 @@ int config_save_session(const char *path);
 int config_load_session(const char *path);
 
 /* Nonzero if arg is a recognized interactive viewer startup flag (--mode,
-   --offset, --arch, --ini, --sav, or /O[thc][=...]). */
+   --offset, --arch, --ini, --sav, --macro, /MACRO0=..., or /O[thc][=...]). */
 int config_is_viewer_flag(const char *arg);
 
 /* Parse interactive viewer startup arguments (argv[1..argc-1]) into out.

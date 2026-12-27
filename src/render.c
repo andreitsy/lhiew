@@ -12,6 +12,7 @@
 #include "lhiew/executable_browser.h"
 #include "lhiew/file_buffer.h"
 #include "lhiew/hex_edit.h"
+#include "lhiew/macros.h"
 #include "lhiew/names.h"
 #include "lhiew/search.h"
 #include "lhiew/strings.h"
@@ -507,7 +508,7 @@ static void draw_edit_prompt(append_buffer *ab) {
 
 void editor_draw_status_bar(append_buffer *ab) {
     size_t width = global_cfg.screencols;
-    char mode[48], status[160];
+    char mode[48], status[192];
     int compact = width < 64;
     if (global_cfg.editing) {
         snprintf(mode, sizeof(mode), "EDIT %s%s", global_cfg.edit_ascii ? "ASCII" : "HEX",
@@ -575,6 +576,16 @@ void editor_draw_status_bar(append_buffer *ab) {
             memcpy(status + len, xlat_buf, xlat_len + 1);
     }
     size_t status_len = strlen(status);
+    char macro_ind = macros_status_indicator();
+    if (macro_ind && status_len + 4 + 4 <= width &&
+        status_len + 4 < sizeof(status)) {
+        memmove(status + 4, status, status_len + 1);
+        status[0] = '[';
+        status[1] = macro_ind;
+        status[2] = ']';
+        status[3] = ' ';
+        status_len += 4;
+    }
     char bmarks[BOOKMARK_COUNT + 1];
     bookmarks_format(bmarks, sizeof(bmarks));
     if (status_len + BOOKMARK_COUNT + 1 + 10 <= width &&
@@ -627,6 +638,8 @@ void editor_draw_message_bar(append_buffer *ab) {
         message = strings_browser_message();
     } else if ((global_cfg.names_browser || global_cfg.names_prompt) && expired) {
         message = names_message();
+    } else if (global_cfg.macro_manager && expired) {
+        message = macros_message();
     } else if (global_cfg.architecture_menu) {
         message = global_cfg.screencols < 64 ? "Enter apply | Esc cancel"
             : "Up/Down j/k | PgUp/PgDn | Enter apply | Esc cancel | Ctrl-Q quit";
@@ -722,6 +735,8 @@ void editor_draw_screen(append_buffer *ab) {
         strings_browser_draw(ab);
     } else if (global_cfg.names_browser || global_cfg.names_prompt) {
         names_draw(ab);
+    } else if (global_cfg.macro_manager) {
+        macros_draw(ab);
     } else if (global_cfg.architecture_menu) {
         draw_architecture_menu(ab);
     } else if (global_cfg.color_picker) {
@@ -747,6 +762,7 @@ void editor_draw_screen(append_buffer *ab) {
     if (!global_cfg.edit_exit_prompt && (global_cfg.goto_prompt || global_cfg.rebase_prompt ||
         global_cfg.search_prompt || global_cfg.calc_prompt || global_cfg.block_ops_prompt ||
         global_cfg.names_prompt ||
+        (global_cfg.macro_manager && global_cfg.macro_prompt) ||
         (global_cfg.executable_browser && global_cfg.executable_prompt) ||
         (global_cfg.strings_browser && global_cfg.strings_prompt))) {
         size_t length = (global_cfg.goto_prompt || global_cfg.rebase_prompt)
@@ -757,6 +773,7 @@ void editor_draw_screen(append_buffer *ab) {
             : global_cfg.names_prompt
                 ? (global_cfg.names_prompt == 3 ? global_cfg.names_filter_length
                                                 : global_cfg.names_input_length)
+            : (global_cfg.macro_manager && global_cfg.macro_prompt) ? global_cfg.macro_input_length
             : global_cfg.strings_browser ? global_cfg.strings_filter_length
             : global_cfg.executable_input_length;
         size_t column = length + 3;
@@ -764,7 +781,7 @@ void editor_draw_screen(append_buffer *ab) {
         append_position(ab, 2, column);
         append_to_buffer(ab, "\x1b[?25h", 6);
     } else if ((global_cfg.executable_browser || global_cfg.strings_browser ||
-                global_cfg.names_browser) &&
+                global_cfg.names_browser || global_cfg.macro_manager) &&
                !global_cfg.edit_exit_prompt) {
         append_position(ab, 1, 1);
     } else if (global_cfg.editing && edit_view_valid && !global_cfg.edit_exit_prompt &&

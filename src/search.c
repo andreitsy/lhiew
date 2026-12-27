@@ -5,6 +5,7 @@
 #include "lhiew/file_buffer.h"
 #include "lhiew/hex_edit.h"
 #include "lhiew/input.h"
+#include "lhiew/macros.h"
 #include "lhiew/render.h"
 #include "lhiew/terminal.h"
 
@@ -389,10 +390,13 @@ int search_replace_range(size_t range_start, size_t range_end,
 int search_run(size_t from, int backward) {
     if (!global_cfg.search_pattern_length) {
         editor_set_status_message("Enter bytes to search for");
+        macros_notify_search_failed();
         return 0;
     }
-    if (global_cfg.editing && !hex_edit_check_file())
+    if (global_cfg.editing && !hex_edit_check_file()) {
+        macros_notify_search_failed();
         return 0;
+    }
     byteSource file = file_source();
     size_t range_start = 0;
     size_t range_end = file.size;
@@ -400,6 +404,7 @@ int search_run(size_t from, int backward) {
         size_t bstart = 0, bend = 0;
         if (!block_bounds(&bstart, &bend)) {
             editor_set_status_message("No block marked for block-scoped search");
+            macros_notify_search_failed();
             return 0;
         }
         range_start = bstart;
@@ -411,10 +416,13 @@ int search_run(size_t from, int backward) {
                             global_cfg.search_pattern_length, from,
                             range_start, range_end, backward,
                             global_cfg.search_ignore_case, &found)) {
-        if (file.failed && file_report_error())
+        if (file.failed && file_report_error()) {
+            macros_notify_search_failed();
             return 0;
+        }
         editor_set_status_message("Pattern not found %s offset %zx",
                                   backward ? "before" : "after", global_cfg.cur_byte);
+        macros_notify_search_failed();
         return 0;
     }
     if (file.failed)
@@ -439,12 +447,14 @@ int search_repeat(int backward) {
     global_cfg.search_backward = backward != 0;
     if (!global_cfg.search_pattern_length) {
         editor_set_status_message("No previous search; F7 enters a pattern");
+        macros_notify_search_failed();
         return 0;
     }
     size_t from;
     if (!search_repeat_start(backward, &from)) {
         editor_set_status_message("Pattern not found %s offset %zx",
                                   backward ? "before" : "after", global_cfg.cur_byte);
+        macros_notify_search_failed();
         return 0;
     }
     return search_run(from, backward);
@@ -497,31 +507,39 @@ static int find_other_in_source(byteSource *file, uint8_t target, size_t from,
 
 int search_find_other_byte(int backward) {
     global_cfg.search_backward = backward != 0;
-    if (global_cfg.editing && !hex_edit_check_file())
+    if (global_cfg.editing && !hex_edit_check_file()) {
+        macros_notify_search_failed();
         return 0;
+    }
     if (!global_cfg.num_bytes || global_cfg.cur_byte >= global_cfg.num_bytes) {
         editor_set_status_message("No byte at cursor");
+        macros_notify_search_failed();
         return 0;
     }
     byteSource file = file_source();
     uint8_t current = 0;
     if (!source_read(&file, global_cfg.cur_byte, &current, 1)) {
         file_report_error();
+        macros_notify_search_failed();
         return 0;
     }
     size_t from = 0;
     if (!search_repeat_start(backward, &from) || from >= global_cfg.num_bytes) {
         editor_set_status_message("No byte != %02x %s offset %zx", current,
                                   backward ? "before" : "after", global_cfg.cur_byte);
+        macros_notify_search_failed();
         return 0;
     }
     size_t found = 0;
     uint8_t other = 0;
     if (!find_other_in_source(&file, current, from, backward, &found, &other)) {
-        if (file.failed && file_report_error())
+        if (file.failed && file_report_error()) {
+            macros_notify_search_failed();
             return 0;
+        }
         editor_set_status_message("No byte != %02x %s offset %zx", current,
                                   backward ? "before" : "after", global_cfg.cur_byte);
+        macros_notify_search_failed();
         return 0;
     }
     if (file.failed)

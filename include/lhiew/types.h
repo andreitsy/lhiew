@@ -24,6 +24,7 @@
 #define STRINGS_MIN_LENGTH_DEFAULT 4
 #define NAMES_INPUT_MAX     256
 #define NAMES_FILTER_MAX    256
+#define MACRO_INPUT_MAX     256
 #define EXECUTABLE_FILTER_MAX 256
 #define GOTO_INPUT_MAX      64
 #define GOTO_HISTORY_MAX    16
@@ -182,6 +183,11 @@ typedef struct editorConfig {
     char              names_input[NAMES_INPUT_MAX];
     size_t            names_filter_length;
     char              names_filter[NAMES_FILTER_MAX];
+    int               macro_manager;
+    int               macro_prompt;
+    size_t            macro_choice;
+    size_t            macro_input_length;
+    char              macro_input[MACRO_INPUT_MAX];
     int               intel_syntax;
     int               pack_nops;
     int               pack_int3;

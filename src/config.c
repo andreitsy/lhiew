@@ -5,6 +5,7 @@
 #include "lhiew/editor.h"
 #include "lhiew/file_buffer.h"
 #include "lhiew/input.h"
+#include "lhiew/macros.h"
 #include "lhiew/render.h"
 
 #include <ctype.h>
@@ -424,6 +425,14 @@ static int is_hiew_open_flag(const char *arg, editorMode *mode_out, const char *
     return 1;
 }
 
+static int is_hiew_macro_flag(const char *arg, const char **path_out) {
+    if (!arg || strncasecmp(arg, "/MACRO0=", 8) != 0)
+        return 0;
+    if (path_out)
+        *path_out = arg[8] ? (arg + 8) : NULL;
+    return 1;
+}
+
 static int match_long_option(const char *arg, const char *name, const char **attached) {
     size_t len = strlen(name);
     if (strncmp(arg, name, len) != 0)
@@ -442,14 +451,15 @@ static int match_long_option(const char *arg, const char *name, const char **att
 int config_is_viewer_flag(const char *arg) {
     if (!arg || !arg[0])
         return 0;
-    if (is_hiew_open_flag(arg, NULL, NULL))
+    if (is_hiew_open_flag(arg, NULL, NULL) || is_hiew_macro_flag(arg, NULL))
         return 1;
     const char *attached = NULL;
     return match_long_option(arg, "--mode", &attached) ||
            match_long_option(arg, "--offset", &attached) ||
            match_long_option(arg, "--arch", &attached) ||
            match_long_option(arg, "--ini", &attached) ||
-           match_long_option(arg, "--sav", &attached);
+           match_long_option(arg, "--sav", &attached) ||
+           match_long_option(arg, "--macro", &attached);
 }
 
 int config_parse_viewer_args(int argc, char *argv[], viewerStartupOptions *out,
@@ -472,6 +482,15 @@ int config_parse_viewer_args(int argc, char *argv[], viewerStartupOptions *out,
             out->mode = hiew_mode;
             if (hiew_offset)
                 out->offset = hiew_offset;
+            continue;
+        }
+        const char *hiew_macro = NULL;
+        if (!positional_only && is_hiew_macro_flag(arg, &hiew_macro)) {
+            if (!hiew_macro || !hiew_macro[0]) {
+                set_error(error, error_size, "/MACRO0= needs a path");
+                return 0;
+            }
+            out->macro_path = hiew_macro;
             continue;
         }
         const char *attached = NULL;
@@ -522,6 +541,15 @@ int config_parse_viewer_args(int argc, char *argv[], viewerStartupOptions *out,
                 return 0;
             }
             out->sav_path = val;
+            continue;
+        }
+        if (!positional_only && match_long_option(arg, "--macro", &attached)) {
+            const char *val = attached ? attached : (i + 1 < argc ? argv[++i] : NULL);
+            if (!val || !val[0]) {
+                set_error(error, error_size, "--macro needs a path");
+                return 0;
+            }
+            out->macro_path = val;
             continue;
         }
         if (!positional_only && arg[0] == '-') {
@@ -608,5 +636,18 @@ int config_apply_startup(const viewerStartupOptions *opts,
     }
 
     switch_mode();
+
+    if (opts->macro_path) {
+        if (!macros_load_file(0, opts->macro_path)) {
+            set_error(error, error_size, "cannot load macro '%s': %s", opts->macro_path,
+                      global_cfg.statusmsg[0] ? global_cfg.statusmsg : "invalid macro file");
+            return 0;
+        }
+        if (!macros_play(0)) {
+            set_error(error, error_size, "cannot start macro '%s': %s", opts->macro_path,
+                      global_cfg.statusmsg[0] ? global_cfg.statusmsg : "empty macro");
+            return 0;
+        }
+    }
     return 1;
 }

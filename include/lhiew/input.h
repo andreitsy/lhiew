@@ -21,4 +21,6 @@ void editor_change_mode(editorMode mode);
    entry point. Zero, with a status message, if there is no such position. */
 int editor_goto(const char *text, size_t length);
 int editor_goto_entry(void);
+void editor_dispatch_key(int key);
+void editor_dispatch_macro_key(int key);
 void editor_process_keypress(void);

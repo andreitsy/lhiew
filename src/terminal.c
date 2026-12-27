@@ -1,9 +1,13 @@
 #include "lhiew/types.h"
 #include "lhiew/terminal.h"
 #include "lhiew/editor.h"
+#include "lhiew/input.h"
+#include "lhiew/macros.h"
+#include "lhiew/render.h"
 
 #include <errno.h>
 #include <limits.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -108,7 +112,79 @@ void terminal_suspend(void) {
     apply_raw_mode();
 }
 
+/* Wait up to delay_ms milliseconds while polling STDIN_FILENO for an interrupt
+   (Escape, Ctrl-Q, or Ctrl-C). Returns the interrupting byte, or 0 to continue. */
+static int wait_macro_interrupt(unsigned int delay_ms) {
+    struct timespec start;
+    int has_clock = delay_ms > 0 && clock_gettime(CLOCK_MONOTONIC, &start) == 0;
+    int stdin_eof = 0;
+
+    for (;;) {
+        int remaining = 0;
+        if (delay_ms > 0) {
+            if (!has_clock) {
+                remaining = (int)delay_ms;
+                delay_ms = 0;
+            } else {
+                struct timespec now;
+                clock_gettime(CLOCK_MONOTONIC, &now);
+                int64_t elapsed = (int64_t)(now.tv_sec - start.tv_sec) * 1000 +
+                                  (int64_t)(now.tv_nsec - start.tv_nsec) / 1000000;
+                if (elapsed >= (int64_t)delay_ms)
+                    return 0;
+                int64_t left = (int64_t)delay_ms - elapsed;
+                remaining = left > 50 ? 50 : (int)left;
+            }
+        }
+
+        if (!stdin_eof) {
+            struct pollfd pfd = {.fd = STDIN_FILENO, .events = POLLIN};
+            int ready = poll(&pfd, 1, remaining);
+            if (ready > 0 && (pfd.revents & POLLIN)) {
+                char ch = 0;
+                ssize_t n = read(STDIN_FILENO, &ch, 1);
+                if (n == 1) {
+                    if (ch == '\x1b' || ch == CTRL_KEY('c') || ch == CTRL_KEY('q'))
+                        return (unsigned char)ch;
+                } else if (n == 0) {
+                    stdin_eof = 1;
+                }
+            } else if (ready < 0 && errno != EINTR) {
+                stdin_eof = 1;
+            }
+        } else if (remaining > 0) {
+            struct timespec req = {
+                .tv_sec = remaining / 1000,
+                .tv_nsec = (long)(remaining % 1000) * 1000000L,
+            };
+            nanosleep(&req, NULL);
+        }
+
+        if (delay_ms == 0)
+            return 0;
+    }
+}
+
 int editor_read_key(void) {
+    if (macros_is_playing()) {
+        unsigned int delay = macros_play_steps() > 0 ? macros_active_delay_ms() : 0;
+        int interrupt = wait_macro_interrupt(delay);
+        if (interrupt == CTRL_KEY('q') || interrupt == CTRL_KEY('c')) {
+            macros_stop();
+            return interrupt;
+        }
+        if (interrupt == '\x1b') {
+            macros_stop();
+            editor_set_status_message("Macro playback interrupted");
+            return 0;
+        }
+        int macro_key = 0;
+        if (macros_next_key(&macro_key)) {
+            macros_mark_playback_key();
+            return macro_key;
+        }
+        return 0;
+    }
     ssize_t nread;
     char c;
     while ((nread = read(STDIN_FILENO, &c, 1)) != 1) {
@@ -166,6 +242,8 @@ int editor_read_key(void) {
         if (introducer == '[' &&
             (!strcmp(seq, "1;2P") || !strcmp(seq, "23~") || !strcmp(seq, "11;2~")))
             return SHIFT_F1;
+        if ((introducer == '[' && (!strcmp(seq, "1;3P") || !strcmp(seq, "11;3~"))) ||
+            (introducer == 'O' && !strcmp(seq, "3P"))) return ALT_F1;
         if ((introducer == 'O' && !strcmp(seq, "Q")) ||
             (introducer == '[' && !strcmp(seq, "12~"))) return F2_KEY;
         if ((introducer == '[' && (!strcmp(seq, "1;5Q") || !strcmp(seq, "12;5~"))) ||
@@ -189,7 +267,8 @@ int editor_read_key(void) {
             if (!strcmp(seq, "20~")) return F9_KEY;
             if (!strcmp(seq, "21~")) return F10_KEY;
             if (!strcmp(seq, "21;5~") || !strcmp(seq, "21^")) return CTRL_F10;
-            if (!strcmp(seq, "24~")) return F12_KEY;
+            if (!strcmp(seq, "23;1~")) return F11_KEY;
+            if (!strcmp(seq, "24~") || !strcmp(seq, "24;1~")) return F12_KEY;
             if (!strcmp(seq, "24;2~") || !strcmp(seq, "24$")) return SHIFT_F12;
             if (!strcmp(seq, "1;5C") || !strcmp(seq, "5C")) return CTRL_RIGHT;
             if (!strcmp(seq, "1;5D") || !strcmp(seq, "5D")) return CTRL_LEFT;
@@ -215,6 +294,21 @@ int editor_read_key(void) {
             if (!strcmp(seq, "27;3;115~") || !strcmp(seq, "115;3u")) return ALT_S;
             if (!strcmp(seq, "27;4;83~") || !strcmp(seq, "27;4;115~") ||
                 !strcmp(seq, "83;4u") || !strcmp(seq, "115;4u")) return SHIFT_ALT_S;
+            /* Ctrl-Minus, Ctrl-Dot, and Ctrl-0..Ctrl-8 via modifyOtherKeys or CSI u. */
+            if (length == 8 && !strncmp(seq, "27;5;", 5) && seq[7] == '~' &&
+                seq[5] >= '0' && seq[5] <= '9' && seq[6] >= '0' && seq[6] <= '9') {
+                int code = (seq[5] - '0') * 10 + (seq[6] - '0');
+                if (code == 45) return CTRL_MINUS;
+                if (code == 46) return CTRL_DOT;
+                if (code >= 48 && code <= 56) return CTRL_0 + (code - 48);
+            }
+            if (length == 5 && seq[2] == ';' && seq[3] == '5' && seq[4] == 'u' &&
+                seq[0] >= '0' && seq[0] <= '9' && seq[1] >= '0' && seq[1] <= '9') {
+                int code = (seq[0] - '0') * 10 + (seq[1] - '0');
+                if (code == 45) return CTRL_MINUS;
+                if (code == 46) return CTRL_DOT;
+                if (code >= 48 && code <= 56) return CTRL_0 + (code - 48);
+            }
         }
         if (!strcmp(seq, "H")) return HOME_KEY;
         if (!strcmp(seq, "F")) return END_KEY;
@@ -229,6 +323,8 @@ int editor_read_key(void) {
         }
         return 0;
     }
+    if (c == 0x1f)
+        return CTRL_MINUS;
     return c;
 }
 
