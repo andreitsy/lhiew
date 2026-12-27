@@ -531,6 +531,82 @@ class EditingTests(CliTestCase):
                 self.assertIn(message, self.error("crypt", path, *arguments))
                 self.assert_untouched(path, data)
 
+    def test_extract_offset_append_and_xor(self):
+        data = bytes(range(32))
+        path = self.file(data)
+        out = self.directory / "extracted.bin"
+
+        # Basic extract + JSON output
+        res = self.json("extract", path, "--offset", "0x4", "--count", "8", "--output", out)
+        self.assertEqual(res, {"offset": "0x4", "count": 8, "output": str(out),
+                               "dest_offset": "0x0", "written": 8})
+        self.assertEqual(out.read_bytes(), data[4:12])
+
+        # Write at --dest-offset 0x2 without truncating
+        self.run_cli("extract", path, "--offset", "0x10", "--count", "4",
+                     "--output", out, "--dest-offset", "0x2")
+        self.assertEqual(out.read_bytes(), data[4:6] + data[16:20] + data[10:12])
+
+        # Append with repeating XOR key
+        app = self.json("extract", path, "--offset", "0x0", "--count", "4",
+                        "--output", out, "--dest-offset", "append", "--xor", "ff 0f")
+        self.assertEqual(app["dest_offset"], "append")
+        self.assertEqual(out.read_bytes()[-4:], bytes([0xff, 0x0e, 0xfd, 0x0c]))
+
+        # Rejected extract leaves no trace
+        missing_out = self.directory / "never.bin"
+        self.assertIn("past the end", self.error("extract", path, "--offset", "0x1e",
+                                                 "--count", "4", "--output", missing_out))
+        self.assertFalse(missing_out.exists())
+        self.assertIn("--dest-offset", self.error("extract", path, "--offset", "0",
+                                                  "--count", "4", "--output", missing_out,
+                                                  "--dest-offset", "bad"))
+
+    def test_fill_hex_text_nop_random_and_backup(self):
+        data = bytes(range(32))
+        path = self.file(data)
+
+        # Dry-run leaves file and backup untouched
+        preview = self.json("fill", path, "--offset", "0x4", "--count", "6",
+                            "--hex", "de ad", "--dry-run")
+        self.assert_untouched(path, data)
+        self.assertEqual((preview["changed"], preview["saved"]), (6, False))
+        self.assertEqual(preview["after"][0]["bytes"], "deaddeaddead")
+
+        # Save repeating --hex fill and verify backup
+        saved = self.json("fill", path, "--offset", "0x4", "--count", "6", "--hex", "de ad")
+        self.assertEqual((saved["changed"], saved["saved"]), (6, True))
+        self.assertEqual(path.read_bytes(), data[:4] + b"\xde\xad" * 3 + data[10:])
+        self.assertEqual(Path(f"{path}.backup").read_bytes(), data)
+
+        # Repeating --text fill
+        self.run_cli("fill", path, "--offset", "0x10", "--count", "5", "--text", "AB")
+        self.assertEqual(path.read_bytes()[16:21], b"ABABA")
+
+        # --nop fill with explicit --arch aarch64
+        self.run_cli("fill", path, "--offset", "0x0", "--count", "8",
+                     "--nop", "--arch", "aarch64")
+        self.assertEqual(path.read_bytes()[:8], b"\x1f\x20\x03\xd5" * 2)
+
+        # --random fill modifies bytes
+        zeros = self.file(bytes(64), "zeros.bin")
+        self.run_cli("fill", zeros, "--offset", "0", "--count", "64", "--random")
+        self.assertNotEqual(zeros.read_bytes(), bytes(64))
+        self.assertEqual(Path(f"{zeros}.backup").read_bytes(), bytes(64))
+
+        # Rejected fill leaves no trace
+        untouched = self.file(bytes(16), "untouched.bin")
+        cases = ((("--offset", "0", "--count", "4"), "exactly one of --hex, --text, --nop or --random"),
+                 (("--offset", "0", "--count", "4", "--nop", "--random"), "exactly one of"),
+                 (("--offset", "0", "--count", "4", "--hex", "abc"), "complete byte pairs"),
+                 (("--offset", "0", "--count", "4", "--text", ""), "is empty"),
+                 (("--offset", "0xe", "--count", "4", "--nop"), "past the end"))
+        for arguments, message in cases:
+            with self.subTest(arguments=arguments):
+                self.assertIn(message, self.error("fill", untouched, *arguments))
+                self.assertEqual(untouched.read_bytes(), bytes(16))
+                self.assertFalse(Path(f"{untouched}.backup").exists())
+
 
 def archives():
     """The same member in each format that Python can write, by detected name."""

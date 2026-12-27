@@ -2,6 +2,7 @@
 #include "lhiew/input.h"
 #include "lhiew/architecture.h"
 #include "lhiew/block.h"
+#include "lhiew/block_ops.h"
 #include "lhiew/bookmarks.h"
 #include "lhiew/calc.h"
 #include "lhiew/color_markers.h"
@@ -298,6 +299,7 @@ static void leave_editor(int quit) {
     global_cfg.goto_prompt = 0;
     global_cfg.calc_prompt = 0;
     global_cfg.color_picker = 0;
+    global_cfg.block_ops_prompt = 0;
     if (global_cfg.editing && hex_edit_dirty_count()) {
         global_cfg.edit_exit_prompt = quit ? 2 : 1;
         return;
@@ -403,6 +405,15 @@ static void edit_keypress(int key) {
         case F8_KEY:
             executable_browser_open();
             return;
+        case F2_KEY:
+            block_ops_open_put();
+            return;
+        case CTRL_F2:
+            block_ops_open_get();
+            return;
+        case ALT_F2:
+            block_ops_open_fill();
+            return;
         case ALT_EQUALS:
             calc_open_prompt();
             return;
@@ -487,6 +498,10 @@ void editor_process_keypress(void) {
         calc_keypress(c);
         return;
     }
+    if (global_cfg.block_ops_prompt) {
+        block_ops_keypress(c);
+        return;
+    }
     if (global_cfg.executable_browser) {
         executable_browser_keypress(c);
         return;
@@ -507,6 +522,15 @@ void editor_process_keypress(void) {
         case F8_KEY:
         case 'b':
             executable_browser_open();
+            break;
+        case F2_KEY:
+            block_ops_open_put();
+            break;
+        case CTRL_F2:
+            block_ops_open_get();
+            break;
+        case ALT_F2:
+            block_ops_open_fill();
             break;
         case F3_KEY:
             if (hex_edit_begin()) {

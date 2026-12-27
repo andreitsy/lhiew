@@ -2,6 +2,7 @@
 #include "lhiew/cli.h"
 #include "lhiew/append_buffer.h"
 #include "lhiew/architecture.h"
+#include "lhiew/block_ops.h"
 #include "lhiew/calc.h"
 #include "lhiew/crypt.h"
 #include "lhiew/disassembler.h"
@@ -38,6 +39,7 @@ enum { CLI_OK = 0, CLI_NO_MATCH = 1, CLI_ERROR = 2 };
 typedef enum cliArgument {
     OPT_OFFSET = 0, OPT_AROUND, OPT_COUNT, OPT_ARCH, OPT_WIDTH, OPT_HEX, OPT_TEXT,
     OPT_BACKWARD, OPT_NAME, OPT_ORDINAL, OPT_EXPR, OPT_PROGRAM, OPT_SCRIPT, OPT_XOR,
+    OPT_OUTPUT, OPT_DEST_OFFSET, OPT_NOP, OPT_RANDOM,
     OPT_DRY_RUN, OPT_JSON, OPT_HELP, OPT_LIMIT,
     ARG_FILE, ARG_END, ARG_INVALID
 } cliArgument;
@@ -63,6 +65,10 @@ static const cliOption option_table[OPT_LIMIT] = {
     [OPT_PROGRAM] = {"--program", "TEXT", "Crypt VM instructions (separated by newlines)"},
     [OPT_SCRIPT] = {"--script", "PATH", "Read Crypt VM instructions from a .cry file"},
     [OPT_XOR] = {"--xor", "HEX", "Repeating hexadecimal XOR key, such as \"de ad\""},
+    [OPT_OUTPUT] = {"--output", "PATH", "Destination file path for extract"},
+    [OPT_DEST_OFFSET] = {"--dest-offset", "OFFSET", "Destination offset (0x..., 0, or append)"},
+    [OPT_NOP] = {"--nop", NULL, "Fill with architecture-appropriate NOP bytes"},
+    [OPT_RANDOM] = {"--random", NULL, "Fill with random bytes"},
     [OPT_DRY_RUN] = {"--dry-run", NULL, "Show the change without writing FILE or a backup"},
     [OPT_JSON] = {"--json", NULL, "Print one JSON object"},
     [OPT_HELP] = {"--help", NULL, "Show this help"},
@@ -632,6 +638,178 @@ static int run_crypt(const cliOptions *options) {
     return status;
 }
 
+static int parse_dest_offset(const char *text, size_t *offset, int *append) {
+    *offset = 0;
+    *append = 0;
+    if (!strcmp(text, "append") || !strcmp(text, "*")) {
+        *append = 1;
+        return 1;
+    }
+    if (!strcmp(text, "0"))
+        return 1;
+    if (strncmp(text, "0x", 2) != 0 && strncmp(text, "0X", 2) != 0)
+        return 0;
+    const char *hex = text + 2;
+    if (!hex[0])
+        return 0;
+    size_t val = 0;
+    for (size_t i = 0; hex[i]; ++i) {
+        int digit = editor_hex_digit((unsigned char)hex[i]);
+        if (digit < 0 || val > (SIZE_MAX - (size_t)digit) / 16)
+            return 0;
+        val = val * 16 + (size_t)digit;
+    }
+    *offset = val;
+    return 1;
+}
+
+static int run_extract(const cliOptions *options) {
+    if (!options->values[OPT_OFFSET] || !options->values[OPT_COUNT] || !options->values[OPT_OUTPUT])
+        return report("extract needs --offset, --count and --output");
+    size_t offset = global_cfg.cur_byte;
+    size_t count = options->count;
+    if (count > global_cfg.num_bytes - offset)
+        return report("the extract range at 0x%zx ends at 0x%zx, past the end of the file at 0x%zx",
+                      offset, offset + count, global_cfg.num_bytes);
+
+    size_t dest_offset = 0;
+    int append = 0;
+    if (options->values[OPT_DEST_OFFSET] &&
+        !parse_dest_offset(options->values[OPT_DEST_OFFSET], &dest_offset, &append))
+        return report("--dest-offset '%s' must be 0, 0x... or append",
+                      options->values[OPT_DEST_OFFSET]);
+
+    uint8_t *xor_key = NULL;
+    size_t xor_len = 0;
+    const char *xor_hex = options->values[OPT_XOR];
+    if (xor_hex) {
+        size_t typed = strlen(xor_hex);
+        xor_key = malloc(typed ? typed : 1);
+        if (!xor_key)
+            return report("not enough memory");
+        if (!editor_parse_hex(xor_hex, typed, xor_key, typed / 2, &xor_len) || xor_len == 0) {
+            free(xor_key);
+            return report("--xor '%s' is not complete byte pairs", xor_hex);
+        }
+    }
+
+    const char *output_path = options->values[OPT_OUTPUT];
+    char errbuf[160] = {0};
+    file_refresh();
+    int ok = block_ops_put(offset, count, output_path, dest_offset, append,
+                           xor_key, xor_len, errbuf, sizeof(errbuf));
+    free(xor_key);
+    if (!ok)
+        return report("%s", errbuf);
+
+    if (json) {
+        put("{\"offset\":\"0x%zx\",\"count\":%zu,\"output\":", offset, count);
+        put_json_string(output_path, strlen(output_path));
+        if (append)
+            put_text(",\"dest_offset\":\"append\"");
+        else
+            put(",\"dest_offset\":\"0x%zx\"", dest_offset);
+        put(",\"written\":%zu}\n", count);
+    } else {
+        put("Extracted %zu byte%s to %s\n", count, count == 1 ? "" : "s", output_path);
+    }
+    return CLI_OK;
+}
+
+static void put_range(size_t offset, size_t count, char sign) {
+    size_t left = count;
+    global_cfg.cur_byte = offset;
+    while (left) {
+        size_t length = row_length(left);
+        if (!json)
+            put("%c ", sign);
+        put_row(global_cfg.cur_byte, length, NULL);
+        global_cfg.cur_byte += length;
+        left -= length;
+    }
+}
+
+static int run_fill(const cliOptions *options) {
+    if (!options->values[OPT_OFFSET] || !options->values[OPT_COUNT])
+        return report("fill needs --offset and --count");
+    const char *hex_str = options->values[OPT_HEX];
+    const char *text_str = options->values[OPT_TEXT];
+    int use_nop = options->values[OPT_NOP] != NULL;
+    int use_random = options->values[OPT_RANDOM] != NULL;
+    int modes = (hex_str != NULL) + (text_str != NULL) + use_nop + use_random;
+    if (modes != 1)
+        return report("fill needs exactly one of --hex, --text, --nop or --random");
+
+    size_t offset = global_cfg.cur_byte;
+    size_t count = options->count;
+    if (count > global_cfg.num_bytes - offset)
+        return report("the fill range at 0x%zx ends at 0x%zx, past the end of the file at 0x%zx",
+                      offset, offset + count, global_cfg.num_bytes);
+
+    uint8_t *pattern = NULL;
+    size_t pattern_len = 0;
+    if (hex_str) {
+        size_t typed = strlen(hex_str);
+        pattern = malloc(typed ? typed : 1);
+        if (!pattern)
+            return report("not enough memory");
+        if (!editor_parse_hex(hex_str, typed, pattern, typed / 2, &pattern_len) ||
+            pattern_len == 0) {
+            free(pattern);
+            return report("--hex '%s' is not complete byte pairs", hex_str);
+        }
+    } else if (text_str) {
+        pattern_len = strlen(text_str);
+        if (pattern_len == 0)
+            return report("--text '' is empty");
+    } else if (use_nop) {
+        uint8_t nop[BLOCK_OPS_NOP_MAX];
+        if (block_ops_nop_bytes(global_cfg.architecture, global_cfg.big_endian,
+                                nop, sizeof(nop)) == 0)
+            return report("no NOP encoding for current architecture");
+    }
+
+    int dry_run = options->values[OPT_DRY_RUN] != NULL;
+    if (!(dry_run ? hex_edit_preview() : hex_edit_begin())) {
+        free(pattern);
+        return report_status();
+    }
+
+    begin_rows("{\"before\":");
+    put_range(offset, count, '-');
+
+    char errbuf[160] = {0};
+    int ok = 0;
+    if (hex_str) {
+        ok = block_ops_fill_pattern(offset, count, pattern, pattern_len, errbuf, sizeof(errbuf));
+    } else if (text_str) {
+        ok = block_ops_fill_pattern(offset, count, (const uint8_t *)text_str, pattern_len,
+                                    errbuf, sizeof(errbuf));
+    } else if (use_nop) {
+        ok = block_ops_fill_nop(offset, count, global_cfg.architecture, global_cfg.big_endian,
+                                errbuf, sizeof(errbuf));
+    } else {
+        ok = block_ops_fill_random(offset, count, 0, 0, errbuf, sizeof(errbuf));
+    }
+    free(pattern);
+    if (!ok)
+        return report("%s", errbuf);
+
+    begin_rows("\n],\"after\":");
+    put_range(offset, count, '+');
+
+    size_t changed = hex_edit_dirty_count();
+    if (!dry_run && !hex_edit_save())
+        return report_status();
+    if (json)
+        put("\n],\"changed\":%zu,\"saved\":%s}\n", changed, dry_run ? "false" : "true");
+    else if (dry_run)
+        put("Dry run: %zu byte%s would change\n", changed, changed == 1 ? "" : "s");
+    else
+        put("%s\n", global_cfg.statusmsg);
+    return CLI_OK;
+}
+
 /* --- Arguments --- */
 
 #define LISTING (BIT(OPT_OFFSET) | BIT(OPT_COUNT) | BIT(OPT_WIDTH) | BIT(OPT_JSON))
@@ -662,6 +840,14 @@ static const cliCommand commands[] = {
     {"crypt", run_crypt, HEX_MODE,
      EDITING | BIT(OPT_COUNT) | BIT(OPT_PROGRAM) | BIT(OPT_SCRIPT) | BIT(OPT_XOR) | BIT(OPT_WIDTH),
      0, "Transform a byte range with a 64-bit Crypt VM program or repeating XOR key"},
+    {"extract", run_extract, HEX_MODE,
+     BIT(OPT_OFFSET) | BIT(OPT_COUNT) | BIT(OPT_OUTPUT) | BIT(OPT_DEST_OFFSET) |
+     BIT(OPT_XOR) | BIT(OPT_JSON), 0,
+     "Write a byte range to an output file, with optional offset, append or XOR"},
+    {"fill", run_fill, HEX_MODE,
+     EDITING | BIT(OPT_COUNT) | BIT(OPT_HEX) | BIT(OPT_TEXT) | BIT(OPT_NOP) |
+     BIT(OPT_RANDOM) | BIT(OPT_ARCH), 0,
+     "Fill a byte range with a hex/text pattern, architecture NOPs or random bytes"},
 };
 
 static const cliCommand *find_command(const char *name) {
@@ -688,7 +874,7 @@ static int show_help(void) {
     put_text("\nOptions:\n");
     for (size_t i = 0; i < OPT_LIMIT; ++i) {
         const char *value = option_table[i].value ? option_table[i].value : "";
-        put("  %-10s %-8s %s\n", option_table[i].name, value, option_table[i].help);
+        put("  %-13s %-8s %s\n", option_table[i].name, value, option_table[i].help);
     }
     put_text("\nArchitecture IDs:");
     size_t column = HELP_COLUMNS;

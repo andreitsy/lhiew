@@ -46,6 +46,8 @@ same edits.
 | Bytes of a record: `Enter` in the browser | `hex --offset` with the record's offset |
 | Edit an import: `F3` in the browser | `edit-import` |
 | Edit bytes and save: `F3`, `Tab`, `F9` | `patch --hex`, `patch --text` |
+| Block PutBlk: `F2` | `extract --offset --count --output` |
+| Block fill: `Alt-F2` | `fill --hex`, `fill --text`, `fill --nop`, `fill --random` |
 | Transform bytes with Crypt VM or XOR | `crypt --program`, `crypt --script`, `crypt --xor` |
 | Try an edit, then discard it: `d` | `--dry-run` |
 | Calculator: `Alt-=`, `=` | `calc --expr` |
@@ -72,7 +74,8 @@ there may be no further match from `next_offset` on.
 | `info` | `size`, `detected`, `architecture`, `selection`, `entry` or `null` |
 | `text`, `hex`, `disasm`, `search` | `rows`, each with `offset`, `bytes`, `text` and, for `disasm`, `address`; `next_offset` |
 | `imports`, `headers` | `format`, `status`, `message`; `rows`, each with `offset`, `length`, `kind`, `text`, `editable` and, for imports, `name` or `ordinal` |
-| `patch`, `edit-import`, `crypt` | `before` and `after` rows, `changed` bytes, `saved` |
+| `patch`, `edit-import`, `crypt`, `fill` | `before` and `after` rows, `changed` bytes, `saved` |
+| `extract` | `offset`, `count`, `output`, `dest_offset` (`0x...` or `"append"`), `written` |
 | `calc` | `hex`, `unsigned`, `signed`, `octal`, `binary` |
 
 - `bytes` is exact. `text` is what the viewer draws, with `.`, `@` or `?` for
@@ -105,7 +108,7 @@ With `--json` there is no note; `detected` in `info` names the format. `imports`
 
 ## Editing
 
-`patch`, `edit-import`, and `crypt` follow the rules of [hex editing](hex-editing.md) and
+`patch`, `edit-import`, `crypt`, and `fill` follow the rules of [hex editing](hex-editing.md) and
 [import editing](executable-imports.md): they overwrite bytes, never change the
 file size, and first save the original as `FILE.backup`, keeping a backup that is
 already there. `--dry-run` makes the same checks and prints the same rows, but
@@ -133,6 +136,24 @@ lhiew edit-import app.exe --offset 0x280 --name OtherSymbol
 ```sh
 lhiew crypt data.bin --offset 0x0 --count 16 --xor "de ad be ef"
 lhiew crypt data.bin --offset 0x10 --count 32 --script decode.cry --width 2 --dry-run
+```
+
+`extract` writes `--count` bytes starting at `--offset` to `--output`, at
+`--dest-offset` (default `0`, or `append`), with an optional repeating `--xor`
+key:
+
+```sh
+lhiew extract a.out --offset 0x100 --count 64 --output slice.bin --xor "5a"
+lhiew extract a.out --offset 0x140 --count 32 --output slice.bin --dest-offset append
+```
+
+`fill` overwrites `--count` bytes starting at `--offset` with a repeating
+`--hex` or `--text` pattern, architecture-appropriate `--nop` bytes (respecting
+`--arch`), or `--random` bytes:
+
+```sh
+lhiew fill a.out --offset 0x78 --count 10 --nop --dry-run
+lhiew fill data.bin --offset 0x0 --count 16 --hex "de ad"
 ```
 
 Repeating an edit is safe: bytes that already hold the new value do not count as

@@ -158,6 +158,12 @@ int editor_read_key(void) {
         if (introducer == '[' &&
             (!strcmp(seq, "1;2P") || !strcmp(seq, "23~") || !strcmp(seq, "11;2~")))
             return SHIFT_F1;
+        if ((introducer == 'O' && !strcmp(seq, "Q")) ||
+            (introducer == '[' && !strcmp(seq, "12~"))) return F2_KEY;
+        if ((introducer == '[' && (!strcmp(seq, "1;5Q") || !strcmp(seq, "12;5~"))) ||
+            (introducer == 'O' && !strcmp(seq, "5Q"))) return CTRL_F2;
+        if ((introducer == '[' && (!strcmp(seq, "1;3Q") || !strcmp(seq, "12;3~"))) ||
+            (introducer == 'O' && !strcmp(seq, "3Q"))) return ALT_F2;
         if ((introducer == 'O' && !strcmp(seq, "R")) ||
             (introducer == '[' && !strcmp(seq, "13~"))) return F3_KEY;
         if (introducer == '[') {

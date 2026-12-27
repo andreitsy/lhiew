@@ -77,13 +77,10 @@ Block marking is LHiew's largest workflow prerequisite: it gates block export/im
 - [x] **Block marking & manipulation (`*`, `Ctrl-*`, `Alt-*`, `[` / `]`, `Shift-Up` / `Shift-Down`)**
   - *Gap:* LHiew highlights only `cur_byte`.
   - *Requirement:* Allow marking a `[start, end]` byte range in Hex and Disassembler views without entering Edit mode (`*` sets anchor / closes range, `Ctrl-*` selects whole file, `Alt-*` resizes nearest bound to cursor, `[` / `]` jumps to start/end, `Shift-Up` / `Shift-Down` in Hex mode shifts the marked block backward/forward by one row).
-- [ ] **Block file I/O: PutBlk (`F2`) and GetBlk (`Ctrl-F2`) with optional XOR & transcoding**
-  - *Requirement:*
-    - `F2` (**PutBlk**): Write the marked block to a target file at a chosen destination offset, or append when `*` is specified as the offset. Support optional character-table (`XLT`) conversion and Hiew 8.80 XOR masking during write.
-    - `Ctrl-F2` (**GetBlk**): Read bytes from an external file (with optional source offset/length and XOR key) and overwrite/insert at `cur_byte`.
-    - Add corresponding non-interactive CLI subcommands (e.g., `lhiew extract` / `lhiew inject` or `patch --from-file`).
-- [ ] **Block fill (`Alt-F2`): byte/pattern, NOPs, and random fill**
-  - *Requirement:* Fill the marked range in Hex or Disassembler mode (and on block devices) with a repeating hex/ASCII byte sequence, architecture-appropriate `NOP` padding, or cryptographically/PRNG random bytes (Hiew 8.71). Long fills must display progress and stop cleanly on `Escape`.
+- [x] **Block file I/O: PutBlk (`F2`) and GetBlk (`Ctrl-F2`) with optional XOR & transcoding**
+  - *Done:* Streaming chunked `block_ops_put` (`F2` PutBlk with destination offset / `*` append / repeating XOR) and `block_ops_get` (`Ctrl-F2` GetBlk with source offset/length/XOR staged via `hex_edit_begin` + `hex_edit_patch`), plus `lhiew extract` CLI subcommand. (Character-table `XLT` transcoding awaits Section 8.)
+- [x] **Block fill (`Alt-F2`): byte/pattern, NOPs, and random fill**
+  - *Done:* `block_ops_fill_pattern`, `block_ops_fill_nop` (architecture-aware NOP encodings), and `block_ops_fill_random` (seeded SplitMix64 / `/dev/urandom`), interactive `Alt-F2` prompt in Hex/Disassembler views, and `lhiew fill` CLI subcommand.
 - [ ] **In-file block copy (`Shift-F5`), move (`Shift-F6`), insert (`Shift-F3` / `Ins`), and delete (`Shift-F2`)**
   - *Gap:* `hex_edit.c` strictly preserves file size; insertion, deletion, and truncation are unsupported.
   - *Requirement:* Add an extent/piece-table edit layer (or transactional temp-file rebuild on save) supporting `Ins` overwrite/insert toggle, inserting NUL/block bytes (`Shift-F3`), deleting a marked block and truncating (`Shift-F2`), and copying/moving blocks within the file while preserving `<filename>.backup` safety.
