@@ -62,9 +62,9 @@ static void append_hex_byte(append_buffer *ab, size_t position, size_t cursor) {
 }
 
 static void append_offset(append_buffer *ab, size_t offset, int selected) {
-    char text[2 * sizeof(size_t) + 1];
-    int length = snprintf(text, sizeof(text), "%0*zx", (int)editor_offset_width(), offset);
-    append_selected(ab, text, (size_t)length, selected);
+    char text[24];
+    size_t length = editor_format_offset(text, sizeof(text), offset, 0);
+    append_selected(ab, text, length, selected);
     append_to_buffer(ab, "  ", 2);
 }
 
@@ -299,14 +299,26 @@ void editor_draw_status_bar(append_buffer *ab) {
                  ? (compact ? "HEX" : HEX_MODE_STR)
                  : (compact ? "TEXT" : TEXT_MODE_STR));
     }
-    snprintf(status, sizeof(status), "%s %zu:%zu", mode,
-             global_cfg.cur_byte, global_cfg.num_bytes);
     const char *selection = architecture_selection_label();
-    if (global_cfg.mode == DISASSEMBLER_MODE && strlen(status) + strlen(selection) + 3 <= width)
-        snprintf(status, sizeof(status), "%s [%s] %zu:%zu", mode, selection,
+    if ((uint64_t)global_cfg.num_bytes > UINT32_MAX) {
+        char cur_str[24], total_str[24];
+        editor_format_offset(cur_str, sizeof(cur_str), global_cfg.cur_byte, 1);
+        editor_format_offset(total_str, sizeof(total_str), global_cfg.num_bytes, 1);
+        snprintf(status, sizeof(status), "%s %s:%s", mode, cur_str, total_str);
+        if (global_cfg.mode == DISASSEMBLER_MODE && strlen(status) + strlen(selection) + 3 <= width)
+            snprintf(status, sizeof(status), "%s [%s] %s:%s", mode, selection,
+                     cur_str, total_str);
+        if (strlen(status) > width)
+            snprintf(status, sizeof(status), "%s @%s", mode, cur_str);
+    } else {
+        snprintf(status, sizeof(status), "%s %zu:%zu", mode,
                  global_cfg.cur_byte, global_cfg.num_bytes);
-    if (strlen(status) > width)
-        snprintf(status, sizeof(status), "%s @%zx", mode, global_cfg.cur_byte);
+        if (global_cfg.mode == DISASSEMBLER_MODE && strlen(status) + strlen(selection) + 3 <= width)
+            snprintf(status, sizeof(status), "%s [%s] %zu:%zu", mode, selection,
+                     global_cfg.cur_byte, global_cfg.num_bytes);
+        if (strlen(status) > width)
+            snprintf(status, sizeof(status), "%s @%zx", mode, global_cfg.cur_byte);
+    }
     size_t status_len = strlen(status);
     if (status_len > width)
         status_len = width;

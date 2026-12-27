@@ -36,9 +36,8 @@ LHiew reads the opened regular file (`S_ISREG`) with `pread` through a fixed num
 - [ ] **Physical and logical drive viewing & editing (`Alt-F3` Device menu)**
   - *Gap:* `file_size()` in `src/file_buffer.c` rejects non-regular files (`!S_ISREG(st->st_mode)`), preventing inspection of `/dev/sdX`, `/dev/nvme*`, `/dev/loop*`, or logical partitions.
   - *Requirement:* Support `S_ISBLK` block devices on Linux using `ioctl(fd, BLKGETSIZE64, &bytes)` and aligned `pread`/`pwrite` or windowed mappings. Provide a Linux device picker (`Alt-F3`, enumerating `/sys/block` / `/proc/partitions` when permitted). Define explicit safety semantics for writable devices (full-disk `<dev>.backup` is infeasible; require explicit user confirmation and journaled undo/rollback records for modified sectors instead).
-- [ ] **Readable 64-bit offset formatting (`high32'low32`)**
-  - *Gap:* For files > 4 GiB, LHiew widens the hex gutter (`%0*zx`) without digit grouping, making long zero runs hard to read.
-  - *Requirement:* Format 64-bit offsets above 4 GiB as `high32'low32` (always shown in the status bar; shown in the left gutter when terminal width allows, or falling back to low 32 bits on narrow terminals as in Hiew 7.00+).
+- [x] **Readable 64-bit offset formatting (`high32'low32`)**
+  - *Done:* Files above 4 GiB format 64-bit offsets as `high'low32` (always in the status bar; in the left gutter when terminal width is > 89 columns, falling back to low 32 bits on narrower terminals). Files <= 4 GiB keep 8-digit hexadecimal offsets.
 
 ---
 

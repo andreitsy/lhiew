@@ -3,16 +3,56 @@
 #include "lhiew/disassembler.h"
 #include "lhiew/terminal.h"
 
+#include <inttypes.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
 
-size_t editor_offset_width(void) {
+#define OFFSET_64_GUTTER_MIN_COLS 90
+
+static size_t offset_high_digits(uint64_t value) {
+    uint64_t high = value >> 32;
     size_t digits = 1;
-    for (size_t offset = global_cfg.num_bytes; offset >= 16; offset /= 16)
+    while (high >= 16) {
+        high /= 16;
         digits++;
-    return digits < 8 ? 8 : digits;
+    }
+    return digits;
+}
+
+size_t editor_offset_width(void) {
+    if ((uint64_t)global_cfg.num_bytes <= UINT32_MAX ||
+        global_cfg.screencols < OFFSET_64_GUTTER_MIN_COLS)
+        return 8;
+    return offset_high_digits((uint64_t)global_cfg.num_bytes) + 9;
+}
+
+size_t editor_format_offset(char *buf, size_t buf_size, size_t offset, int full) {
+    if (!buf || !buf_size)
+        return 0;
+    uint64_t value = (uint64_t)offset;
+    int written;
+    if ((uint64_t)global_cfg.num_bytes > UINT32_MAX) {
+        if (full || global_cfg.screencols >= OFFSET_64_GUTTER_MIN_COLS) {
+            size_t high_width = offset_high_digits((uint64_t)global_cfg.num_bytes);
+            uint32_t high = (uint32_t)(value >> 32);
+            uint32_t low = (uint32_t)(value & UINT32_MAX);
+            written = snprintf(buf, buf_size, "%0*" PRIx32 "'%08" PRIx32,
+                               (int)high_width, high, low);
+        } else {
+            uint32_t low = (uint32_t)(value & UINT32_MAX);
+            written = snprintf(buf, buf_size, "%08" PRIx32, low);
+        }
+    } else {
+        written = snprintf(buf, buf_size, "%08zx", offset);
+    }
+    if (written < 0) {
+        buf[0] = '\0';
+        return 0;
+    }
+    return (size_t)written < buf_size ? (size_t)written : buf_size - 1;
 }
 
 void switch_mode(void) {

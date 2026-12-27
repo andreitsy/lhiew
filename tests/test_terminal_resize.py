@@ -196,6 +196,12 @@ class Viewer:
         raise AssertionError(f"Timed out waiting for {description}; {errors}\n{details}")
 
     def expect_mode(self, mode, offset, total, allow_old_geometry=False, operand=None):
+        if total > 0xFFFFFFFF:
+            high_width = max(1, len(f"{total >> 32:x}"))
+            expected = (f"{offset >> 32:0{high_width}x}'{offset & 0xFFFFFFFF:08x}"
+                        f":{total >> 32:0{high_width}x}'{total & 0xFFFFFFFF:08x}")
+        else:
+            expected = f"{offset}:{total}"
         def matches(frame):
             status = frame.lines[-2].lower()
             mode_matches = mode in status or (mode == "asm" and "disass" in status)
@@ -205,8 +211,8 @@ class Viewer:
                     re.search(rf"\basm{operand_label}\b", status)
                     or f"disassembler {operand_label}-bit" in status
                 )
-            return mode_matches and re.search(rf"\b{offset}:{total}\b", status)
-        return self.expect(matches, f"{mode} at {offset}:{total}", allow_old_geometry)
+            return mode_matches and re.search(rf"\b{re.escape(expected)}\b", status)
+        return self.expect(matches, f"{mode} at {expected}", allow_old_geometry)
 
     def expect_warning(self, allow_old_geometry=False):
         def matches(frame):

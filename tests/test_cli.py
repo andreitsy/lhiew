@@ -230,7 +230,9 @@ class ViewingTests(CliTestCase):
             sparse.seek(0x100000010)
             sparse.write(b"END!")
         self.assertTrue(self.lines("hex", path, "--offset", "0x100000010")[0]
-                        .startswith("100000010  45 4e 44 21 "))
+                        .startswith("00000010  45 4e 44 21 "))
+        self.assertTrue(self.lines("hex", path, "--width", 90, "--offset", "0x100000010")[0]
+                        .startswith("1'00000010  45 4e 44 21 "))
         found = self.json("search", path, "--text", "END!", "--backward", "--count", 1)
         self.assertEqual(found["rows"][0]["offset"], "0x100000010")
 

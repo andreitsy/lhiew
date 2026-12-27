@@ -212,8 +212,9 @@ static void append_line(append_buffer *ab, const char *text, size_t width) {
 }
 
 void executable_draw_row(append_buffer *ab, const executableRow *row, size_t width) {
-    char line[640];
-    snprintf(line, sizeof(line), "%0*zx %s", (int)editor_offset_width(), row->offset, row->label);
+    char offset[24], line[640];
+    editor_format_offset(offset, sizeof(offset), row->offset, 0);
+    snprintf(line, sizeof(line), "%s %s", offset, row->label);
     append_line(ab, line, width);
 }
 
