@@ -21,6 +21,7 @@
 #include <fcntl.h>
 #include <stdarg.h>
 #include <string.h>
+#include <strings.h>
 #include <unistd.h>
 
 /* This module only reads arguments and prints. Commands do what the viewer does
@@ -39,7 +40,7 @@
 enum { CLI_OK = 0, CLI_NO_MATCH = 1, CLI_ERROR = 2 };
 
 typedef enum cliArgument {
-    OPT_OFFSET = 0, OPT_AROUND, OPT_COUNT, OPT_ARCH, OPT_BASE, OPT_WIDTH, OPT_HEX, OPT_TEXT,
+    OPT_OFFSET = 0, OPT_AROUND, OPT_COUNT, OPT_ARCH, OPT_BASE, OPT_SYNTAX, OPT_WIDTH, OPT_HEX, OPT_TEXT,
     OPT_BACKWARD, OPT_NAME, OPT_ORDINAL, OPT_EXPR, OPT_PROGRAM, OPT_SCRIPT, OPT_XOR,
     OPT_OUTPUT, OPT_DEST_OFFSET, OPT_NOP, OPT_RANDOM,
     OPT_MIN_LEN, OPT_FILTER, OPT_UTF16,
@@ -59,6 +60,7 @@ static const cliOption option_table[OPT_LIMIT] = {
     [OPT_COUNT] = {"--count", "N", "Bytes, instructions or matches to show"},
     [OPT_ARCH] = {"--arch", "ID", "Decode for this architecture, not the detected one"},
     [OPT_BASE] = {"--base", "ADDR", "Rebase disassembly addresses (hex or *ADDR for cursor)"},
+    [OPT_SYNTAX] = {"--syntax", "STYLE", "x86 disassembly syntax: att (default) or intel"},
     [OPT_WIDTH] = {"--width", "N", "Terminal width in columns, or unit width (1, 2, 4, 8) for crypt"},
     [OPT_HEX] = {"--hex", "BYTES", "Hexadecimal byte pairs, such as \"de ad be ef\""},
     [OPT_TEXT] = {"--text", "TEXT", "The bytes of TEXT, without escape sequences"},
@@ -884,7 +886,7 @@ static const cliCommand commands[] = {
     {"text", run_bytes, TEXT_MODE, LISTING, 1024,
      "Show bytes as text"},
     {"disasm", run_disasm, DISASSEMBLER_MODE,
-     LISTING | BIT(OPT_AROUND) | BIT(OPT_ARCH) | BIT(OPT_BASE), 32,
+     LISTING | BIT(OPT_AROUND) | BIT(OPT_ARCH) | BIT(OPT_BASE) | BIT(OPT_SYNTAX), 32,
      "Show instructions, by default from the entry point"},
     {"search", run_search, HEX_MODE,
      LISTING | BIT(OPT_HEX) | BIT(OPT_TEXT) | BIT(OPT_BACKWARD), 100,
@@ -1052,7 +1054,18 @@ static int open_view(const cliOptions *options, const char *file) {
         report("unknown architecture '%s'; 'lhiew help' lists the IDs", architecture);
         return 0;
     }
+    int intel_syntax = 0;
+    const char *syntax = options->values[OPT_SYNTAX];
+    if (syntax) {
+        if (!strcasecmp(syntax, "intel")) {
+            intel_syntax = 1;
+        } else if (strcasecmp(syntax, "att")) {
+            report("unknown syntax '%s'; use att or intel", syntax);
+            return 0;
+        }
+    }
     init_editor(24, width);
+    global_cfg.intel_syntax = intel_syntax;
     if (!open_file(file)) {
         report("cannot open '%s': %s", file,
                errno == EINVAL ? "Not a regular file" : strerror(errno));

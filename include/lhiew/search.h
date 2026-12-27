@@ -30,5 +30,8 @@ void search_keypress(int key);
 int  search_repeat_start(int backward, size_t *from);
 /* Repeat the stored pattern from the cursor. Nonzero when the cursor moved. */
 int  search_repeat(int backward);
+/* Scan from cur_byte in the given direction for the first byte != file_byte(cur_byte)
+   and move cur_byte there. Nonzero when found. */
+int  search_find_other_byte(int backward);
 void search_draw_prompt(append_buffer *ab);
 const char *search_prompt_message(void);

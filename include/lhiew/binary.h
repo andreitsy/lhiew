@@ -60,4 +60,6 @@ int binary_region_at(byteSource *file, const binaryInfo *info,
                      size_t offset, binaryRegion *region);
 int binary_address_to_offset(byteSource *file, const binaryInfo *info,
                              uint64_t address, size_t *offset);
+int binary_offset_for_address(byteSource *file, const binaryInfo *info,
+                              uint64_t address, size_t *offset);
 const char *binary_format_name(binaryFormat format);

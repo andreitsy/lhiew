@@ -471,7 +471,7 @@ static void test_rows_highlight_only_the_given_cursor(void) {
     global_cfg.cur_screencols = 8;
     /* The view's own cursor must not leak into a row drawn without one. */
     global_cfg.cur_byte = 5;
-    const disassemblerRow instruction = {5, 7, 5, "nop"};
+    const disassemblerRow instruction = {.start_byte = 5, .end_byte = 7, .address = 5, .diss_str = "nop"};
     append_buffer ab = ABUF_INIT;
     draw_hex_at(&ab, 5, 3, NO_CURSOR);
     draw_instruction(&ab, &instruction, NO_CURSOR);
@@ -569,7 +569,12 @@ static void test_offset_formatting_above_four_gib(void) {
     free(plain);
     free_append_buffer(&ab);
 
-    const disassemblerRow row = {large_offset, large_offset + 1, (uint64_t)large_offset, "nop"};
+    const disassemblerRow row = {
+        .start_byte = large_offset,
+        .end_byte = large_offset + 1,
+        .address = (uint64_t)large_offset,
+        .diss_str = "nop",
+    };
     draw_instruction(&ab, &row, large_offset);
     plain = plain_output(&ab);
     ASSERT(strncmp(plain, "1'00000070  ", 12) == 0);

@@ -78,6 +78,9 @@ typedef struct disassemblerRow {
     size_t start_byte;
     size_t end_byte;
     uint64_t address;            /* Runtime address where mapped, else the offset. */
+    int    has_branch_target;
+    size_t branch_target;        /* File offset of direct branch target. */
+    char   jump_key;             /* One-touch jump key ('1'..'9', 'A'..'Z' excl. 'N'), or '\0'. */
     char   diss_str[DISASSEMBLED_BUFFER_SIZE];
 } disassemblerRow;
 
@@ -160,6 +163,11 @@ typedef struct editorConfig {
     size_t            strings_choice;
     size_t            strings_filter_length;
     char              strings_filter[STRINGS_FILTER_MAX];
+    int               intel_syntax;
+    int               pack_nops;
+    int               pack_int3;
+    int               disasm_sync_active;
+    size_t            disasm_sync_offset;
     time_t            statusmsg_time;
     FILE             *fp;
     char             *filename;

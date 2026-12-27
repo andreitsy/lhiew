@@ -214,8 +214,23 @@ void draw_instruction(append_buffer *ab, const disassemblerRow *row, size_t curs
     } else {
         styled = 0;
     }
-    append_clipped(ab, row->diss_str, strnlen(row->diss_str, sizeof(row->diss_str)),
-                   available, 1);
+    char tag[5] = {0};
+    size_t tag_len = 0;
+    if (cursor != NO_CURSOR && row->has_branch_target && row->jump_key) {
+        tag[0] = ' ';
+        tag[1] = '[';
+        tag[2] = row->jump_key;
+        tag[3] = ']';
+        tag_len = 4;
+    }
+    if (tag_len && available > tag_len + 1) {
+        append_clipped(ab, row->diss_str, strnlen(row->diss_str, sizeof(row->diss_str)),
+                       available - tag_len, 1);
+        append_to_buffer(ab, tag, tag_len);
+    } else {
+        append_clipped(ab, row->diss_str, strnlen(row->diss_str, sizeof(row->diss_str)),
+                       available, 1);
+    }
     if (styled)
         append_to_buffer(ab, "\x1b[m", 3);
 }

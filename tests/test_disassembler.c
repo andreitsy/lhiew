@@ -1,9 +1,11 @@
 #include "lhiew/types.h"
 #include "test_harness.h"
 #include "test_bytes.h"
+#include "lhiew/append_buffer.h"
 #include "lhiew/disassembler.h"
 #include "lhiew/editor.h"
 #include "lhiew/architecture.h"
+#include "lhiew/render.h"
 
 static void setup_with_bytes(const uint8_t *data, size_t len) {
     RESET_GLOBAL_CFG();
@@ -372,6 +374,201 @@ static void test_disassemble_respects_nested_section_mapping(void) {
     }
 }
 
+static void test_disassemble_intel_vs_att_syntax(void) {
+    /* mov eax, 0x3c (Intel) / mov $0x3C, %eax (AT&T) */
+    const uint8_t code[] = {0xb8, 0x3c, 0x00, 0x00, 0x00, 0xc3};
+    setup_with_bytes(code, sizeof(code));
+
+    ASSERT_EQ(global_cfg.intel_syntax, 0);
+    ASSERT_EQ(disassemble_block(0), EXIT_SUCCESS);
+    ASSERT(strstr(global_cfg.disassembler_buffer[0].diss_str, "%eax") != NULL);
+    ASSERT(strstr(global_cfg.disassembler_buffer[0].diss_str, "$0x3C") != NULL);
+
+    disassembler_toggle_syntax();
+    ASSERT_EQ(global_cfg.intel_syntax, 1);
+    ASSERT_EQ(disassemble_block(0), EXIT_SUCCESS);
+    ASSERT(strstr(global_cfg.disassembler_buffer[0].diss_str, "eax") != NULL);
+    ASSERT(strstr(global_cfg.disassembler_buffer[0].diss_str, "%eax") == NULL);
+    ASSERT(strstr(global_cfg.disassembler_buffer[0].diss_str, "$") == NULL);
+
+    disassembler_toggle_syntax();
+    ASSERT_EQ(global_cfg.intel_syntax, 0);
+    ASSERT_EQ(disassemble_block(0), EXIT_SUCCESS);
+    ASSERT(strstr(global_cfg.disassembler_buffer[0].diss_str, "%eax") != NULL);
+
+    teardown();
+}
+
+static void test_disassemble_forced_resync(void) {
+    /* 10-byte movabs $0x9090909090909090, %rax followed by ret */
+    const uint8_t code[] = {0x48, 0xb8, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0xc3};
+    setup_with_bytes(code, sizeof(code));
+
+    /* Without resync, cur_byte = 2 sits inside the 0..10 movabs instruction. */
+    ASSERT_EQ(disassemble_block(2), EXIT_SUCCESS);
+    ASSERT_EQ(global_cfg.disassembler_buffer[0].start_byte, (size_t)0);
+    ASSERT_EQ(global_cfg.disassembler_buffer[0].end_byte, (size_t)10);
+
+    /* Forced resync at offset 2 anchors decoding cleanly at byte 2 (nop). */
+    disassembler_force_resync(2);
+    ASSERT_EQ(global_cfg.disasm_sync_active, 1);
+    ASSERT_EQ(global_cfg.disasm_sync_offset, (size_t)2);
+    ASSERT_EQ(disassemble_block(2), EXIT_SUCCESS);
+    size_t row = 0;
+    while (row < global_cfg.screenrows &&
+           !(global_cfg.disassembler_buffer[row].start_byte <= 2 &&
+             2 < global_cfg.disassembler_buffer[row].end_byte))
+        ++row;
+    ASSERT(row < global_cfg.screenrows);
+    ASSERT_EQ(global_cfg.disassembler_buffer[row].start_byte, (size_t)2);
+    ASSERT_EQ(global_cfg.disassembler_buffer[row].end_byte, (size_t)3);
+    ASSERT(strstr(global_cfg.disassembler_buffer[row].diss_str, "nop") != NULL);
+
+    /* Navigating away clears the forced resync anchor. */
+    ASSERT_EQ(disassemble_block(0), EXIT_SUCCESS);
+    ASSERT_EQ(global_cfg.disasm_sync_active, 0);
+
+    teardown();
+}
+
+static void test_disassemble_pack_nops_and_int3(void) {
+    uint8_t code[27];
+    memset(code, 0x90, 16);        /* 0..16: 16 NOPs */
+    memset(code + 16, 0xCC, 8);    /* 16..24: 8 INT3s */
+    code[24] = 0xC3;               /* 24..25: ret */
+    code[25] = 0x90;               /* 25..26: single nop */
+    code[26] = 0xCC;               /* 26..27: single int3 */
+    setup_with_bytes(code, sizeof(code));
+    global_cfg.pack_nops = 1;
+    global_cfg.pack_int3 = 1;
+
+    ASSERT_EQ(disassemble_block(0), EXIT_SUCCESS);
+    ASSERT_EQ(global_cfg.disassembler_buffer[0].start_byte, (size_t)0);
+    ASSERT_EQ(global_cfg.disassembler_buffer[0].end_byte, (size_t)16);
+    ASSERT_STR_EQ(global_cfg.disassembler_buffer[0].diss_str, "nop (x16)");
+
+    ASSERT_EQ(global_cfg.disassembler_buffer[1].start_byte, (size_t)16);
+    ASSERT_EQ(global_cfg.disassembler_buffer[1].end_byte, (size_t)24);
+    ASSERT_STR_EQ(global_cfg.disassembler_buffer[1].diss_str, "int3 (x8)");
+
+    ASSERT_EQ(global_cfg.disassembler_buffer[2].start_byte, (size_t)24);
+    ASSERT_EQ(global_cfg.disassembler_buffer[2].end_byte, (size_t)25);
+    ASSERT(strstr(global_cfg.disassembler_buffer[2].diss_str, "ret") != NULL);
+
+    /* Single NOP / INT3 are not collapsed with (x1). */
+    ASSERT_EQ(global_cfg.disassembler_buffer[3].start_byte, (size_t)25);
+    ASSERT_EQ(global_cfg.disassembler_buffer[3].end_byte, (size_t)26);
+    ASSERT_STR_EQ(global_cfg.disassembler_buffer[3].diss_str, "nop");
+
+    ASSERT_EQ(global_cfg.disassembler_buffer[4].start_byte, (size_t)26);
+    ASSERT_EQ(global_cfg.disassembler_buffer[4].end_byte, (size_t)27);
+    ASSERT_STR_EQ(global_cfg.disassembler_buffer[4].diss_str, "int3");
+
+    teardown();
+}
+
+static void test_disassemble_direct_branch_x86_and_jump_stack(void) {
+    /* 0x00: e8 07 00 00 00  call +7 -> target 0x0c (valid)
+       0x05: eb 06           jmp +6  -> target 0x0d (valid)
+       0x07: e9 00 10 00 00  jmp +0x1000 -> out of file (no target)
+       0x0c: 90              nop
+       0x0d: c3              ret */
+    const uint8_t code[] = {
+        0xe8, 0x07, 0x00, 0x00, 0x00,
+        0xeb, 0x06,
+        0xe9, 0x00, 0x10, 0x00, 0x00,
+        0x90,
+        0xc3,
+    };
+    setup_with_bytes(code, sizeof(code));
+    global_cfg.mode = DISASSEMBLER_MODE;
+    global_cfg.cur_byte = 0;
+
+    ASSERT_EQ(disassemble_block(0), EXIT_SUCCESS);
+    ASSERT_EQ(global_cfg.disassembler_buffer[0].has_branch_target, 1);
+    ASSERT_EQ(global_cfg.disassembler_buffer[0].branch_target, (size_t)0x0c);
+    ASSERT_EQ(global_cfg.disassembler_buffer[0].jump_key, '1');
+
+    ASSERT_EQ(global_cfg.disassembler_buffer[1].has_branch_target, 1);
+    ASSERT_EQ(global_cfg.disassembler_buffer[1].branch_target, (size_t)0x0d);
+    ASSERT_EQ(global_cfg.disassembler_buffer[1].jump_key, '2');
+
+    /* Out-of-file jump has no target or jump key. */
+    ASSERT_EQ(global_cfg.disassembler_buffer[2].has_branch_target, 0);
+    ASSERT_EQ(global_cfg.disassembler_buffer[2].jump_key, '\0');
+
+    /* Rendering shows [1] only when cursor != NO_CURSOR. */
+    append_buffer ab_ui = ABUF_INIT;
+    draw_instruction(&ab_ui, &global_cfg.disassembler_buffer[0], 0);
+    append_to_buffer(&ab_ui, "", 1);
+    ASSERT(ab_ui.buffer != NULL && strstr(ab_ui.buffer, " [1]") != NULL);
+    free_append_buffer(&ab_ui);
+
+    append_buffer ab_cli = ABUF_INIT;
+    draw_instruction(&ab_cli, &global_cfg.disassembler_buffer[0], NO_CURSOR);
+    append_to_buffer(&ab_cli, "", 1);
+    ASSERT(ab_cli.buffer != NULL && strstr(ab_cli.buffer, "[1]") == NULL);
+    free_append_buffer(&ab_cli);
+
+    /* One-touch follow and undo stack. */
+    ASSERT(disassembler_jump_follow('1'));
+    ASSERT_EQ(global_cfg.cur_byte, (size_t)0x0c);
+    ASSERT_EQ(global_cfg.jump_stack_count, (size_t)1);
+
+    ASSERT(disassembler_jump_back());
+    ASSERT_EQ(global_cfg.cur_byte, (size_t)0);
+    ASSERT_EQ(global_cfg.jump_stack_count, (size_t)0);
+    ASSERT(!disassembler_jump_back());
+
+    teardown();
+}
+
+static void test_disassemble_direct_branch_arm_aarch64_riscv(void) {
+    /* AArch64: 0x00: bl +8 (0x94000002), 0x04: nop (0xd503201f), 0x08: ret (0xd65f03c0) */
+    const uint8_t aarch64_code[] = {
+        0x02, 0x00, 0x00, 0x94,
+        0x1f, 0x20, 0x03, 0xd5,
+        0xc0, 0x03, 0x5f, 0xd6,
+    };
+    setup_with_bytes(aarch64_code, sizeof(aarch64_code));
+    global_cfg.architecture = ARCH_AARCH64;
+    ASSERT_EQ(disassemble_block(0), EXIT_SUCCESS);
+    ASSERT_EQ(global_cfg.disassembler_buffer[0].has_branch_target, 1);
+    ASSERT_EQ(global_cfg.disassembler_buffer[0].branch_target, (size_t)8);
+    ASSERT_EQ(global_cfg.disassembler_buffer[0].jump_key, '1');
+    teardown();
+
+    /* ARM LE: 0x00: b +8 (0xea000000 -> PC+8 = 8), 0x04: nop, 0x08: nop */
+    const uint8_t arm_code[] = {
+        0x00, 0x00, 0x00, 0xea,
+        0x00, 0xf0, 0x20, 0xe3,
+        0x00, 0xf0, 0x20, 0xe3,
+    };
+    setup_with_bytes(arm_code, sizeof(arm_code));
+    global_cfg.architecture = ARCH_ARM;
+    ASSERT_EQ(disassemble_block(0), EXIT_SUCCESS);
+    ASSERT_EQ(global_cfg.disassembler_buffer[0].has_branch_target, 1);
+    ASSERT_EQ(global_cfg.disassembler_buffer[0].branch_target, (size_t)8);
+    ASSERT_EQ(global_cfg.disassembler_buffer[0].jump_key, '1');
+    teardown();
+
+    /* RISC-V64: 0x00: jal x0, +8 (0x0080006f), 0x04: nop (0x00000013), 0x08: ret (0x00008067) */
+    const uint8_t riscv_code[] = {
+        0x6f, 0x00, 0x80, 0x00,
+        0x13, 0x00, 0x00, 0x00,
+        0x67, 0x80, 0x00, 0x00,
+    };
+    setup_with_bytes(riscv_code, sizeof(riscv_code));
+    global_cfg.architecture = ARCH_RISCV64;
+    ASSERT_EQ(disassemble_block(0), EXIT_SUCCESS);
+    ASSERT_EQ(global_cfg.disassembler_buffer[0].has_branch_target, 1);
+    ASSERT_EQ(global_cfg.disassembler_buffer[0].branch_target, (size_t)8);
+    ASSERT_EQ(global_cfg.disassembler_buffer[0].jump_key, '1');
+    /* ret (jalr x0, x1, 0) is indirect, must not get a direct branch target. */
+    ASSERT_EQ(global_cfg.disassembler_buffer[2].has_branch_target, 0);
+    teardown();
+}
+
 int main(void) {
     printf("test_disassembler:\n");
     RUN_TEST(test_disassemble_nops);
@@ -393,5 +590,10 @@ int main(void) {
     RUN_TEST(test_disassemble_without_visible_rows_or_buffer);
     RUN_TEST(test_free_disassembler_buffer_null_safe);
     RUN_TEST(test_disassemble_respects_nested_section_mapping);
+    RUN_TEST(test_disassemble_intel_vs_att_syntax);
+    RUN_TEST(test_disassemble_forced_resync);
+    RUN_TEST(test_disassemble_pack_nops_and_int3);
+    RUN_TEST(test_disassemble_direct_branch_x86_and_jump_stack);
+    RUN_TEST(test_disassemble_direct_branch_arm_aarch64_riscv);
     TEST_REPORT();
 }

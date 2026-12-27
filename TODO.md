@@ -84,18 +84,16 @@ Block marking is LHiew's largest workflow prerequisite: it gates block export/im
 
 ## 4. Disassembler Navigation, Analysis & Inline Assembler
 
-- [ ] **One-touch direct & indirect branch following (`1`–`9`, `A`–`Z`, `BkSp`)**
-  - *Gap:* LHiew prints branch destination addresses in operand text, but the user must manually compute the file offset and type `F5`.
-  - *Requirement:* Inspect decoded control-flow instructions currently on screen:
-    - For direct `call`/`jmp`/conditional branches whose target maps into the file, assign a jump tag from a configurable `jumpTable` (default `1`..`9`, `A`..`Z`) rendered alongside the instruction. Pressing that key jumps straight to the target and pushes the caller onto a return stack (`0` / `BkSp` undoes the jump).
-    - **Offset-based indirect calls/jumps (Hiew 7.00+):** For memory-indirect transfers (e.g., RIP-relative or absolute `[addr]` pointers into IAT/GOT/vtables), read the pointer slot when mapped; if its target value resolves to a valid VA in the binary, annotate `;.target_va --- (N)` and bind jump tag `N` to follow it in one keypress.
+- [x] **One-touch direct branch following (`1`–`9`, `A`–`M`, `O`–`Z`, `0` / `BkSp`)**
+  - *Done:* Decoded direct `call`/`jmp`/branch targets for x86, ARM, Thumb, AArch64, and RISC-V are mapped to file offsets, assigned sequential keys from `1`–`9` and `A`–`Z` (excluding `N`, reserved for backward search), rendered as `[1]`..`[Z]` in Disassembler view, and followed in one keypress with a 64-entry return stack (`0` / `BkSp` undoes the jump).
+  - *Remaining:* Offset-based indirect calls/jumps (Hiew 7.00+ memory-indirect `[addr]` pointer dereferencing into IAT/GOT/vtables with `;.target_va --- (N)` annotation) and configurable `jumpTable`.
 - [ ] **Go to pointer under cursor (`GoCurs` / `JumpUnderCursor`)**
   - *Requirement:* Read a 32-bit or 64-bit pointer at `cur_byte` (using container pointer width, or 32-bit fallback on raw files per Hiew 8.74), map VA-to-offset if applicable, and jump there with return-stack support.
 - [ ] **Cross-references (`F6` / `Ctrl-F6` `Refer`) and pointer table view (`OffTbl`)**
   - *Requirement:* Scan executable code (and named data items, per Hiew 8.65) for direct branches, RIP-relative displacements, and pointer-sized references targeting the current address. Present matches in a navigable `Refer` menu (Hiew 8.73) with `Escape` cancellation and `Ctrl-F6` repeat. Add an `OffTbl` view resolving pointer arrays against user names, exports, imports, and strings (Hiew 8.66).
-- [ ] **x86 Intel syntax support & disassembly display toggles**
-  - *Gap:* `src/disassembler.c` hardcodes `ZYDIS_FORMATTER_STYLE_ATT`.
-  - *Requirement:* Add an Intel/AT&T syntax toggle (and CLI `--syntax intel|att`), forced instruction resynchronization at `cur_byte` (`/`), 1-byte/instruction data-step toggle (`Alt-F9`), `PackNops` / `PackInt3` collapsing of consecutive `nop` / `int3` padding runs, `Ctrl-F7` `FindOtherByte` (skip runs of identical filler bytes in the active search direction), and `$` to copy the current offset/address to the clipboard.
+- [x] **x86 Intel syntax support & disassembly display toggles**
+  - *Done:* Added `intel_syntax` toggle (`i` in Disassembler mode, `--syntax intel|att` in `lhiew disasm`), forced instruction resynchronization at `cur_byte` (`/`), `PackNops` / `PackInt3` collapsing of consecutive `nop` (`0x90`) / `int3` (`0xCC`) runs, and `Ctrl-F7` `FindOtherByte` (`search_find_other_byte`) skipping identical filler bytes in the active search direction.
+  - *Remaining:* 1-byte/instruction data-step toggle (`Alt-F9`) and `$` to copy the current offset/address to the clipboard.
 - [ ] **Inline x86-16/32/64 & AVX assembler (`F3` in Disassembler mode)**
   - *Gap:* `ZYDIS_FEATURE_ENCODER` is disabled in `CMakeLists.txt`, and LHiew has no assembly parser.
   - *Requirement:* Enable `ZYDIS_FEATURE_ENCODER` and implement an assembly instruction parser and expression evaluator for inline code patching (plus `lhiew patch --asm "..."`):

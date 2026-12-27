@@ -174,6 +174,88 @@ int search_repeat(int backward) {
     return search_run(from, backward);
 }
 
+static int find_other_in_source(byteSource *file, uint8_t target, size_t from,
+                                int backward, size_t *found, uint8_t *found_byte) {
+    static uint8_t block[SEARCH_BLOCK];
+    if (!file || !found || !file->size || from >= file->size)
+        return 0;
+    size_t starts = SEARCH_FIRST_BLOCK;
+    for (;;) {
+        size_t begin = !backward ? from : from < starts ? 0 : from - starts + 1;
+        size_t end = backward ? from : (file->size - 1) - begin < starts ? file->size - 1
+                                                                          : begin + starts - 1;
+        size_t size = end - begin + 1;
+        if (!source_read(file, begin, block, size)) {
+            if (starts == 1)
+                return 0;
+            starts /= 2;
+            continue;
+        }
+        if (backward) {
+            for (size_t i = size; i--;) {
+                if (block[i] != target) {
+                    *found = begin + i;
+                    *found_byte = block[i];
+                    return 1;
+                }
+            }
+            if (!begin)
+                return 0;
+            from = begin - 1;
+        } else {
+            for (size_t i = 0; i < size; ++i) {
+                if (block[i] != target) {
+                    *found = begin + i;
+                    *found_byte = block[i];
+                    return 1;
+                }
+            }
+            if (end == file->size - 1)
+                return 0;
+            from = end + 1;
+        }
+        if (!file->failed && starts < SEARCH_BLOCK)
+            starts *= 2;
+    }
+}
+
+int search_find_other_byte(int backward) {
+    global_cfg.search_backward = backward != 0;
+    if (global_cfg.editing && !hex_edit_check_file())
+        return 0;
+    if (!global_cfg.num_bytes || global_cfg.cur_byte >= global_cfg.num_bytes) {
+        editor_set_status_message("No byte at cursor");
+        return 0;
+    }
+    byteSource file = file_source();
+    uint8_t current = 0;
+    if (!source_read(&file, global_cfg.cur_byte, &current, 1)) {
+        file_report_error();
+        return 0;
+    }
+    size_t from = 0;
+    if (!search_repeat_start(backward, &from) || from >= global_cfg.num_bytes) {
+        editor_set_status_message("No byte != %02x %s offset %zx", current,
+                                  backward ? "before" : "after", global_cfg.cur_byte);
+        return 0;
+    }
+    size_t found = 0;
+    uint8_t other = 0;
+    if (!find_other_in_source(&file, current, from, backward, &found, &other)) {
+        if (file.failed && file_report_error())
+            return 0;
+        editor_set_status_message("No byte != %02x %s offset %zx", current,
+                                  backward ? "before" : "after", global_cfg.cur_byte);
+        return 0;
+    }
+    if (file.failed)
+        file_refresh();
+    global_cfg.cur_byte = found;
+    switch_mode();
+    editor_set_status_message("Found byte %02x (!= %02x) at %zx", other, current, found);
+    return 1;
+}
+
 void search_keypress(int key) {
     if (key == '\x1b') {
         global_cfg.search_prompt = 0;

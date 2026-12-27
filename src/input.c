@@ -473,6 +473,9 @@ static void edit_keypress(int key) {
         case SHIFT_F7:
             search_repeat(global_cfg.search_backward);
             return;
+        case CTRL_F7:
+            search_find_other_byte(global_cfg.search_backward);
+            return;
         case F8_KEY:
             executable_browser_open();
             return;
@@ -648,6 +651,23 @@ void editor_process_keypress(void) {
         case SHIFT_F7:
             search_repeat(global_cfg.search_backward);
             break;
+        case CTRL_F7:
+            search_find_other_byte(global_cfg.search_backward);
+            break;
+        case 'i':
+            if (global_cfg.mode == DISASSEMBLER_MODE)
+                disassembler_toggle_syntax();
+            break;
+        case '/':
+            if (global_cfg.mode == DISASSEMBLER_MODE)
+                disassembler_force_resync(global_cfg.cur_byte);
+            break;
+        case '0':
+        case 127:
+        case CTRL_KEY('h'):
+            if (global_cfg.mode == DISASSEMBLER_MODE)
+                disassembler_jump_back();
+            break;
         case 'n':
             search_repeat(0);
             break;
@@ -766,6 +786,12 @@ void editor_process_keypress(void) {
         case 'k':
         case 'j':
             editor_move_cursor(c);
+            break;
+        default:
+            if (global_cfg.mode == DISASSEMBLER_MODE &&
+                ((c >= '1' && c <= '9') ||
+                 (c >= 'A' && c <= 'Z' && c != 'N')))
+                disassembler_jump_follow((char)c);
             break;
     }
 }

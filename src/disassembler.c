@@ -1,7 +1,9 @@
 #include "lhiew/types.h"
 #include "lhiew/disassembler.h"
 #include "lhiew/architecture.h"
+#include "lhiew/editor.h"
 #include "lhiew/file_buffer.h"
+#include "lhiew/render.h"
 #include "lhiew/terminal.h"
 
 #include <stdio.h>
@@ -40,9 +42,12 @@ static int decoder_init(instructionDecoder *decoder) {
         };
         if ((unsigned)global_cfg.disassembler_mode >= sizeof(modes) / sizeof(modes[0]))
             return 0;
+        ZydisFormatterStyle style = global_cfg.intel_syntax
+            ? ZYDIS_FORMATTER_STYLE_INTEL
+            : ZYDIS_FORMATTER_STYLE_ATT;
         if (!ZYAN_SUCCESS(ZydisDecoderInit(&decoder->zydis,
                          modes[global_cfg.disassembler_mode], widths[global_cfg.disassembler_mode])) ||
-            !ZYAN_SUCCESS(ZydisFormatterInit(&decoder->formatter, ZYDIS_FORMATTER_STYLE_ATT)))
+            !ZYAN_SUCCESS(ZydisFormatterInit(&decoder->formatter, style)))
             return 0;
     } else {
         cs_arch arch;
@@ -72,6 +77,11 @@ static int decoder_init(instructionDecoder *decoder) {
         }
         if (cs_open(arch, mode, &decoder->capstone) != CS_ERR_OK)
             return 0;
+        if (global_cfg.architecture == ARCH_ARM || global_cfg.architecture == ARCH_THUMB ||
+            global_cfg.architecture == ARCH_AARCH64 || global_cfg.architecture == ARCH_RISCV32 ||
+            global_cfg.architecture == ARCH_RISCV64) {
+            (void)cs_option(decoder->capstone, CS_OPT_DETAIL, CS_OPT_ON);
+        }
         decoder->instruction = cs_malloc(decoder->capstone);
         if (!decoder->instruction) {
             cs_close(&decoder->capstone);
@@ -89,16 +99,90 @@ static void decoder_free(instructionDecoder *decoder) {
         cs_close(&decoder->capstone);
 }
 
+static size_t count_packed_run(size_t offset, size_t limit_len, uint8_t target) {
+    uint8_t chunk[256];
+    size_t count = 0;
+    while (count < limit_len) {
+        size_t want = limit_len - count;
+        if (want > sizeof(chunk))
+            want = sizeof(chunk);
+        if (!file_read(offset + count, chunk, want))
+            break;
+        size_t i = 0;
+        while (i < want && chunk[i] == target)
+            ++i;
+        count += i;
+        if (i < want)
+            break;
+    }
+    return count;
+}
+
+static void extract_capstone_branch(const instructionDecoder *decoder, disassemblerRow *row) {
+    const cs_insn *insn = decoder->instruction;
+    if (!insn || !insn->detail)
+        return;
+    if (!cs_insn_group(decoder->capstone, insn, CS_GRP_JUMP) &&
+        !cs_insn_group(decoder->capstone, insn, CS_GRP_CALL) &&
+        !cs_insn_group(decoder->capstone, insn, CS_GRP_BRANCH_RELATIVE))
+        return;
+
+    int found = 0;
+    uint64_t target_addr = 0;
+    if (global_cfg.architecture == ARCH_ARM || global_cfg.architecture == ARCH_THUMB) {
+        const cs_arm *arm = &insn->detail->arm;
+        for (uint8_t i = 0; i < arm->op_count; ++i) {
+            if (arm->operands[i].type == ARM_OP_IMM) {
+                target_addr = (uint32_t)arm->operands[i].imm;
+                found = 1;
+            }
+        }
+        if (found && global_cfg.architecture == ARCH_THUMB)
+            target_addr &= ~(uint64_t)1;
+    } else if (global_cfg.architecture == ARCH_AARCH64) {
+        const cs_arm64 *arm64 = &insn->detail->arm64;
+        for (uint8_t i = 0; i < arm64->op_count; ++i) {
+            if (arm64->operands[i].type == ARM64_OP_IMM) {
+                target_addr = (uint64_t)arm64->operands[i].imm;
+                found = 1;
+            }
+        }
+    } else if (global_cfg.architecture == ARCH_RISCV32 ||
+               global_cfg.architecture == ARCH_RISCV64) {
+        if (insn->id == RISCV_INS_JALR || insn->id == RISCV_INS_C_JR ||
+            insn->id == RISCV_INS_C_JALR)
+            return;
+        const cs_riscv *riscv = &insn->detail->riscv;
+        for (uint8_t i = 0; i < riscv->op_count; ++i) {
+            if (riscv->operands[i].type == RISCV_OP_IMM) {
+                target_addr = row->address + (uint64_t)riscv->operands[i].imm;
+                if (global_cfg.architecture == ARCH_RISCV32)
+                    target_addr &= UINT32_MAX;
+                found = 1;
+            }
+        }
+    }
+
+    size_t target_offset = 0;
+    if (found && architecture_address_to_offset(target_addr, &target_offset)) {
+        row->has_branch_target = 1;
+        row->branch_target = target_offset;
+    }
+}
+
 static size_t decode_instruction(instructionDecoder *decoder, size_t offset,
                                  size_t anchor, disassemblerRow *row) {
     char *text = row->diss_str;
-    size_t length = global_cfg.num_bytes - offset;
-    if (offset < anchor && anchor - offset < length)
-        length = anchor - offset;
+    row->has_branch_target = 0;
+    row->branch_target = 0;
+    row->jump_key = '\0';
+    size_t limit_len = global_cfg.num_bytes - offset;
+    if (offset < anchor && anchor - offset < limit_len)
+        limit_len = anchor - offset;
     const binaryInfo *info = decoder->info;
     if (info && info->has_entry && offset < info->entry_offset &&
-        info->entry_offset - offset < length)
-        length = info->entry_offset - offset;
+        info->entry_offset - offset < limit_len)
+        limit_len = info->entry_offset - offset;
     /* A section can start inside a broader mapped segment. Resolve each row
        so it gets the tighter boundary and its own runtime address. */
     binaryRegion region;
@@ -106,12 +190,13 @@ static size_t decode_instruction(instructionDecoder *decoder, size_t offset,
     if (architecture_region(offset, &region)) {
         size_t within = offset - region.offset;
         address = region.address + within;
-        if (region.size - within < length)
-            length = region.size - within;
+        if (region.size - within < limit_len)
+            limit_len = region.size - within;
     }
     if (global_cfg.has_rebase)
         address += (uint64_t)global_cfg.rebase_delta;
     row->address = address;
+    size_t length = limit_len;
     uint8_t code[MAX_INSTRUCTION_BYTES];
     if (length > sizeof(code))
         length = sizeof(code);
@@ -119,6 +204,15 @@ static size_t decode_instruction(instructionDecoder *decoder, size_t offset,
         goto invalid;
 
     if (global_cfg.architecture == ARCH_X86) {
+        if ((global_cfg.pack_nops && code[0] == 0x90) ||
+            (global_cfg.pack_int3 && code[0] == 0xCC)) {
+            size_t run = count_packed_run(offset, limit_len, code[0]);
+            if (run > 1) {
+                snprintf(text, DISASSEMBLED_BUFFER_SIZE, "%s (x%zu)",
+                         code[0] == 0x90 ? "nop" : "int3", run);
+                return run;
+            }
+        }
         ZydisDecodedInstruction instruction;
         ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT];
         if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(&decoder->zydis, code,
@@ -128,6 +222,21 @@ static size_t decode_instruction(instructionDecoder *decoder, size_t offset,
                 &decoder->formatter, &instruction, operands, instruction.operand_count_visible,
                 text, DISASSEMBLED_BUFFER_SIZE, address, ZYAN_NULL)))
             goto invalid;
+        if ((instruction.meta.category == ZYDIS_CATEGORY_CALL ||
+             instruction.meta.category == ZYDIS_CATEGORY_COND_BR ||
+             instruction.meta.category == ZYDIS_CATEGORY_UNCOND_BR) &&
+            instruction.operand_count_visible > 0 &&
+            operands[0].type == ZYDIS_OPERAND_TYPE_IMMEDIATE &&
+            operands[0].imm.is_relative) {
+            ZyanU64 target_addr = 0;
+            size_t target_offset = 0;
+            if (ZYAN_SUCCESS(ZydisCalcAbsoluteAddress(&instruction, &operands[0],
+                                                      row->address, &target_addr)) &&
+                architecture_address_to_offset((uint64_t)target_addr, &target_offset)) {
+                row->has_branch_target = 1;
+                row->branch_target = target_offset;
+            }
+        }
         return instruction.length;
     }
 
@@ -138,6 +247,7 @@ static size_t decode_instruction(instructionDecoder *decoder, size_t offset,
         snprintf(text, DISASSEMBLED_BUFFER_SIZE, "%s%s%.94s",
                  decoder->instruction->mnemonic, decoder->instruction->op_str[0] ? " " : "",
                  decoder->instruction->op_str);
+        extract_capstone_branch(decoder, row);
         return decoder->instruction->size;
     }
 
@@ -194,6 +304,67 @@ void disassemble_from(size_t start, int (*visit)(const disassemblerRow *row, voi
     decoder_free(&decoder);
 }
 
+void disassembler_clear_cache(void) {
+    if (global_cfg.disassembler_buffer && global_cfg.screenrows) {
+        memset(global_cfg.disassembler_buffer, 0,
+               global_cfg.screenrows * sizeof(disassemblerRow));
+    }
+}
+
+void disassembler_toggle_syntax(void) {
+    global_cfg.intel_syntax = !global_cfg.intel_syntax;
+    disassembler_clear_cache();
+    editor_set_status_message("x86 syntax: %s", global_cfg.intel_syntax ? "Intel" : "AT&T");
+}
+
+void disassembler_force_resync(size_t offset) {
+    if (!global_cfg.num_bytes || offset >= global_cfg.num_bytes)
+        return;
+    global_cfg.disasm_sync_active = 1;
+    global_cfg.disasm_sync_offset = offset;
+    disassembler_clear_cache();
+    editor_set_status_message("Resynced at %zx", offset);
+}
+
+int disassembler_jump_follow(char key) {
+    if (!global_cfg.disassembler_buffer || !key)
+        return 0;
+    for (size_t i = 0; i < global_cfg.screenrows; ++i) {
+        const disassemblerRow *row = &global_cfg.disassembler_buffer[i];
+        if (row->start_byte < row->end_byte && row->has_branch_target &&
+            row->jump_key == key && row->branch_target < global_cfg.num_bytes) {
+            if (global_cfg.jump_stack_count >= JUMP_STACK_MAX) {
+                memmove(global_cfg.jump_stack, global_cfg.jump_stack + 1,
+                        (JUMP_STACK_MAX - 1) * sizeof(global_cfg.jump_stack[0]));
+                global_cfg.jump_stack_count = JUMP_STACK_MAX - 1;
+            }
+            global_cfg.jump_stack[global_cfg.jump_stack_count++] = global_cfg.cur_byte;
+            global_cfg.disasm_sync_active = 0;
+            global_cfg.cur_byte = row->branch_target;
+            switch_mode();
+            editor_set_status_message("Jumped [%c] to %zx (0/BkSp returns)",
+                                      key, row->branch_target);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int disassembler_jump_back(void) {
+    if (!global_cfg.jump_stack_count) {
+        editor_set_status_message("Jump stack is empty");
+        return 0;
+    }
+    size_t target = global_cfg.jump_stack[--global_cfg.jump_stack_count];
+    if (target > global_cfg.num_bytes)
+        target = global_cfg.num_bytes;
+    global_cfg.disasm_sync_active = 0;
+    global_cfg.cur_byte = target;
+    switch_mode();
+    editor_set_status_message("Returned to %zx", target);
+    return 1;
+}
+
 void free_disassembler_buffer(void) {
     free(global_cfg.disassembler_buffer);
     global_cfg.disassembler_buffer = NULL;
@@ -216,26 +387,36 @@ int disassemble_block(size_t cur_byte) {
         return EXIT_SUCCESS;
     }
 
+    int synced = 0;
+    if (global_cfg.disasm_sync_active) {
+        if (cur_byte == global_cfg.disasm_sync_offset)
+            synced = 1;
+        else
+            global_cfg.disasm_sync_active = 0;
+    }
+
     instructionDecoder decoder;
     if (!decoder_init(&decoder))
         die_safely("Failed to initialize disassembler");
     size_t context_rows = global_cfg.screenrows / 2;
     size_t read_offset = lookback_offset(&decoder, cur_byte, context_rows);
     /* Preserve known entry and cached instruction boundaries. */
-    size_t anchor = global_cfg.num_bytes;
-    const binaryInfo *info = decoder.info;
-    if (info && info->has_entry && read_offset <= info->entry_offset &&
-        info->entry_offset <= cur_byte)
-        anchor = info->entry_offset;
-    for (size_t row = 0; row < global_cfg.screenrows; ++row) {
-        const disassemblerRow *cached = &global_cfg.disassembler_buffer[row];
-        if (cached->start_byte <= cur_byte && read_offset < cached->end_byte &&
-            cached->start_byte < cached->end_byte && cached->end_byte <= global_cfg.num_bytes) {
-            if (cached->start_byte < anchor)
-                anchor = cached->start_byte;
-            if (read_offset > anchor)
-                read_offset = anchor;
-            break;
+    size_t anchor = synced ? cur_byte : global_cfg.num_bytes;
+    if (!synced) {
+        const binaryInfo *info = decoder.info;
+        if (info && info->has_entry && read_offset <= info->entry_offset &&
+            info->entry_offset <= cur_byte)
+            anchor = info->entry_offset;
+        for (size_t row = 0; row < global_cfg.screenrows; ++row) {
+            const disassemblerRow *cached = &global_cfg.disassembler_buffer[row];
+            if (cached->start_byte <= cur_byte && read_offset < cached->end_byte &&
+                cached->start_byte < cached->end_byte && cached->end_byte <= global_cfg.num_bytes) {
+                if (cached->start_byte < anchor)
+                    anchor = cached->start_byte;
+                if (read_offset > anchor)
+                    read_offset = anchor;
+                break;
+            }
         }
     }
 
@@ -261,5 +442,17 @@ int disassemble_block(size_t cur_byte) {
     while (read_offset < global_cfg.num_bytes && output_row < global_cfg.screenrows)
         decode_row(&decoder, &read_offset, anchor, &global_cfg.disassembler_buffer[output_row++]);
     decoder_free(&decoder);
+
+    /* Assign one-touch jump keys ('1'..'9', 'A'..'Z' excluding 'N') to visible branches. */
+    static const char jump_keys[] = "123456789ABCDEFGHIJKLMOPQRSTUVWXYZ";
+    size_t next_key = 0;
+    for (size_t i = 0; i < global_cfg.screenrows; ++i) {
+        disassemblerRow *row = &global_cfg.disassembler_buffer[i];
+        if (row->start_byte < row->end_byte && row->has_branch_target &&
+            next_key < sizeof(jump_keys) - 1)
+            row->jump_key = jump_keys[next_key++];
+        else
+            row->jump_key = '\0';
+    }
     return EXIT_SUCCESS;
 }

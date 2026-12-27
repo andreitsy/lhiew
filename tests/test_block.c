@@ -313,8 +313,8 @@ static void test_render_hex_disasm_and_status_bar(void) {
     free_append_buffer(&ab);
 
     /* Disassembler row: overlapping instruction is highlighted */
-    const disassemblerRow insn_in = {2, 3, 2, "nop"};
-    const disassemblerRow insn_out = {0, 1, 0, "nop"};
+    const disassemblerRow insn_in = {.start_byte = 2, .end_byte = 3, .address = 2, .diss_str = "nop"};
+    const disassemblerRow insn_out = {.start_byte = 0, .end_byte = 1, .address = 0, .diss_str = "nop"};
     draw_instruction(&ab, &insn_in, 0);
     append_to_buffer(&ab, "", 1);
     ASSERT(strstr(ab.buffer, "\x1b[44;97mnop\x1b[m") != NULL);

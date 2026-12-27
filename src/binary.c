@@ -729,37 +729,37 @@ int binary_address_to_offset(byteSource *file, const binaryInfo *info,
             if (elf_section_alloc(file, info, i, &candidate) &&
                 contains_address(&candidate, address)) {
                 *offset = candidate.offset + (size_t)(address - candidate.address);
-                return 1;
+                return *offset < size;
             }
         for (size_t i = 0; i < info->table_count; ++i)
             if (elf_segment(file, info, i, &candidate) &&
                 contains_address(&candidate, address)) {
                 *offset = candidate.offset + (size_t)(address - candidate.address);
-                return 1;
+                return *offset < size;
             }
     } else if (info->format == BINARY_FORMAT_PE || info->format == BINARY_FORMAT_TE) {
         for (size_t i = 0; i < info->table_count; ++i)
             if (pe_section(file, info, i, &candidate) &&
                 contains_address(&candidate, address)) {
                 *offset = candidate.offset + (size_t)(address - candidate.address);
-                return 1;
+                return *offset < size;
             }
     } else if (info->format == BINARY_FORMAT_MZ) {
         if (set_region(size, info->data_offset, info->data_size, 0, 1, &candidate) &&
             contains_address(&candidate, address)) {
             *offset = candidate.offset + (size_t)(address - candidate.address);
-            return 1;
+            return *offset < size;
         }
     } else if (info->format == BINARY_FORMAT_NLM) {
         if (set_region(size, info->data_offset, info->data_size, info->data_offset, 1, &candidate) &&
             contains_address(&candidate, address)) {
             *offset = candidate.offset + (size_t)(address - candidate.address);
-            return 1;
+            return *offset < size;
         }
         if (set_region(size, info->table_offset, info->table_count, info->table_offset, 0, &candidate) &&
             contains_address(&candidate, address)) {
             *offset = candidate.offset + (size_t)(address - candidate.address);
-            return 1;
+            return *offset < size;
         }
     } else if (info->format == BINARY_FORMAT_MACHO) {
         int be = info->container_big_endian;
@@ -781,12 +781,12 @@ int binary_address_to_offset(byteSource *file, const binaryInfo *info,
                             if (macho_section(s, size, be, wide, &candidate) &&
                                 contains_address(&candidate, address)) {
                                 *offset = candidate.offset + (size_t)(address - candidate.address);
-                                return 1;
+                                return *offset < size;
                             }
                     } else if (macho_segment(p, size, be, wide, &candidate) &&
                                contains_address(&candidate, address)) {
                         *offset = candidate.offset + (size_t)(address - candidate.address);
-                        return 1;
+                        return *offset < size;
                     }
                 }
                 command_offset += read_u32(p + 4, be);
@@ -794,6 +794,11 @@ int binary_address_to_offset(byteSource *file, const binaryInfo *info,
         }
     }
     return 0;
+}
+
+int binary_offset_for_address(byteSource *file, const binaryInfo *info,
+                              uint64_t address, size_t *offset) {
+    return binary_address_to_offset(file, info, address, offset);
 }
 
 const char *binary_format_name(binaryFormat format) {

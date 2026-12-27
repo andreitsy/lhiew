@@ -307,6 +307,55 @@ static void test_run_includes_its_start_and_repeat_leaves_it(void) {
     RESET_GLOBAL_CFG();
 }
 
+static void test_find_other_byte_forward_and_backward(void) {
+    const uint8_t data[] = {
+        0x90, 0x90, 0x90, 0x90,
+        0xC3,
+        0x00, 0x00, 0x00,
+        0x55,
+    };
+    RESET_GLOBAL_CFG();
+    view_bytes(data, sizeof(data));
+    global_cfg.screencols = 80;
+    global_cfg.cur_byte = 0;
+
+    /* Forward from 0 (0x90) skips to 4 (0xC3). */
+    ASSERT(search_find_other_byte(0));
+    ASSERT_EQ(global_cfg.cur_byte, (size_t)4);
+    ASSERT_EQ(global_cfg.search_backward, 0);
+
+    /* Forward from 4 (0xC3) skips to 5 (0x00). */
+    ASSERT(search_find_other_byte(0));
+    ASSERT_EQ(global_cfg.cur_byte, (size_t)5);
+
+    /* Forward from 5 (0x00) skips to 8 (0x55). */
+    ASSERT(search_find_other_byte(0));
+    ASSERT_EQ(global_cfg.cur_byte, (size_t)8);
+
+    /* Forward from last byte fails and stays at 8. */
+    ASSERT(!search_find_other_byte(0));
+    ASSERT_EQ(global_cfg.cur_byte, (size_t)8);
+
+    /* Backward from 7 (0x00) skips to 4 (0xC3). */
+    global_cfg.cur_byte = 7;
+    ASSERT(search_find_other_byte(1));
+    ASSERT_EQ(global_cfg.cur_byte, (size_t)4);
+    ASSERT_EQ(global_cfg.search_backward, 1);
+
+    /* Backward from 3 (0x90) has no other byte before it. */
+    global_cfg.cur_byte = 3;
+    ASSERT(!search_find_other_byte(1));
+    ASSERT_EQ(global_cfg.cur_byte, (size_t)3);
+
+    /* Uniform file returns 0 in both directions. */
+    const uint8_t uniform[] = {0xAA, 0xAA, 0xAA, 0xAA};
+    view_bytes(uniform, sizeof(uniform));
+    global_cfg.cur_byte = 1;
+    ASSERT(!search_find_other_byte(0));
+    ASSERT(!search_find_other_byte(1));
+    RESET_GLOBAL_CFG();
+}
+
 int main(void) {
     RUN_TEST(test_compile_accepts_pairs_and_separators);
     RUN_TEST(test_compile_rejects_incomplete_bytes);
@@ -325,5 +374,6 @@ int main(void) {
     RUN_TEST(test_text_prompt_retains_and_corrects_long_hex_input);
     RUN_TEST(test_invalid_pattern_keeps_the_previous_one);
     RUN_TEST(test_run_includes_its_start_and_repeat_leaves_it);
+    RUN_TEST(test_find_other_byte_forward_and_backward);
     TEST_REPORT();
 }

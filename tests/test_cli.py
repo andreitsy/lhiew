@@ -94,7 +94,10 @@ class ViewerParityTests(CliTestCase):
                     viewer.expect_mode("text", 0, path.stat().st_size)
                     viewer.press(b"g%x\r\r" % offset)
                     frame = viewer.expect_mode("asm", offset, path.stat().st_size)
-                    viewed = [line.rstrip() for line in frame.lines[:-2] if line.strip() != "~"]
+                    viewed_raw = [line.rstrip() for line in frame.lines[:-2] if line.strip() != "~"]
+                    if name == "elf_x86_64_branch.bin":
+                        self.assertTrue(any(line.endswith(" [1]") for line in viewed_raw))
+                    viewed = [re.sub(r" \[[1-9A-Z]\]$", "", line) for line in viewed_raw]
                     self.assertEqual(self.lines("disasm", path, "--around", hex(offset),
                                                 "--count", rows - 2, "--width", columns), viewed)
                     # Listing forward from a displayed row repeats the rows below it.
@@ -203,6 +206,14 @@ class ViewingTests(CliTestCase):
         self.assertNotIn("mov $0x1234, %ax", self.lines("disasm", path)[0])
         # Auto keeps the detected architecture.
         self.assertEqual(self.lines("disasm", ELF, "--arch", "auto"), self.lines("disasm", ELF))
+
+    def test_disasm_syntax_option(self):
+        att = self.json("disasm", ELF, "--syntax", "att")["rows"]
+        intel = self.json("disasm", ELF, "--syntax", "intel")["rows"]
+        self.assertEqual(att[0]["text"], "mov $0x3C, %eax")
+        self.assertEqual(intel[0]["text"], "mov eax, 0x3C")
+        self.assertEqual(att, self.json("disasm", ELF)["rows"])
+        self.assertIn("unknown syntax", self.error("disasm", ELF, "--syntax", "nasm"))
 
     def test_every_listed_architecture_decodes(self):
         listed = re.search(r"Architecture IDs:\n(.*?)\n\n", self.run_cli("help").stdout, re.S)

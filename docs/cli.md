@@ -41,6 +41,7 @@ same edits.
 | Arrows, `PgUp`, `PgDn`, `Home`, `End` | `--offset` and `--count`; `disasm --around` also shows the instructions before an offset |
 | Terminal width | `--width` |
 | Architecture: `Shift-F1`, `a`, `o` | `disasm --arch ID` |
+| x86 syntax toggle: `i` (in Disassembler mode) | `disasm --syntax intel` or `--syntax att` |
 | Search: `F7`, `s`, then `Tab` for text | `search --hex`, `search --text` |
 | Repeat a search: `n`, `N`, `Shift-F7` | `search` lists every match; `--backward` reverses the order |
 | Extract strings: `Alt-F6`, `Tab`, `f`/`/` | `strings --min-len`, `strings --utf16`, `strings --filter` |

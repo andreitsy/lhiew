@@ -216,6 +216,8 @@ int open_file(const char *filename) {
     global_cfg.filename = name;
     global_cfg.fp = stream;
     global_cfg.num_bytes = size;
+    global_cfg.disasm_sync_active = 0;
+    global_cfg.jump_stack_count = 0;
     block_clear();
     bookmarks_clear_all();
     color_markers_clear();

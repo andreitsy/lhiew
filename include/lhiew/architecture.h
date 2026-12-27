@@ -29,4 +29,5 @@ void architecture_detect_file(void);
 int architecture_jump_to_entry(void);
 const binaryInfo *architecture_binary_info(void);
 int architecture_region(size_t offset, binaryRegion *region);
+int architecture_address_to_offset(uint64_t address, size_t *offset);
 size_t architecture_alignment(void);

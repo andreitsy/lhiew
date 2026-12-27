@@ -81,6 +81,7 @@ static void apply_spec(architectureSpec spec) {
     global_cfg.architecture = spec.id;
     global_cfg.disassembler_mode = spec.x86_mode;
     global_cfg.big_endian = spec.big_endian;
+    global_cfg.disasm_sync_active = 0;
     if (global_cfg.disassembler_buffer) {
         memset(global_cfg.disassembler_buffer, 0,
                global_cfg.screenrows * sizeof(disassemblerRow));
@@ -192,6 +193,21 @@ int architecture_region(size_t offset, binaryRegion *region) {
     return info && (info->status == BINARY_DETECTED ||
                     (info->status == BINARY_UNSUPPORTED && global_cfg.architecture_manual)) &&
            binary_region_at(&file, info, offset, region);
+}
+
+int architecture_address_to_offset(uint64_t address, size_t *offset) {
+    if (!offset || !global_cfg.num_bytes)
+        return 0;
+    const binaryInfo *info = architecture_binary_info();
+    if (info && (info->status == BINARY_DETECTED ||
+                 (info->status == BINARY_UNSUPPORTED && global_cfg.architecture_manual))) {
+        byteSource file = file_source();
+        return binary_offset_for_address(&file, info, address, offset);
+    }
+    if (address >= global_cfg.num_bytes)
+        return 0;
+    *offset = (size_t)address;
+    return 1;
 }
 
 size_t architecture_alignment(void) {
