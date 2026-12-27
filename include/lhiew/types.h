@@ -129,6 +129,8 @@ typedef struct editorConfig {
     int               block_state;
     size_t            block_start;
     size_t            block_end;
+    int               color_picker;
+    size_t            color_picker_choice;
     modeBookmarks     bookmarks[BOOKMARK_MODE_COUNT];
     int               calc_prompt;
     size_t            calc_input_length;

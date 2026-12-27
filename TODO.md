@@ -89,7 +89,7 @@ Block marking is LHiew's largest workflow prerequisite: it gates block export/im
   - *Requirement:* Add an extent/piece-table edit layer (or transactional temp-file rebuild on save) supporting `Ins` overwrite/insert toggle, inserting NUL/block bytes (`Shift-F3`), deleting a marked block and truncating (`Shift-F2`), and copying/moving blocks within the file while preserving `<filename>.backup` safety.
 - [ ] **Formatted block export / printing (`Shift-F4`)**
   - *Requirement:* Export the marked Hex or Disassembly range as formatted text (including symbol/line labels in code listings, per Hiew 8.45) to a file or clipboard.
-- [ ] **Persistent color marking (`Alt-M`, `Shift-Alt-M`, `Alt-N` / `Shift-Alt-N`, `.cmarkers`)**
+- [x] **Persistent color marking (`Alt-M`, `Shift-Alt-M`, `Alt-N` / `Shift-Alt-N`, `.cmarkers`)**
   - *Gap:* LHiew uses monochromatic `\x1b[7m` inverse video only.
   - *Requirement:* Allow assigning ANSI foreground/background color pairs to marked blocks in Hex and Disassembler views (`Alt-M` opens color grid or removes existing marker under cursor; `Shift-Alt-M` assigns a random palette color; `Alt-N` / `Shift-Alt-N` jumps to next/previous colored block). Support reading and optionally saving Hiew-compatible `<filename>.cmarkers` files:
     - 16-byte header: `"HiewCMarkers\0"` (13 bytes), 1 reserved byte, `versionMajor = 0x08`, `versionMinor = 0x32`.

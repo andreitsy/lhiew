@@ -4,6 +4,7 @@
 #include "lhiew/block.h"
 #include "lhiew/bookmarks.h"
 #include "lhiew/calc.h"
+#include "lhiew/color_markers.h"
 #include "lhiew/disassembler.h"
 #include "lhiew/editor.h"
 #include "lhiew/executable_browser.h"
@@ -57,15 +58,26 @@ static int block_overlaps(size_t start, size_t end) {
 }
 
 static void append_styled(append_buffer *ab, const char *text, size_t length,
-                          int selected, int blocked) {
-    if (selected && blocked)
+                          int selected, int blocked, uint8_t color) {
+    int styled = 1;
+    if (selected && blocked) {
         append_to_buffer(ab, "\x1b[1;7;36m", 9);
-    else if (selected)
+    } else if (selected) {
         append_to_buffer(ab, "\x1b[7m", 4);
-    else if (blocked)
+    } else if (blocked) {
         append_to_buffer(ab, "\x1b[44;97m", 8);
+    } else if (color) {
+        char seq[24];
+        size_t seq_len = color_markers_ansi(color, seq, sizeof(seq));
+        if (seq_len)
+            append_to_buffer(ab, seq, seq_len);
+        else
+            styled = 0;
+    } else {
+        styled = 0;
+    }
     append_to_buffer(ab, text, length);
-    if (selected || blocked)
+    if (styled)
         append_to_buffer(ab, "\x1b[m", 3);
 }
 
@@ -74,13 +86,15 @@ static void append_hex_byte(append_buffer *ab, size_t position, size_t cursor) {
     uint8_t byte = file_byte(position);
     char hex[] = {digits[byte >> 4], digits[byte & 15]};
     int is_blocked = cursor != NO_CURSOR && block_contains(position);
-    append_styled(ab, hex, sizeof(hex), position == cursor, is_blocked);
+    uint8_t color = cursor != NO_CURSOR ? color_markers_color_at((uint64_t)position) : 0;
+    append_styled(ab, hex, sizeof(hex), position == cursor, is_blocked, color);
 }
 
-static void append_offset(append_buffer *ab, size_t offset, int selected, int blocked) {
+static void append_offset(append_buffer *ab, size_t offset, int selected,
+                          int blocked, uint8_t color) {
     char text[24];
     size_t length = editor_format_offset(text, sizeof(text), offset, 0);
-    append_styled(ab, text, length, selected, blocked);
+    append_styled(ab, text, length, selected, blocked, color);
     append_to_buffer(ab, "  ", 2);
 }
 
@@ -125,7 +139,7 @@ void draw_hex_at(append_buffer *ab, size_t start, size_t length, size_t cursor) 
         columns = global_cfg.cur_screencols;
     if (length > columns)
         length = columns;
-    append_offset(ab, start, 0, 0);
+    append_offset(ab, start, 0, 0, 0);
 
     for (size_t j = 0; j < columns; ++j) {
         if (j < length) {
@@ -140,7 +154,9 @@ void draw_hex_at(append_buffer *ab, size_t start, size_t length, size_t cursor) 
         char byte = j < length ? printable_byte(file_byte(start + j)) : ' ';
         int is_cursor = j < length && start + j == cursor;
         int is_blocked = j < length && cursor != NO_CURSOR && block_contains(start + j);
-        append_styled(ab, &byte, 1, is_cursor, is_blocked);
+        uint8_t color = j < length && cursor != NO_CURSOR
+            ? color_markers_color_at((uint64_t)(start + j)) : 0;
+        append_styled(ab, &byte, 1, is_cursor, is_blocked, color);
     }
     append_to_buffer(ab, "|", 1);
 }
@@ -160,7 +176,9 @@ void draw_instruction(append_buffer *ab, const disassemblerRow *row, size_t curs
         return;
     int selected = row->start_byte <= cursor && cursor < row->end_byte;
     int blocked = cursor != NO_CURSOR && block_overlaps(row->start_byte, row->end_byte);
-    append_offset(ab, row->start_byte, selected, blocked);
+    uint8_t color = cursor != NO_CURSOR
+        ? color_markers_color_range((uint64_t)row->start_byte, (uint64_t)row->end_byte) : 0;
+    append_offset(ab, row->start_byte, selected, blocked, color);
     size_t available = global_cfg.screencols - offset_width - 2;
 
     /* Keep at least 24 cells for the instruction before adding raw bytes. */
@@ -176,15 +194,26 @@ void draw_instruction(append_buffer *ab, const disassemblerRow *row, size_t curs
         append_to_buffer(ab, "  ", 2);
         available -= 32;
     }
-    if (selected && blocked)
+    int styled = 1;
+    if (selected && blocked) {
         append_to_buffer(ab, "\x1b[1;7;36m", 9);
-    else if (selected)
+    } else if (selected) {
         append_to_buffer(ab, "\x1b[7m", 4);
-    else if (blocked)
+    } else if (blocked) {
         append_to_buffer(ab, "\x1b[44;97m", 8);
+    } else if (color) {
+        char seq[24];
+        size_t seq_len = color_markers_ansi(color, seq, sizeof(seq));
+        if (seq_len)
+            append_to_buffer(ab, seq, seq_len);
+        else
+            styled = 0;
+    } else {
+        styled = 0;
+    }
     append_clipped(ab, row->diss_str, strnlen(row->diss_str, sizeof(row->diss_str)),
                    available, 1);
-    if (selected || blocked)
+    if (styled)
         append_to_buffer(ab, "\x1b[m", 3);
 }
 
@@ -398,6 +427,8 @@ void editor_draw_message_bar(append_buffer *ab) {
     } else if (global_cfg.architecture_menu) {
         message = global_cfg.screencols < 64 ? "Enter apply | Esc cancel"
             : "Up/Down j/k | PgUp/PgDn | Enter apply | Esc cancel | Ctrl-Q quit";
+    } else if (global_cfg.color_picker && expired) {
+        message = color_picker_message();
     } else if (expired) {
         if (global_cfg.editing) {
             message = global_cfg.screencols < 40 ? "F9 save Tab Esc exit"
@@ -484,6 +515,8 @@ void editor_draw_screen(append_buffer *ab) {
         executable_browser_draw(ab);
     } else if (global_cfg.architecture_menu) {
         draw_architecture_menu(ab);
+    } else if (global_cfg.color_picker) {
+        color_picker_draw(ab);
     } else if (global_cfg.editing && !(edit_view_valid = hex_edit_check_file())) {
         /* Pending edits no longer match the file; show the error and the exit
            controls instead of mixing the two. */
@@ -522,7 +555,8 @@ void editor_draw_screen(append_buffer *ab) {
             : editor_offset_width() + 3 + 3 * global_cfg.cx + (size_t)global_cfg.edit_nibble;
         append_position(ab, global_cfg.cy - global_cfg.rowoff + 1, col);
         append_to_buffer(ab, "\x1b[?25h", 6);
-    } else if (!global_cfg.architecture_menu && !global_cfg.edit_exit_prompt &&
+    } else if (!global_cfg.architecture_menu && !global_cfg.color_picker &&
+        !global_cfg.edit_exit_prompt &&
         global_cfg.mode == TEXT_MODE &&
         global_cfg.screenrows && global_cfg.screencols) {
         size_t cursor_row = global_cfg.cy - global_cfg.rowoff;

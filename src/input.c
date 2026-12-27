@@ -4,6 +4,7 @@
 #include "lhiew/block.h"
 #include "lhiew/bookmarks.h"
 #include "lhiew/calc.h"
+#include "lhiew/color_markers.h"
 #include "lhiew/disassembler.h"
 #include "lhiew/editor.h"
 #include "lhiew/executable_browser.h"
@@ -296,6 +297,7 @@ static void quit_editor(void) {
 static void leave_editor(int quit) {
     global_cfg.goto_prompt = 0;
     global_cfg.calc_prompt = 0;
+    global_cfg.color_picker = 0;
     if (global_cfg.editing && hex_edit_dirty_count()) {
         global_cfg.edit_exit_prompt = quit ? 2 : 1;
         return;
@@ -497,6 +499,10 @@ void editor_process_keypress(void) {
         architecture_menu_keypress(c);
         return;
     }
+    if (global_cfg.color_picker) {
+        color_picker_keypress(c);
+        return;
+    }
     switch (c) {
         case F8_KEY:
         case 'b':
@@ -596,6 +602,22 @@ void editor_process_keypress(void) {
         case ALT_STAR:
             if (global_cfg.mode == HEX_MODE || global_cfg.mode == DISASSEMBLER_MODE)
                 block_resize_to_cursor();
+            break;
+        case ALT_M:
+            if (global_cfg.mode == HEX_MODE || global_cfg.mode == DISASSEMBLER_MODE)
+                color_markers_toggle_or_pick();
+            break;
+        case SHIFT_ALT_M:
+            if (global_cfg.mode == HEX_MODE || global_cfg.mode == DISASSEMBLER_MODE)
+                color_markers_assign_random();
+            break;
+        case ALT_N:
+            if (global_cfg.mode == HEX_MODE || global_cfg.mode == DISASSEMBLER_MODE)
+                color_markers_next();
+            break;
+        case SHIFT_ALT_N:
+            if (global_cfg.mode == HEX_MODE || global_cfg.mode == DISASSEMBLER_MODE)
+                color_markers_prev();
             break;
         case '[':
             if (global_cfg.mode == HEX_MODE || global_cfg.mode == DISASSEMBLER_MODE)
