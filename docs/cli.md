@@ -3,7 +3,8 @@
 `lhiew COMMAND FILE [OPTIONS]` performs one operation of the viewer, prints the
 result and exits. It needs no terminal and prints no escape sequences, so scripts
 and LLM agents can use it. `lhiew help` lists every command, option, default and
-architecture ID.
+architecture ID. For worked examples of common tasks, see the
+[command line guide](cli-guide.md); this page is the reference.
 
 ```console
 $ lhiew info exit.elf
