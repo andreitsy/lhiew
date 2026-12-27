@@ -12,6 +12,7 @@
 #include "lhiew/executable_browser.h"
 #include "lhiew/file_buffer.h"
 #include "lhiew/hex_edit.h"
+#include "lhiew/names.h"
 #include "lhiew/search.h"
 #include "lhiew/strings.h"
 #include "lhiew/terminal.h"
@@ -223,7 +224,34 @@ void draw_instruction(append_buffer *ab, const disassemblerRow *row, size_t curs
         tag[3] = ']';
         tag_len = 4;
     }
-    if (tag_len && available > tag_len + 1) {
+    const char *sym = cursor != NO_CURSOR ? names_get_symbol(row->start_byte) : NULL;
+    const char *cmt = cursor != NO_CURSOR ? names_get_comment(row->start_byte) : NULL;
+    if (sym || cmt) {
+        char annotated[DISASSEMBLED_BUFFER_SIZE + NAMES_INPUT_MAX * 2 + 16];
+        size_t pos = 0;
+        if (sym) {
+            int n = snprintf(annotated + pos, sizeof(annotated) - pos, "%s: ", sym);
+            if (n > 0)
+                pos += (size_t)n < sizeof(annotated) - pos ? (size_t)n : sizeof(annotated) - pos - 1;
+        }
+        size_t diss_len = strnlen(row->diss_str, sizeof(row->diss_str));
+        if (pos < sizeof(annotated) - 1) {
+            size_t copy = diss_len < sizeof(annotated) - 1 - pos ? diss_len : sizeof(annotated) - 1 - pos;
+            memcpy(annotated + pos, row->diss_str, copy);
+            pos += copy;
+        }
+        if (tag_len && pos + tag_len < sizeof(annotated)) {
+            memcpy(annotated + pos, tag, tag_len);
+            pos += tag_len;
+        }
+        if (cmt && pos < sizeof(annotated) - 1) {
+            int n = snprintf(annotated + pos, sizeof(annotated) - pos, " ; %s", cmt);
+            if (n > 0)
+                pos += (size_t)n < sizeof(annotated) - pos ? (size_t)n : sizeof(annotated) - pos - 1;
+        }
+        annotated[pos] = '\0';
+        append_clipped(ab, annotated, pos, available, 1);
+    } else if (tag_len && available > tag_len + 1) {
         append_clipped(ab, row->diss_str, strnlen(row->diss_str, sizeof(row->diss_str)),
                        available - tag_len, 1);
         append_to_buffer(ab, tag, tag_len);
@@ -462,6 +490,8 @@ void editor_draw_message_bar(append_buffer *ab) {
         message = executable_browser_message();
     } else if (global_cfg.strings_browser && expired) {
         message = strings_browser_message();
+    } else if ((global_cfg.names_browser || global_cfg.names_prompt) && expired) {
+        message = names_message();
     } else if (global_cfg.architecture_menu) {
         message = global_cfg.screencols < 64 ? "Enter apply | Esc cancel"
             : "Up/Down j/k | PgUp/PgDn | Enter apply | Esc cancel | Ctrl-Q quit";
@@ -555,6 +585,8 @@ void editor_draw_screen(append_buffer *ab) {
         executable_browser_draw(ab);
     } else if (global_cfg.strings_browser) {
         strings_browser_draw(ab);
+    } else if (global_cfg.names_browser || global_cfg.names_prompt) {
+        names_draw(ab);
     } else if (global_cfg.architecture_menu) {
         draw_architecture_menu(ab);
     } else if (global_cfg.color_picker) {
@@ -579,6 +611,7 @@ void editor_draw_screen(append_buffer *ab) {
     editor_draw_message_bar(ab);
     if (!global_cfg.edit_exit_prompt && (global_cfg.goto_prompt || global_cfg.rebase_prompt ||
         global_cfg.search_prompt || global_cfg.calc_prompt || global_cfg.block_ops_prompt ||
+        global_cfg.names_prompt ||
         (global_cfg.executable_browser && global_cfg.executable_prompt) ||
         (global_cfg.strings_browser && global_cfg.strings_prompt))) {
         size_t length = (global_cfg.goto_prompt || global_cfg.rebase_prompt)
@@ -586,13 +619,17 @@ void editor_draw_screen(append_buffer *ab) {
             : global_cfg.search_prompt ? global_cfg.search_input_length
             : global_cfg.calc_prompt ? global_cfg.calc_input_length
             : global_cfg.block_ops_prompt ? global_cfg.block_ops_input_length
+            : global_cfg.names_prompt
+                ? (global_cfg.names_prompt == 3 ? global_cfg.names_filter_length
+                                                : global_cfg.names_input_length)
             : global_cfg.strings_browser ? global_cfg.strings_filter_length
             : global_cfg.executable_input_length;
         size_t column = length + 3;
         if (column > global_cfg.screencols) column = global_cfg.screencols;
         append_position(ab, 2, column);
         append_to_buffer(ab, "\x1b[?25h", 6);
-    } else if ((global_cfg.executable_browser || global_cfg.strings_browser) &&
+    } else if ((global_cfg.executable_browser || global_cfg.strings_browser ||
+                global_cfg.names_browser) &&
                !global_cfg.edit_exit_prompt) {
         append_position(ab, 1, 1);
     } else if (global_cfg.editing && edit_view_valid && !global_cfg.edit_exit_prompt &&

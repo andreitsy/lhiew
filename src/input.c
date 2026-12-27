@@ -12,6 +12,7 @@
 #include "lhiew/executable_browser.h"
 #include "lhiew/file_buffer.h"
 #include "lhiew/hex_edit.h"
+#include "lhiew/names.h"
 #include "lhiew/render.h"
 #include "lhiew/search.h"
 #include "lhiew/strings.h"
@@ -304,8 +305,11 @@ static void leave_editor(int quit) {
     global_cfg.calc_prompt = 0;
     global_cfg.color_picker = 0;
     global_cfg.block_ops_prompt = 0;
+    global_cfg.names_prompt = 0;
     if (global_cfg.strings_browser)
         strings_browser_close();
+    if (global_cfg.names_browser)
+        names_browser_close();
     if (global_cfg.editing && hex_edit_dirty_count()) {
         global_cfg.edit_exit_prompt = quit ? 2 : 1;
         return;
@@ -491,6 +495,12 @@ static void edit_keypress(int key) {
         case ALT_F6:
             strings_browser_open();
             return;
+        case F12_KEY:
+            names_browser_open();
+            return;
+        case SHIFT_F12:
+            names_open_symbol_prompt();
+            return;
         case ALT_EQUALS:
             calc_open_prompt();
             return;
@@ -591,6 +601,10 @@ void editor_process_keypress(void) {
         strings_browser_keypress(c);
         return;
     }
+    if (global_cfg.names_browser || global_cfg.names_prompt) {
+        names_keypress(c);
+        return;
+    }
     if (global_cfg.editing) {
         edit_keypress(c);
         return;
@@ -619,6 +633,16 @@ void editor_process_keypress(void) {
             break;
         case ALT_F6:
             strings_browser_open();
+            break;
+        case F12_KEY:
+            names_browser_open();
+            break;
+        case SHIFT_F12:
+        case ':':
+            names_open_symbol_prompt();
+            break;
+        case ';':
+            names_open_comment_prompt();
             break;
         case F3_KEY:
             if (hex_edit_begin()) {

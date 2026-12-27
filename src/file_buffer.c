@@ -6,6 +6,7 @@
 #include "lhiew/bookmarks.h"
 #include "lhiew/color_markers.h"
 #include "lhiew/hex_edit.h"
+#include "lhiew/names.h"
 #include "lhiew/render.h"
 #include "lhiew/terminal.h"
 #include "byte_reader.h"
@@ -222,6 +223,8 @@ int open_file(const char *filename) {
     bookmarks_clear_all();
     color_markers_clear();
     color_markers_load(NULL);
+    names_clear();
+    names_load_file(NULL);
     addressing_reset_file_state();
     file_refresh();
     size_t width = global_cfg.cur_screencols ? global_cfg.cur_screencols : 1;

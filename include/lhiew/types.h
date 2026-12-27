@@ -22,6 +22,8 @@
 #define BLOCK_OPS_INPUT_MAX 256
 #define STRINGS_FILTER_MAX  256
 #define STRINGS_MIN_LENGTH_DEFAULT 4
+#define NAMES_INPUT_MAX     256
+#define NAMES_FILTER_MAX    256
 #define GOTO_INPUT_MAX      64
 #define GOTO_HISTORY_MAX    16
 #define JUMP_STACK_MAX      64
@@ -163,6 +165,13 @@ typedef struct editorConfig {
     size_t            strings_choice;
     size_t            strings_filter_length;
     char              strings_filter[STRINGS_FILTER_MAX];
+    int               names_browser;
+    int               names_prompt;
+    size_t            names_choice;
+    size_t            names_input_length;
+    char              names_input[NAMES_INPUT_MAX];
+    size_t            names_filter_length;
+    char              names_filter[NAMES_FILTER_MAX];
     int               intel_syntax;
     int               pack_nops;
     int               pack_int3;

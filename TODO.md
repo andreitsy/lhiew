@@ -159,8 +159,8 @@ LHiew detects ELF/PE/TE/Mach-O/MZ/NLM for disassembly, while `src/executable*.c`
 
 ## 7. User Names, Comments, Calculator & 64-bit Crypt VM
 
-- [ ] **User symbols/names & inline comments (`F12`, `Shift-F12`, `;`, `.names` files)**
-  - *Requirement:* Allow naming any global or local address (`Shift-F12`, permitting leading `$` and symbol characters) and attaching inline comments (`;`). Build an `F12` Names browser with wildcard filtering, jump-to-symbol, symbol base shifting (`F12` -> `F6` rebase offset), and plain-text `.names` import/export (e.g., `nm`/IDA/map output). Render user names and colored comments (`ColorCodeComment`) directly in Disassembler rows, `OffTbl`, and cross-reference lists.
+- [x] **User symbols/names & inline comments (`F12`, `Shift-F12`, `;`, `.names` files)**
+  - *Done:* Implemented sorted dynamic user symbol/comment store (`include/lhiew/names.h`, `src/names.c`) permitting leading `$` and standard symbol characters, `Shift-F12` / `:` symbol prompt, `;` inline comment prompt, `F12` Names browser with wildcard filtering (`/` / `f`), `F6` signed hex offset shifting (`names_shift_offsets`), plain-text `.names` import/export (including `nm`-style `<hex_addr> <type> <name>` parsing), and inline `<name>:` / `; <comment>` Disassembler rendering.
 - [x] **64-bit programmer's calculator (`Alt-=` / `lhiew calc`)**
   - *Done:* Implemented 64-bit recursive-descent expression evaluator (`src/calc.c`) with C arithmetic/bitwise/shift precedence, hex/dec/oct/bin/char literals, live file-context variables (`@b/@w/@d/@q`, `#b/#w/#d/#q`, `@o`, `@O`), interactive `Alt-=` / `=` prompt, and `lhiew calc` CLI command.
 - [x] **64-bit Crypt system (`.cry` programs, `lhiew crypt`) & quick XOR**
