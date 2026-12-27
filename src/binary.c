@@ -301,11 +301,12 @@ static int detect_mz(byteSource *file, binaryInfo *info) {
     uint8_t data[64];
     if (!read_head(file, 0, data, sizeof(data)) || size < 28) return 0;
     if (size >= 64) {
+        /* DOS itself ignores this field, and older linkers put relocations, code or
+           text here. It is a pointer only if it leads to a known signature. */
         uint32_t new_header = read_u32(data + 60, 0);
-        if (new_header >= 64) {
+        if (new_header >= 64 && byte_span(size, new_header, 2)) {
             uint8_t p[4];
-            if (!byte_span(size, new_header, 2) ||
-                !read_head(file, new_header, p, sizeof(p))) return 0;
+            if (!read_head(file, new_header, p, sizeof(p))) return 0;
             if (p[0] == 'P' && p[1] == 'E') {
                 info->format = BINARY_FORMAT_PE;
                 if (!byte_span(size, new_header, 4) || p[2] || p[3]) return 0;
