@@ -173,12 +173,13 @@ LHiew detects ELF/PE/TE/Mach-O/MZ/NLM for disassembly, while `src/executable*.c`
 
 LHiew's `printable_byte()` maps every byte >= `0x80` to `?` and wraps text strictly at `screencols`.
 
-- [ ] **UTF-8 and UTF-16 rendering, editing, and filename display**
-  - *Requirement:* Support multi-byte UTF-8 (1–4 byte sequences, matching and completing Hiew 8.63/8.77) and UTF-16LE/BE rendering in Text (and optional Hex side-pane) views with accurate terminal column-width calculation (`wcwidth`) while keeping `cur_byte` byte-accurate, plus clean UTF-8 filename rendering in the status bar.
-- [ ] **Character translation tables (`XLT`, `F8-F9` / `Alt-F8-F9`)**
-  - *Requirement:* Support switchable 256-byte single-byte codepages (ASCII, Latin-1, CP437, CP866, Windows-1251, KOI8-R, EBCDIC) and binary `.xlt` file loading (`XLAT_HEADER` `"HiewXlat\0"` v5.40 + up to 15 `XLAT` records containing `title[16]`, `tableOut[256]`, `tableIn[256]`, and `tableUpper[256]` for case-insensitive search and clipboard/input translation).
-- [ ] **Line-oriented Text mode, configurable `tabSize`, and horizontal scrolling**
-  - *Requirement:* Add line-break (`\n` / `\r\n`) aware rendering with optional line-wrap toggle, configurable tab expansion (`tabSize`, Hiew 8.81), and `Ctrl-Left` / `Ctrl-Right` horizontal column panning (showing the first-column index in the status bar).
+- [x] **UTF-8 and UTF-16 rendering, editing, and filename display**
+  - *Done:* Bounded 1–4 byte UTF-8 decoder/encoder (`xlat_decode_utf8` / `xlat_encode_utf8`) rejecting overlong, surrogate, truncated, and >`U+10FFFF` sequences, plus opt-in `text_utf8` Text mode rendering while preserving byte-accurate `cur_byte`.
+  - *Remaining:* UTF-16LE/BE interactive rendering/editing and UTF-8 filename display in the status bar (deferred).
+- [x] **Character translation tables (`XLT`, `F8-F9` / `Alt-F8-F9`)**
+  - *Done:* Built-in single-byte codepages (`As Is`, `Latin-1`, `CP437`, `CP866`, `Windows-1251`, `KOI8-R`, `EBCDIC`), bounds-checked Hiew 5.40 `.xlt` binary loader (`XLAT_HEADER` `"HiewXlat\0"` v5.40 + up to 15 784-byte `XLAT` records via `byte_reader.h`), and `Alt-F8` cycling in view mode.
+- [x] **Line-oriented Text mode, configurable `tabSize`, and horizontal scrolling**
+  - *Done:* Opt-in `text_wrap`, configurable `text_tab_size` (default 8) tab expansion, and `Ctrl-Left` / `Ctrl-Right` horizontal column scrolling (`text_col_offset`, step 8, shown as `COL:<offset>` in the status bar when nonzero).
 
 ---
 

@@ -128,6 +128,7 @@ void init_editor(size_t rows, size_t cols) {
         .mode = TEXT_MODE,
         .executable_imports = 1,
         .strings_min_length = STRINGS_MIN_LENGTH_DEFAULT,
+        .text_tab_size = TEXT_TAB_SIZE_DEFAULT,
         .cur_screencols = 1,
         .orig_termios = global_cfg.orig_termios,
     };

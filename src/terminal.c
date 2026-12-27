@@ -175,11 +175,14 @@ int editor_read_key(void) {
             if (!strcmp(seq, "18;2~") || !strcmp(seq, "31~")) return SHIFT_F7;
             if (!strcmp(seq, "18;5~") || !strcmp(seq, "18^")) return CTRL_F7;
             if (!strcmp(seq, "19~")) return F8_KEY;
+            if (!strcmp(seq, "19;3~")) return ALT_F8;
             if (!strcmp(seq, "20~")) return F9_KEY;
             if (!strcmp(seq, "21~")) return F10_KEY;
             if (!strcmp(seq, "21;5~") || !strcmp(seq, "21^")) return CTRL_F10;
             if (!strcmp(seq, "24~")) return F12_KEY;
             if (!strcmp(seq, "24;2~") || !strcmp(seq, "24$")) return SHIFT_F12;
+            if (!strcmp(seq, "1;5C") || !strcmp(seq, "5C")) return CTRL_RIGHT;
+            if (!strcmp(seq, "1;5D") || !strcmp(seq, "5D")) return CTRL_LEFT;
             if (!strcmp(seq, "1;5H") || !strcmp(seq, "1;5~") ||
                 !strcmp(seq, "7;5~")) return CTRL_HOME;
             if (!strcmp(seq, "1;5F") || !strcmp(seq, "4;5~") ||

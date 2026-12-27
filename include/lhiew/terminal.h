@@ -51,6 +51,9 @@ enum editorKey {
     ALT_N,
     SHIFT_ALT_N,
     ALT_F6,
+    ALT_F8,
+    CTRL_LEFT,
+    CTRL_RIGHT,
 };
 
 _Noreturn void die_safely(const char *s);

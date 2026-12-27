@@ -28,6 +28,8 @@
 #define GOTO_HISTORY_MAX    16
 #define JUMP_STACK_MAX      64
 #define SAV_PATH_MAX        512
+#define TEXT_TAB_SIZE_DEFAULT 8
+#define TEXT_HSCROLL_STEP     8
 
 #define EDITOR_VERSION     "0.0.2"
 #define TEXT_MODE_STR      "Text Mode"
@@ -180,6 +182,11 @@ typedef struct editorConfig {
     char              sav_path[SAV_PATH_MAX];
     int               disasm_sync_active;
     size_t            disasm_sync_offset;
+    int               text_utf8;
+    int               text_wrap;
+    size_t            text_tab_size;
+    size_t            text_col_offset;
+    size_t            xlat_table;
     time_t            statusmsg_time;
     FILE             *fp;
     char             *filename;

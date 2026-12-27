@@ -18,6 +18,7 @@
 #include "lhiew/search.h"
 #include "lhiew/strings.h"
 #include "lhiew/terminal.h"
+#include "lhiew/xlat.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -656,6 +657,21 @@ void editor_process_keypress(void) {
             break;
         case ';':
             names_open_comment_prompt();
+            break;
+        case ALT_F8:
+            xlat_cycle();
+            break;
+        case CTRL_LEFT:
+            if (global_cfg.mode == TEXT_MODE) {
+                global_cfg.text_col_offset = global_cfg.text_col_offset > TEXT_HSCROLL_STEP
+                    ? global_cfg.text_col_offset - TEXT_HSCROLL_STEP : 0;
+            }
+            break;
+        case CTRL_RIGHT:
+            if (global_cfg.mode == TEXT_MODE &&
+                global_cfg.text_col_offset <= SIZE_MAX - TEXT_HSCROLL_STEP) {
+                global_cfg.text_col_offset += TEXT_HSCROLL_STEP;
+            }
             break;
         case F3_KEY:
             if (hex_edit_begin()) {
