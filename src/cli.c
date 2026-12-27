@@ -411,8 +411,10 @@ static void put_record(const executableRow *row) {
 }
 
 /* A table that ends early still lists what it holds, but as an error. */
-static int list_records(int imports) {
+static int list_records(const cliOptions *options, int imports) {
     static const char *const statuses[] = {"ok", "unsupported", "malformed", "limit"};
+    const char *filter = options->values[OPT_FILTER];
+    size_t filter_len = filter ? strlen(filter) : 0;
     size_t shown = 0;
     byteSource file = file_source();
     executable_parse(&file, &records);
@@ -425,6 +427,8 @@ static int list_records(int imports) {
     for (size_t i = 0; i < records.count && keep_listing(); ++i) {
         if (executable_row_is_import(&records.rows[i]) != imports)
             continue;
+        if (filter_len && !executable_row_matches_filter(&records.rows[i], filter, filter_len))
+            continue;
         put_record(&records.rows[i]);
         shown++;
     }
@@ -434,20 +438,19 @@ static int list_records(int imports) {
     if (records.status != EXE_OK)
         return report("%s", records.message);
     if (!json && !shown)
-        report("%s", imports ? "no imports" : "no header records");
+        report("%s", filter_len ? "no matching records"
+                                : (imports ? "no imports" : "no header records"));
     if (!json && records.message[0])
         report("%s", records.message);
     return CLI_OK;
 }
 
 static int run_imports(const cliOptions *options) {
-    (void)options;
-    return list_records(1);
+    return list_records(options, 1);
 }
 
 static int run_headers(const cliOptions *options) {
-    (void)options;
-    return list_records(0);
+    return list_records(options, 0);
 }
 
 /* --- Editing --- */
@@ -1023,10 +1026,10 @@ static const cliCommand commands[] = {
      BIT(OPT_OFFSET) | BIT(OPT_COUNT) | BIT(OPT_MIN_LEN) | BIT(OPT_FILTER) |
          BIT(OPT_UTF16) | BIT(OPT_JSON),
      100, "Extract printable ASCII or UTF-16LE strings"},
-    {"imports", run_imports, HEX_MODE, BIT(OPT_JSON), 0,
-     "List imported modules and symbols (PE, NE, LE, LX, NLM)"},
-    {"headers", run_headers, HEX_MODE, BIT(OPT_JSON), 0,
-     "List headers, sections and segments (PE, NE, LE, LX, NLM)"},
+    {"imports", run_imports, HEX_MODE, BIT(OPT_FILTER) | BIT(OPT_JSON), 0,
+     "List imported modules and symbols (ELF, PE, TE, Mach-O, NE, LE, LX, MZ, NLM)"},
+    {"headers", run_headers, HEX_MODE, BIT(OPT_FILTER) | BIT(OPT_JSON), 0,
+     "List headers, sections and segments (ELF, PE, TE, Mach-O, NE, LE, LX, MZ, NLM)"},
     {"patch", run_patch, HEX_MODE, EDITING | BIT(OPT_HEX) | BIT(OPT_TEXT), 0,
      "Overwrite bytes; repeat --offset, --hex and --text to write more"},
     {"edit-import", run_edit_import, HEX_MODE, EDITING | BIT(OPT_NAME) | BIT(OPT_ORDINAL), 0,

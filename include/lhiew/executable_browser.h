@@ -13,6 +13,8 @@ typedef struct executableEdit {
 
 /* Modules and imported symbols; the other rows are headers and regions. */
 int executable_row_is_import(const executableRow *row);
+/* Case-insensitive Hiew wildcard match against a browser row's label or symbol. */
+int executable_row_matches_filter(const executableRow *row, const char *filter, size_t filter_len);
 /* Append the row's file offset and printable label, clipped to width cells. */
 void executable_draw_row(append_buffer *ab, const executableRow *row, size_t width);
 /* Encode a replacement name of equal length, or a decimal ordinal, whichever the

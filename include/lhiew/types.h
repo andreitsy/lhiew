@@ -24,6 +24,7 @@
 #define STRINGS_MIN_LENGTH_DEFAULT 4
 #define NAMES_INPUT_MAX     256
 #define NAMES_FILTER_MAX    256
+#define EXECUTABLE_FILTER_MAX 256
 #define GOTO_INPUT_MAX      64
 #define GOTO_HISTORY_MAX    16
 #define JUMP_STACK_MAX      64
@@ -141,6 +142,8 @@ typedef struct editorConfig {
     size_t            executable_choice;
     size_t            executable_input_length;
     char              executable_input[256];
+    size_t            executable_filter_length;
+    char              executable_filter[EXECUTABLE_FILTER_MAX];
     int               search_prompt;
     int               search_ascii;
     int               search_backward;

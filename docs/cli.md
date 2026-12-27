@@ -47,6 +47,7 @@ same edits.
 | Search and replace | `replace --hex`/`--text` with `--replace-hex`/`--replace-text` |
 | Extract strings: `Alt-F6`, `Tab`, `f`/`/` | `strings --min-len`, `strings --utf16`, `strings --filter` |
 | Executable browser: `F8`, `b`, then `Tab` | `imports`, `headers` |
+| Filter browser rows: `F7`, `/` in the browser | `imports --filter`, `headers --filter` |
 | Bytes of a record: `Enter` in the browser | `hex --offset` with the record's offset |
 | Edit an import: `F3` in the browser | `edit-import` |
 | Edit bytes and save: `F3`, `Tab`, `F9` | `patch --hex`, `patch --text` |

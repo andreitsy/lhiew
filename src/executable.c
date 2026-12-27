@@ -85,32 +85,56 @@ void executable_parse(byteSource *file, executableInfo *info) {
         return;
     }
     source_read(file, 0, data, size < sizeof(data) ? size : sizeof(data));
+    if (size >= 4 && !memcmp(data, "\x7f" "ELF", 4)) {
+        exe_parse_elf(file, info);
+        goto finished;
+    }
     if (size >= 8 && !memcmp(data, "NetWare ", 8)) {
         exe_parse_nlm(file, info);
         goto finished;
     }
-    size_t header = 0;
-    if (size >= 2 && !memcmp(data, "MZ", 2)) {
-        if (size < 64) {
-            exe_error(info, EXE_MALFORMED, "Truncated DOS header");
-            return;
-        }
-        header = read_le32(data + 60);
-        if (header < 64 || !byte_span(size, header, 2)) {
-            exe_error(info, EXE_UNSUPPORTED, "No PE/NE/LE/LX header in DOS file");
-            return;
+    if (size >= 2 && !memcmp(data, "VZ", 2)) {
+        exe_parse_te(file, info);
+        goto finished;
+    }
+    if (size >= 4) {
+        uint32_t magic = read_le32(data);
+        if (magic == 0xfeedfaceu || magic == 0xfeedfacfu ||
+            magic == 0xcefaedfeu || magic == 0xcffaedfeu) {
+            exe_parse_macho(file, info);
+            goto finished;
         }
     }
-    size_t left = size - header;
-    source_read(file, header, signature, left < sizeof(signature) ? left : sizeof(signature));
-    if (left >= 4 && !memcmp(signature, "PE\0\0", 4)) {
-        exe_parse_pe(file, header, info);
-    } else if (!memcmp(signature, "NE", 2)) {
-        exe_parse_ne(file, header, info);
-    } else if (!memcmp(signature, "LE", 2) || !memcmp(signature, "LX", 2)) {
-        exe_parse_linear(file, header, info);
+    if (size >= 2 && !memcmp(data, "MZ", 2)) {
+        if (size >= 64) {
+            size_t header = read_le32(data + 60);
+            if (header >= 64 && byte_span(size, header, 2)) {
+                size_t left = size - header;
+                source_read(file, header, signature, left < sizeof(signature) ? left : sizeof(signature));
+                if (left >= 4 && !memcmp(signature, "PE\0\0", 4)) {
+                    exe_parse_pe(file, header, info);
+                    goto finished;
+                } else if (!memcmp(signature, "NE", 2)) {
+                    exe_parse_ne(file, header, info);
+                    goto finished;
+                } else if (!memcmp(signature, "LE", 2) || !memcmp(signature, "LX", 2)) {
+                    exe_parse_linear(file, header, info);
+                    goto finished;
+                }
+            }
+        }
+        exe_parse_mz(file, info);
+        goto finished;
+    }
+    if (size >= 4 && !memcmp(data, "PE\0\0", 4)) {
+        exe_parse_pe(file, 0, info);
+    } else if (size >= 2 && !memcmp(data, "NE", 2)) {
+        exe_parse_ne(file, 0, info);
+    } else if (size >= 2 && (!memcmp(data, "LE", 2) || !memcmp(data, "LX", 2))) {
+        exe_parse_linear(file, 0, info);
     } else {
-        exe_error(info, EXE_UNSUPPORTED, "Browser supports PE, NE, LE, LX and i386 NLM");
+        exe_error(info, EXE_UNSUPPORTED,
+                  "Browser supports ELF, PE, TE, Mach-O, NE, LE, LX, MZ and i386 NLM");
     }
 finished:
     if (file->failed)

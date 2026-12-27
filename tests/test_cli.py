@@ -539,15 +539,47 @@ class EditingTests(CliTestCase):
         self.assert_untouched(path, fixture.data)
 
     def test_incomplete_tables_list_what_they_hold(self):
-        unsupported = self.json("imports", ELF, status=2)
+        raw = FIXTURES / "raw_x86_64.bin"
+        unsupported = self.json("imports", raw, status=2)
         self.assertEqual((unsupported["status"], unsupported["rows"]), ("unsupported", []))
-        self.assertIn("supports PE", self.error("imports", ELF))
+        self.assertIn("Browser supports ELF", self.error("imports", raw))
         # Cut inside the import tables: the header is still readable.
         path = self.file(pe_fixture().data[:0x282])
         malformed = self.json("headers", path, status=2)
         self.assertEqual((malformed["format"], malformed["status"]), ("PE32", "malformed"))
         self.assertEqual([row["kind"] for row in malformed["rows"]], ["header"])
         self.assertIn(malformed["message"], self.run_cli("headers", path, status=2).stderr)
+
+    def test_elf_macho_te_mz_headers_and_imports(self):
+        elf_hdr = self.json("headers", ELF)
+        self.assertEqual((elf_hdr["format"], elf_hdr["status"]), ("ELF64", "ok"))
+        self.assertTrue(any("PT_LOAD" in row["text"] for row in elf_hdr["rows"]))
+
+        # The lhiew binary itself is a real ELF with DT_NEEDED, .dynsym/.symtab, and PHDRs.
+        self_hdr = self.json("headers", self.binary)
+        self.assertEqual(self_hdr["status"], "ok")
+        self.assertTrue(self_hdr["format"].startswith("ELF"))
+        self.assertTrue(any("Section .text" in row["text"] for row in self_hdr["rows"]))
+        self_imp = self.json("imports", self.binary)
+        self.assertEqual(self_imp["status"], "ok")
+        self.assertTrue(any(row["kind"] == "module" for row in self_imp["rows"]))
+        self.assertTrue(any(row["kind"] == "import" for row in self_imp["rows"]))
+        self.assertTrue(all(not row["editable"] for row in self_imp["rows"]))
+
+        filtered = self.json("headers", self.binary, "--filter", ".text")
+        self.assertTrue(filtered["rows"])
+        self.assertTrue(all(".text" in row["text"] for row in filtered["rows"]))
+
+        for name, expected_fmt, needle in (
+            ("macho_x86_64.bin", "Mach-O 64", "Segment __TEXT"),
+            ("macho_ppc64.bin", "Mach-O 64", "Segment __TEXT"),
+            ("te_x86_64.bin", "TE", "TE machine="),
+            ("mz_x86_16.bin", "MZ", "MZ CS:IP="),
+        ):
+            with self.subTest(fixture=name):
+                res = self.json("headers", ARCHITECTURES / name)
+                self.assertEqual((res["format"], res["status"]), (expected_fmt, "ok"))
+                self.assertTrue(any(needle in row["text"] for row in res["rows"]))
 
     def test_crypt_xor_program_and_script(self):
         data = bytes(range(16))

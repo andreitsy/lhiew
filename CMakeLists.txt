@@ -113,6 +113,8 @@ add_library(lhiew_core STATIC
     src/executable_ne.c
     src/executable_linear.c
     src/executable_nlm.c
+    src/executable_elf.c
+    src/executable_macho.c
     src/executable_browser.c
     src/cli.c
 )
@@ -139,7 +141,7 @@ endfunction()
 
 foreach(module append_buffer types terminal editor bookmarks addressing config file_buffer file_backup hex_edit
         block block_ops color_markers render input disassembler binary_fixtures architectures binary archive search strings wildcard calc crypt names xlat
-        executable_pe executable_ne executable_linear executable_nlm)
+        executable_pe executable_ne executable_linear executable_nlm executable_elf)
     lhiew_add_test(${module})
 endforeach()
 # Compile the same backend with deterministic I/O/allocation fault injection.

@@ -7,6 +7,7 @@
 #include "lhiew/input.h"
 #include "lhiew/render.h"
 #include "lhiew/terminal.h"
+#include "lhiew/wildcard.h"
 
 #include <string.h>
 #include <sys/stat.h>
@@ -31,8 +32,76 @@ int executable_row_is_import(const executableRow *row) {
     return row->kind == EXE_MODULE || row->kind == EXE_IMPORT;
 }
 
-static int visible(const executableRow *row) {
+static int extract_primary_token(const char *label, const char **token, size_t *len) {
+    const char *bang = strchr(label, '!');
+    if (bang && bang[1]) {
+        const char *start = bang + 1;
+        const char *end = strchr(start, ' ');
+        *token = start;
+        *len = end ? (size_t)(end - start) : strlen(start);
+        return *len > 0;
+    }
+    if (label[0] == '[') {
+        const char *close = strchr(label, ']');
+        if (close && close[1] == ' ' && close[2]) {
+            const char *start = close + 2;
+            const char *end = strchr(start, ' ');
+            *token = start;
+            *len = end ? (size_t)(end - start) : strlen(start);
+            return *len > 0;
+        }
+    }
+    static const char *const prefixes[] = {
+        "Module ", "Needed ", "Dylib ", "Section ", "Segment "
+    };
+    for (size_t i = 0; i < sizeof(prefixes) / sizeof(prefixes[0]); ++i) {
+        size_t plen = strlen(prefixes[i]);
+        if (!strncmp(label, prefixes[i], plen) && label[plen]) {
+            const char *start = label + plen;
+            const char *end = strchr(start, ' ');
+            *token = start;
+            *len = end ? (size_t)(end - start) : strlen(start);
+            return *len > 0;
+        }
+    }
+    return 0;
+}
+
+int executable_row_matches_filter(const executableRow *row, const char *filter, size_t filter_len) {
+    if (!row) return 0;
+    if (!filter || !filter_len) return 1;
+    int negate = 0;
+    if (filter[0] == '!') {
+        negate = 1;
+        filter++;
+        filter_len--;
+    }
+    size_t label_len = strlen(row->label);
+    int matched = wildcard_match_n(filter, filter_len, row->label, label_len, 1);
+    if (!matched) {
+        const char *token = NULL;
+        size_t token_len = 0;
+        if (extract_primary_token(row->label, &token, &token_len))
+            matched = wildcard_match_n(filter, filter_len, token, token_len, 1);
+    }
+    return negate ? !matched : matched;
+}
+
+static int tab_matches(const executableRow *row) {
     return executable_row_is_import(row) == global_cfg.executable_imports;
+}
+
+static int visible(const executableRow *row) {
+    if (!tab_matches(row)) return 0;
+    return executable_row_matches_filter(row, global_cfg.executable_filter,
+                                         global_cfg.executable_filter_length);
+}
+
+static size_t tab_count(void) {
+    size_t count = 0;
+    for (size_t i = 0; i < browser.count; ++i)
+        if (tab_matches(&browser.rows[i])) count++;
+    return count;
 }
 
 static size_t visible_count(void) {
@@ -64,6 +133,8 @@ void executable_browser_open(void) {
     global_cfg.executable_imports = 1;
     global_cfg.executable_choice = 0;
     global_cfg.executable_prompt = 0;
+    global_cfg.executable_filter[0] = '\0';
+    global_cfg.executable_filter_length = 0;
     refresh();
     global_cfg.executable_browser = 1;
     global_cfg.statusmsg[0] = '\0';
@@ -72,6 +143,8 @@ void executable_browser_open(void) {
 void executable_browser_close(void) {
     global_cfg.executable_browser = 0;
     global_cfg.executable_prompt = 0;
+    global_cfg.executable_filter[0] = '\0';
+    global_cfg.executable_filter_length = 0;
     executable_free(&browser);
 }
 
@@ -150,12 +223,38 @@ static void apply_edit(void) {
     editor_set_status_message("Import edit staged; F9 saves, Esc returns to hex");
 }
 
+static void start_filter(void) {
+    size_t len = global_cfg.executable_filter_length;
+    if (len >= sizeof(global_cfg.executable_input))
+        len = sizeof(global_cfg.executable_input) - 1;
+    memcpy(global_cfg.executable_input, global_cfg.executable_filter, len);
+    global_cfg.executable_input[len] = '\0';
+    global_cfg.executable_input_length = len;
+    global_cfg.executable_prompt = 3;
+    global_cfg.statusmsg[0] = '\0';
+}
+
+static void apply_filter(void) {
+    size_t len = global_cfg.executable_input_length;
+    if (len >= sizeof(global_cfg.executable_filter))
+        len = sizeof(global_cfg.executable_filter) - 1;
+    memcpy(global_cfg.executable_filter, global_cfg.executable_input, len);
+    global_cfg.executable_filter[len] = '\0';
+    global_cfg.executable_filter_length = len;
+    global_cfg.executable_prompt = 0;
+    global_cfg.executable_choice = 0;
+    global_cfg.statusmsg[0] = '\0';
+}
+
 static void prompt_key(int key) {
     if (key == '\x1b') {
         global_cfg.executable_prompt = 0;
         global_cfg.statusmsg[0] = '\0';
     } else if (key == '\r' || key == '\n') {
-        apply_edit();
+        if (global_cfg.executable_prompt == 3)
+            apply_filter();
+        else
+            apply_edit();
     } else if (editor_prompt_key(global_cfg.executable_input, &global_cfg.executable_input_length,
                                  sizeof(global_cfg.executable_input), key) > 0) {
         global_cfg.statusmsg[0] = '\0';
@@ -169,6 +268,16 @@ void executable_browser_keypress(int key) {
     }
     switch (key) {
         case '\x1b':
+            if (global_cfg.executable_filter_length) {
+                global_cfg.executable_filter[0] = '\0';
+                global_cfg.executable_filter_length = 0;
+                global_cfg.executable_choice = 0;
+                global_cfg.statusmsg[0] = '\0';
+                return;
+            }
+            if (!file_ready()) return;
+            executable_browser_close();
+            return;
         case F8_KEY:
             if (!file_ready()) return;
             executable_browser_close();
@@ -177,6 +286,10 @@ void executable_browser_keypress(int key) {
             global_cfg.executable_imports = !global_cfg.executable_imports;
             global_cfg.executable_choice = 0;
             global_cfg.statusmsg[0] = '\0';
+            return;
+        case F7_KEY:
+        case '/':
+            start_filter();
             return;
         case F3_KEY:
             start_edit();
@@ -220,6 +333,12 @@ void executable_draw_row(append_buffer *ab, const executableRow *row, size_t wid
 
 void executable_browser_draw(append_buffer *ab) {
     if (global_cfg.executable_prompt) {
+        if (global_cfg.executable_prompt == 3) {
+            editor_draw_prompt(ab, "Filter wildcard (*, ?, {a-z}, !negate)",
+                               global_cfg.executable_input, global_cfg.executable_input_length,
+                               "Ctrl-U clears | Enter applies | Esc cancels");
+            return;
+        }
         const executableRow *edit = selected();
         char title[80];
         if (global_cfg.executable_prompt == 1)
@@ -231,22 +350,36 @@ void executable_browser_draw(append_buffer *ab) {
         return;
     }
     size_t count = visible_count();
+    size_t total = tab_count();
     size_t visible_rows = global_cfg.screenrows > 1 ? global_cfg.screenrows - 1 : 1;
     size_t first = global_cfg.executable_choice / visible_rows * visible_rows;
     size_t position = 0, index = 0;
     for (size_t y = 0; y < global_cfg.screenrows; ++y) {
         append_to_buffer(ab, "\x1b[K", 3);
-        char line[sizeof(browser.message)] = "";
+        char line[512] = "";
         const executableRow *row = NULL;
         if (!y) {
-            snprintf(line, sizeof(line), "%s %s %zu/%zu%s", browser.format,
-                     global_cfg.executable_imports ? "Imports" : "Headers/regions",
-                     count ? global_cfg.executable_choice + 1 : 0, count,
-                     browser.status == EXE_OK ? "" : " [incomplete]");
+            if (global_cfg.executable_filter_length) {
+                snprintf(line, sizeof(line), "%s %s %zu/%zu (matched %zu/%zu: %s)%s",
+                         browser.format,
+                         global_cfg.executable_imports ? "Imports" : "Headers/regions",
+                         count ? global_cfg.executable_choice + 1 : 0, count,
+                         count, total, global_cfg.executable_filter,
+                         browser.status == EXE_OK ? "" : " [incomplete]");
+            } else {
+                snprintf(line, sizeof(line), "%s %s %zu/%zu%s", browser.format,
+                         global_cfg.executable_imports ? "Imports" : "Headers/regions",
+                         count ? global_cfg.executable_choice + 1 : 0, count,
+                         browser.status == EXE_OK ? "" : " [incomplete]");
+            }
         } else if (!count && y == 1) {
-            snprintf(line, sizeof(line), "%s", browser.status == EXE_OK
-                     ? (global_cfg.executable_imports ? "No imports" : "No header records")
-                     : browser.message);
+            if (global_cfg.executable_filter_length && total) {
+                snprintf(line, sizeof(line), "No matching records (Esc clears filter)");
+            } else {
+                snprintf(line, sizeof(line), "%s", browser.status == EXE_OK
+                         ? (global_cfg.executable_imports ? "No imports" : "No header records")
+                         : browser.message);
+            }
         } else {
             while (!row && index < browser.count) {
                 const executableRow *next = &browser.rows[index++];
@@ -268,8 +401,12 @@ void executable_browser_draw(append_buffer *ab) {
 }
 
 const char *executable_browser_message(void) {
+    if (global_cfg.executable_prompt == 3) return "Enter apply | ^U clear | Esc cancel";
     if (global_cfg.executable_prompt) return "Enter stage | ^U clear | Esc cancel";
     if (browser.message[0]) return browser.message;
-    return global_cfg.screencols < 40 ? "Tab view F3 edit Esc back"
-        : "Tab imports/headers | Enter hex | F3 edit | F9 save | Esc back";
+    if (global_cfg.executable_filter_length)
+        return global_cfg.screencols < 48 ? "F7 filter Esc clear filter"
+            : "F7 or / filter | Tab view | Enter hex | Esc clear filter";
+    return global_cfg.screencols < 48 ? "Tab view F7 filter F3 edit Esc back"
+        : "Tab imports/headers | F7 or / filter | Enter hex | F3 edit | F9 save | Esc back";
 }

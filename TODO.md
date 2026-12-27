@@ -134,17 +134,20 @@ LHiew's `src/search.c` currently matches exact hex pairs or case-sensitive ASCII
 
 LHiew detects ELF/PE/TE/Mach-O/MZ/NLM for disassembly, while `src/executable*.c` browses only PE, NE, LE/LX, and i386 NLM v4 imports/regions.
 
-- [ ] **ELF, Mach-O, TE/TE64, and DOS MZ browser panels (`F8`)**
-  - *Requirement:* Add structured header, program-header/segment (`PT_LOAD`, `PT_DYNAMIC`, `PT_TLS`, `PT_GNU_EH_FRAME`, `PT_GNU_STACK`, zero-PHDR ELFs), section, and load-command views for ELF32/64, thin/universal Mach-O, TE/TE64, and MZ executables (available for read-only files as well).
+- [x] **ELF, Mach-O, TE/TE64, and DOS MZ browser panels (`F8`)**
+  - *Done:* Added bounded `byteSource` parsers in `src/executable_elf.c` and `src/executable_macho.c` covering ELF32/64 (LE & BE, headers, program headers including `PT_LOAD`/`PT_DYNAMIC`/`PT_INTERP`/`PT_NOTE`/`PT_TLS`/`PT_GNU_EH_FRAME`/`PT_GNU_STACK` and zero-PHDR objects, section headers with `.shstrtab`, `DT_NEEDED` via `DT_STRTAB`, and `.dynsym`/`.symtab` symbols), thin Mach-O 32/64 (LE & BE, `LC_SEGMENT`/`LC_SEGMENT_64`, sections, `LC_MAIN`, `LC_SYMTAB`, `LC_LOAD_DYLIB`), TE/TE64 (`VZ`), and plain DOS MZ headers/code regions, exposed in `F8`, `lhiew headers`, and `lhiew imports`.
+  - *Remaining:* Universal/fat Mach-O slice browsing (tracked below).
 - [ ] **Universal Mach-O slice chooser & hybrid PE (`ARM64EC`/`ARM64X`) support**
   - *Gap:* Both are currently detected and reported as `unsupported`.
   - *Requirement:* Let users pick a slice in fat/universal Mach-O binaries (scoping architecture, entry, and address mappings to the chosen slice) and inspect hybrid PE images.
 - [ ] **NE, LE/LX, and extended NetWare (`NLM`/`DSK`/`LAN`) architecture & mapping parity**
   - *Requirement:* Wire NE (16-bit real/protected x86) and LE/LX (16/32-bit x86) into automatic architecture detection and segment/object runtime address resolution; support VxD/VMM service call naming (`VMMcall`/`VxDcall`) for LE drivers; broaden NetWare parser support beyond primary i386 v4 `.nlm` to `.dsk`, `.lan`, and related module headers.
 - [ ] **Exports & Symbol tables (`F8-F9`, ELF/Mach-O `SymTab` & `DT_STRTAB`)**
-  - *Requirement:* Parse and display export directories (PE, NE, LE/LX) and symbol tables (ELF `.symtab`/`.dynsym`/`DT_STRTAB`, Mach-O `LC_SYMTAB`) with wildcard filtering (`F7`), sorting, Enter-to-jump RVA/offset navigation, C++/MSVC export undecoration, and inline symbol rendering on disassembly call/jmp/data operands.
+  - *Progress:* ELF `.dynsym`/`.symtab` + `DT_NEEDED`/`DT_STRTAB` and Mach-O `LC_SYMTAB` + `LC_LOAD_DYLIB` are now browsable in `F8` (with `F8-F7` wildcard filtering and Enter-to-jump offset navigation) and `lhiew imports`.
+  - *Remaining:* PE/NE/LE/LX export directories (`F8-F9`), sorting, C++/MSVC export undecoration, and inline symbol rendering on disassembly operands.
 - [ ] **Import browser enhancements (`F8-F7` filter, delay imports, inline operand resolution)**
-  - *Requirement:* Add wildcard filtering (`F8-F7`, e.g., `reg*key*`), optional alphabetical DLL sorting, PE delay-load import table decoding, and inline disassembly annotations showing imported symbol names on indirect calls/jumps.
+  - *Progress:* Added `F8-F7` (and `/`) case-insensitive Hiew wildcard filtering in `src/executable_browser.c` (plus `--filter` in `lhiew imports` and `lhiew headers`) with matched counts in the title and `Esc` clear/cancel.
+  - *Remaining:* Optional alphabetical DLL sorting, PE delay-load import table decoding, and inline disassembly annotations showing imported symbol names on indirect calls/jumps.
 - [ ] **PE Resource Table browser (`F8-F12`) & Exception Handlers table (`F8-Alt-F4`)**
   - *Requirement:* Parse PE `.rsrc` trees with sorting and raw resource extraction/saving to disk (`F8-F12`, Hiew 8.21/8.24), and parse PE `.pdata` / `IMAGE_DIRECTORY_ENTRY_EXCEPTION` records (`F8-Alt-F4`, Hiew 8.75).
 - [ ] **Structured header & section editing + PE/MZ fixup highlighting**

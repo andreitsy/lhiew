@@ -1,0 +1,410 @@
+#include "lhiew/types.h"
+#include "executable_internal.h"
+
+#include <inttypes.h>
+#include <string.h>
+
+typedef struct machoSeg {
+    uint64_t vmaddr;
+    uint64_t fileoff;
+    uint64_t filesize;
+} machoSeg;
+
+static const char *macho_cpu_name(uint32_t cpu, char buf[20]) {
+    switch (cpu) {
+        case 6: return "M68K";
+        case 7: return "x86";
+        case 0x01000007u: return "x86-64";
+        case 12: return "ARM";
+        case 0x0100000cu: case 0x0200000cu: return "ARM64";
+        case 14: return "SPARC";
+        case 18: return "PPC";
+        case 0x01000012u: return "PPC64";
+        default:
+            snprintf(buf, 20, "cpu=0x%x", cpu);
+            return buf;
+    }
+}
+
+static const char *macho_filetype_name(uint32_t ft, char buf[16]) {
+    switch (ft) {
+        case 1: return "OBJECT";
+        case 2: return "EXECUTE";
+        case 3: return "FVMLIB";
+        case 4: return "CORE";
+        case 5: return "PRELOAD";
+        case 6: return "DYLIB";
+        case 7: return "DYLINKER";
+        case 8: return "BUNDLE";
+        case 10: return "DSYM";
+        case 11: return "KEXT";
+        default:
+            snprintf(buf, 16, "type=%u", ft);
+            return buf;
+    }
+}
+
+static const char *macho_sym_type(uint8_t n_type) {
+    switch (n_type & 0x0eu) {
+        case 0x00u: return "UNDF";
+        case 0x02u: return "ABS";
+        case 0x0au: return "INDR";
+        case 0x0cu: return "PBUD";
+        case 0x0eu: return "SECT";
+        default: return "SYM";
+    }
+}
+
+static void copy_fixed_name(const uint8_t *src, size_t max_len, char *dst) {
+    size_t len = 0;
+    while (len < max_len && src[len] != '\0') {
+        dst[len] = (char)src[len];
+        len++;
+    }
+    dst[len] = '\0';
+}
+
+static int macho_add_seg(machoSeg **segs, size_t *count, size_t *cap,
+                         executableInfo *info, uint64_t vmaddr,
+                         uint64_t fileoff, uint64_t filesize) {
+    if (!filesize) return 1;
+    if (*count == *cap) {
+        size_t next = *cap ? *cap * 2 : 16;
+        machoSeg *grown = realloc(*segs, next * sizeof(*grown));
+        if (!grown)
+            return exe_error(info, EXE_LIMIT, "Not enough memory for Mach-O segments");
+        *segs = grown;
+        *cap = next;
+    }
+    (*segs)[(*count)++] = (machoSeg){vmaddr, fileoff, filesize};
+    return 1;
+}
+
+static int macho_vaddr_to_offset(const machoSeg *segs, size_t count,
+                                 uint64_t vmaddr, size_t *out_offset) {
+    for (size_t i = 0; i < count; ++i) {
+        if (vmaddr >= segs[i].vmaddr && vmaddr - segs[i].vmaddr < segs[i].filesize) {
+            *out_offset = (size_t)(segs[i].fileoff + (vmaddr - segs[i].vmaddr));
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int exe_parse_macho(byteSource *file, executableInfo *info) {
+    snprintf(info->format, sizeof(info->format), "Mach-O");
+    size_t size = file->size;
+    uint8_t hdr[32];
+    if (size < 28 || !source_read(file, 0, hdr, size < 32 ? size : 32))
+        return exe_error(info, EXE_MALFORMED, "Truncated Mach-O header");
+
+    uint32_t magic = read_le32(hdr);
+    int be = magic == 0xcefaedfeu || magic == 0xcffaedfeu;
+    int wide = magic == 0xfeedfacfu || magic == 0xcffaedfeu;
+    if (magic != 0xfeedfaceu && magic != 0xfeedfacfu &&
+        magic != 0xcefaedfeu && magic != 0xcffaedfeu)
+        return exe_error(info, EXE_UNSUPPORTED, "Unsupported Mach-O magic");
+
+    size_t header_size = wide ? 32 : 28;
+    if (size < header_size)
+        return exe_error(info, EXE_MALFORMED, "Truncated Mach-O header");
+
+    uint32_t cputype = read_u32(hdr + 4, be);
+    uint32_t filetype = read_u32(hdr + 12, be);
+    uint32_t ncmds = read_u32(hdr + 16, be);
+    uint32_t sizeofcmds = read_u32(hdr + 20, be);
+    uint32_t flags = read_u32(hdr + 24, be);
+
+    if (!byte_span(size, header_size, sizeofcmds) || ncmds > sizeofcmds / 8)
+        return exe_error(info, EXE_MALFORMED, "Invalid Mach-O load command table");
+
+    snprintf(info->format, sizeof(info->format), "%s", wide ? "Mach-O 64" : "Mach-O 32");
+    char cpu_buf[20], ft_buf[16];
+    if (!exe_add(info, EXE_HEADER, 0, header_size,
+                 "%s %s %s %s ncmds=%u flags=%08x",
+                 info->format, be ? "BE" : "LE",
+                 macho_cpu_name(cputype, cpu_buf),
+                 macho_filetype_name(filetype, ft_buf),
+                 ncmds, flags))
+        return 0;
+
+    machoSeg *segs = NULL;
+    size_t seg_count = 0, seg_cap = 0;
+
+    int has_symtab = 0;
+    uint32_t symoff = 0, nsyms = 0, stroff = 0, strsize = 0;
+
+    size_t offset = header_size;
+    size_t end = header_size + sizeofcmds;
+    int ok = 1;
+
+    for (uint32_t i = 0; ok && i < ncmds; ++i) {
+        uint8_t cmd_hdr[8];
+        if (!byte_span(end, offset, 8) || !source_read(file, offset, cmd_hdr, 8)) {
+            ok = exe_error(info, EXE_MALFORMED, "Truncated Mach-O load command");
+            break;
+        }
+        uint32_t cmd = read_u32(cmd_hdr, be);
+        uint32_t cmdsize = read_u32(cmd_hdr + 4, be);
+        if (cmdsize < 8 || !byte_span(end, offset, cmdsize)) {
+            ok = exe_error(info, EXE_MALFORMED, "Invalid Mach-O load command size");
+            break;
+        }
+
+        if (cmd == 0x1u || cmd == 0x19u) { /* LC_SEGMENT / LC_SEGMENT_64 */
+            int seg64 = cmd == 0x19u;
+            size_t fixed = seg64 ? 72 : 56;
+            size_t stride = seg64 ? 80 : 68;
+            if (cmdsize < fixed) {
+                ok = exe_error(info, EXE_MALFORMED, "Truncated Mach-O segment command");
+                break;
+            }
+            uint8_t p[72];
+            if (!source_read(file, offset, p, fixed)) { ok = 0; break; }
+            uint32_t nsects = read_u32(p + (seg64 ? 64 : 48), be);
+            if (nsects > (cmdsize - fixed) / stride) {
+                ok = exe_error(info, EXE_MALFORMED, "Invalid Mach-O section count");
+                break;
+            }
+            uint64_t vmaddr = seg64 ? read_u64(p + 24, be) : read_u32(p + 24, be);
+            uint64_t vmsize = seg64 ? read_u64(p + 32, be) : read_u32(p + 28, be);
+            uint64_t fileoff = seg64 ? read_u64(p + 40, be) : read_u32(p + 32, be);
+            uint64_t filesize = seg64 ? read_u64(p + 48, be) : read_u32(p + 36, be);
+            if (!byte_span(size, fileoff, filesize)) {
+                ok = exe_error(info, EXE_MALFORMED, "Mach-O segment extends past file");
+                break;
+            }
+            if (!macho_add_seg(&segs, &seg_count, &seg_cap, info, vmaddr, fileoff, filesize)) {
+                ok = 0;
+                break;
+            }
+            char segname[17];
+            copy_fixed_name(p + 8, 16, segname);
+            size_t jump_off = filesize ? (size_t)fileoff : offset;
+            size_t jump_len = filesize ? (size_t)filesize : cmdsize;
+            if (!exe_add(info, EXE_REGION, jump_off, jump_len,
+                         "Segment %s vmaddr=%" PRIx64 " vmsize=%" PRIx64 " off=%" PRIx64 " size=%" PRIx64,
+                         segname, vmaddr, vmsize, fileoff, filesize)) {
+                ok = 0;
+                break;
+            }
+            for (uint32_t j = 0; j < nsects; ++j) {
+                size_t sect_hdr_off = offset + fixed + (size_t)j * stride;
+                uint8_t s[80];
+                if (!source_read(file, sect_hdr_off, s, stride)) { ok = 0; break; }
+                char sectname[17], ssegname[17];
+                copy_fixed_name(s, 16, sectname);
+                copy_fixed_name(s + 16, 16, ssegname);
+                uint64_t saddr = seg64 ? read_u64(s + 32, be) : read_u32(s + 32, be);
+                uint64_t ssize = seg64 ? read_u64(s + 40, be) : read_u32(s + 36, be);
+                uint32_t soff = read_u32(s + (seg64 ? 48 : 40), be);
+                uint32_t sflags = read_u32(s + (seg64 ? 64 : 56), be);
+                unsigned stype = sflags & 0xffu;
+                int zerofill = stype == 1 || stype == 12 || stype == 18;
+                if (!zerofill && ssize && !byte_span(size, soff, ssize)) {
+                    ok = exe_error(info, EXE_MALFORMED, "Mach-O section extends past file");
+                    break;
+                }
+                size_t sjump = (!zerofill && ssize) ? (size_t)soff : sect_hdr_off;
+                size_t sjlen = (!zerofill && ssize) ? (size_t)ssize : stride;
+                if (!exe_add(info, EXE_REGION, sjump, sjlen,
+                             "Section %s,%s addr=%" PRIx64 " size=%" PRIx64 " flags=%08x",
+                             ssegname, sectname, saddr, ssize, sflags)) {
+                    ok = 0;
+                    break;
+                }
+            }
+        } else if (cmd == 0x80000028u) { /* LC_MAIN */
+            if (cmdsize < 24) {
+                ok = exe_error(info, EXE_MALFORMED, "Truncated Mach-O LC_MAIN command");
+                break;
+            }
+            uint8_t p[24];
+            if (!source_read(file, offset, p, 24)) { ok = 0; break; }
+            uint64_t entryoff = read_u64(p + 8, be);
+            uint64_t stacksize = read_u64(p + 16, be);
+            if (!exe_add(info, EXE_HEADER, offset, cmdsize,
+                         "LC_MAIN entryoff=%" PRIx64 " stacksize=%" PRIx64,
+                         entryoff, stacksize)) {
+                ok = 0;
+                break;
+            }
+        } else if (cmd == 0x2u) { /* LC_SYMTAB */
+            if (cmdsize < 24) {
+                ok = exe_error(info, EXE_MALFORMED, "Truncated Mach-O LC_SYMTAB command");
+                break;
+            }
+            uint8_t p[24];
+            if (!source_read(file, offset, p, 24)) { ok = 0; break; }
+            symoff = read_u32(p + 8, be);
+            nsyms = read_u32(p + 12, be);
+            stroff = read_u32(p + 16, be);
+            strsize = read_u32(p + 20, be);
+            has_symtab = 1;
+            if (!exe_add(info, EXE_HEADER, offset, cmdsize,
+                         "LC_SYMTAB symoff=%x nsyms=%u stroff=%x strsize=%x",
+                         symoff, nsyms, stroff, strsize)) {
+                ok = 0;
+                break;
+            }
+        } else if (cmd == 0x0cu || cmd == 0x80000018u || cmd == 0x8000001fu ||
+                   cmd == 0x20u || cmd == 0x80000023u) { /* LC_LOAD*_DYLIB */
+            if (cmdsize < 24) {
+                ok = exe_error(info, EXE_MALFORMED, "Truncated Mach-O dylib command");
+                break;
+            }
+            uint8_t p[24];
+            if (!source_read(file, offset, p, 24)) { ok = 0; break; }
+            uint32_t name_off = read_u32(p + 8, be);
+            if (name_off < 24 || name_off >= cmdsize) {
+                ok = exe_error(info, EXE_MALFORMED, "Invalid Mach-O dylib name offset");
+                break;
+            }
+            char dylib[256];
+            size_t chars, len;
+            if (!exe_name(file, offset + name_off, offset + cmdsize, 0,
+                          dylib, &chars, &len) || !len) {
+                ok = exe_error(info, EXE_MALFORMED, "Invalid Mach-O dylib name");
+                break;
+            }
+            if (!exe_add(info, EXE_MODULE, offset, cmdsize, "Dylib %s", dylib)) {
+                ok = 0;
+                break;
+            }
+        }
+        offset += cmdsize;
+    }
+
+    if (ok && offset != end)
+        ok = exe_error(info, EXE_MALFORMED, "Mach-O load commands do not fill sizeofcmds");
+
+    if (ok && has_symtab && nsyms) {
+        size_t stride = wide ? 16 : 12;
+        if (!byte_span(size, stroff, strsize) ||
+            symoff > size || nsyms > (size - symoff) / stride) {
+            ok = exe_error(info, EXE_MALFORMED, "Invalid Mach-O symbol/string table span");
+        } else {
+            size_t str_end = (size_t)stroff + strsize;
+            for (uint32_t i = 0; ok && i < nsyms; ++i) {
+                size_t rec_off = (size_t)symoff + (size_t)i * stride;
+                uint8_t sym[16];
+                if (!source_read(file, rec_off, sym, stride)) { ok = 0; break; }
+                uint32_t n_strx = read_u32(sym, be);
+                uint8_t n_type = sym[4];
+                uint64_t n_value = wide ? read_u64(sym + 8, be) : read_u32(sym + 8, be);
+                if ((n_type & 0xe0u) && !n_strx) continue; /* Empty STAB entry */
+                if (!n_strx || n_strx >= strsize) continue;
+                char name[256];
+                size_t chars, len;
+                if (!exe_name(file, (size_t)stroff + n_strx, str_end, 0,
+                              name, &chars, &len) || !len)
+                    continue;
+                size_t jump_off = rec_off;
+                if ((n_type & 0x0eu) == 0x0eu &&
+                    macho_vaddr_to_offset(segs, seg_count, n_value, &jump_off)) {
+                    /* Resolved to mapped file offset. */
+                }
+                if (!exe_add(info, EXE_IMPORT, jump_off, stride,
+                             "[symtab] %s (%s%s val=%" PRIx64 ")",
+                             name, macho_sym_type(n_type),
+                             (n_type & 0x01u) ? " EXT" : "",
+                             n_value)) {
+                    ok = 0;
+                    break;
+                }
+            }
+        }
+    }
+
+    free(segs);
+    return ok;
+}
+
+int exe_parse_te(byteSource *file, executableInfo *info) {
+    snprintf(info->format, sizeof(info->format), "TE");
+    size_t size = file->size;
+    uint8_t hdr[40];
+    if (size < 40 || !source_read(file, 0, hdr, 40))
+        return exe_error(info, EXE_MALFORMED, "Truncated TE header");
+    uint16_t machine = read_le16(hdr + 2);
+    uint8_t num_sections = hdr[4];
+    uint16_t stripped_raw = read_le16(hdr + 6);
+    if (stripped_raw < 40)
+        return exe_error(info, EXE_MALFORMED, "Invalid TE stripped size");
+    size_t stripped = (size_t)(stripped_raw - 40);
+    uint32_t entry_rva = read_le32(hdr + 8);
+    uint64_t image_base = read_le64(hdr + 16);
+
+    if (!byte_span(size, 40, (uint64_t)num_sections * 40))
+        return exe_error(info, EXE_MALFORMED, "Truncated TE section table");
+
+    if (!exe_add(info, EXE_HEADER, 0, 40,
+                 "TE machine=%04x sections=%u stripped=%zu base=%" PRIx64 " entry RVA=%08x",
+                 machine, num_sections, stripped, image_base, entry_rva))
+        return 0;
+
+    for (unsigned i = 0; i < num_sections; ++i) {
+        size_t sec_hdr = 40 + (size_t)i * 40;
+        uint8_t s[40];
+        if (!source_read(file, sec_hdr, s, 40)) return 0;
+        char name[9];
+        copy_fixed_name(s, 8, name);
+        uint32_t rva = read_le32(s + 12);
+        uint32_t raw_size = read_le32(s + 16);
+        uint32_t raw_off = read_le32(s + 20);
+        uint32_t flags = read_le32(s + 36);
+        size_t file_off = sec_hdr;
+        size_t span_len = 40;
+        if (raw_size) {
+            if (raw_off < stripped || !byte_span(size, raw_off - stripped, raw_size))
+                return exe_error(info, EXE_MALFORMED, "TE section extends past file");
+            file_off = raw_off - stripped;
+            span_len = raw_size;
+        }
+        if (!exe_add(info, EXE_REGION, file_off, span_len,
+                     "Section %s RVA=%08x size=%x flags=%08x",
+                     name, rva, raw_size, flags))
+            return 0;
+    }
+    return 1;
+}
+
+int exe_parse_mz(byteSource *file, executableInfo *info) {
+    snprintf(info->format, sizeof(info->format), "MZ");
+    size_t size = file->size;
+    uint8_t hdr[28];
+    if (size < 28 || !source_read(file, 0, hdr, 28))
+        return exe_error(info, EXE_MALFORMED, "Truncated DOS header");
+
+    uint16_t last_page = read_le16(hdr + 2);
+    uint16_t pages = read_le16(hdr + 4);
+    uint16_t relocs = read_le16(hdr + 6);
+    uint16_t header_paras = read_le16(hdr + 8);
+    uint16_t init_ss = read_le16(hdr + 14);
+    uint16_t init_sp = read_le16(hdr + 16);
+    uint16_t init_ip = read_le16(hdr + 20);
+    uint16_t init_cs = read_le16(hdr + 22);
+    uint16_t reloc_off = read_le16(hdr + 24);
+
+    size_t header_bytes = (size_t)header_paras * 16;
+    if (!pages || last_page >= 512 || header_bytes < 28)
+        return exe_error(info, EXE_MALFORMED, "Invalid DOS MZ header");
+    size_t image_size = (size_t)(pages - 1) * 512 + (last_page ? last_page : 512);
+    if (image_size > size || header_bytes > image_size)
+        return exe_error(info, EXE_MALFORMED, "DOS MZ image extends past file");
+    if (relocs && (reloc_off > header_bytes || relocs > (header_bytes - reloc_off) / 4))
+        return exe_error(info, EXE_MALFORMED, "Invalid DOS MZ relocation table");
+
+    if (!exe_add(info, EXE_HEADER, 0, header_bytes,
+                 "MZ CS:IP=%04x:%04x SS:SP=%04x:%04x pages=%u relocs=%u hdr_paras=%u",
+                 init_cs, init_ip, init_ss, init_sp, pages, relocs, header_paras))
+        return 0;
+
+    size_t code_size = image_size - header_bytes;
+    if (code_size) {
+        if (!exe_add(info, EXE_REGION, header_bytes, code_size,
+                     "Code image off=%zx size=%zx", header_bytes, code_size))
+            return 0;
+    }
+    return 1;
+}

@@ -16,3 +16,7 @@ int exe_parse_pe(byteSource *file, size_t header, executableInfo *info);
 int exe_parse_ne(byteSource *file, size_t header, executableInfo *info);
 int exe_parse_linear(byteSource *file, size_t header, executableInfo *info);
 int exe_parse_nlm(byteSource *file, executableInfo *info);
+int exe_parse_elf(byteSource *file, executableInfo *info);
+int exe_parse_macho(byteSource *file, executableInfo *info);
+int exe_parse_te(byteSource *file, executableInfo *info);
+int exe_parse_mz(byteSource *file, executableInfo *info);
