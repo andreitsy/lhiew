@@ -159,8 +159,9 @@ lhiew patch a.out --offset 0x10 --hex "90 90" --dry-run
 ```
 
 `--json` prints structured output, and `--dry-run` shows an edit without writing
-it. `lhiew help` lists all commands and options. See the
-[command line guide](docs/cli.md) for the command that matches each key, the JSON
+it. `lhiew help` lists all commands and options. The
+[command line guide](docs/cli-guide.md) walks through common tasks with examples.
+The [reference](docs/cli.md) covers the command that matches each key, the JSON
 fields and the exit statuses.
 
 #### Tests and sample binaries
