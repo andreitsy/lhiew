@@ -494,7 +494,7 @@ class TerminalResizeTests(unittest.TestCase):
                     viewer.quit()
 
     def test_shift_f1_sequences_and_menu_cancel(self):
-        for sequence in (b"\x1b[1;2P", b"\x1b[23~", b"\x1b[11;2~"):
+        for sequence in (b"\x1b[1;2P", b"\x1bO2P", b"\x1b[11;2~"):
             with self.subTest(sequence=sequence):
                 with Viewer(self.binary, self.fixture, 80, 24) as viewer:
                     viewer.expect_mode("text", 0, 257)

@@ -188,6 +188,8 @@ typedef struct editorConfig {
     size_t            macro_choice;
     size_t            macro_input_length;
     char              macro_input[MACRO_INPUT_MAX];
+    int               plugin_menu;
+    size_t            plugin_choice;
     int               intel_syntax;
     int               pack_nops;
     int               pack_int3;

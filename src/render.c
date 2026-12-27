@@ -14,6 +14,7 @@
 #include "lhiew/hex_edit.h"
 #include "lhiew/macros.h"
 #include "lhiew/names.h"
+#include "lhiew/plugin.h"
 #include "lhiew/search.h"
 #include "lhiew/strings.h"
 #include "lhiew/terminal.h"
@@ -640,6 +641,8 @@ void editor_draw_message_bar(append_buffer *ab) {
         message = names_message();
     } else if (global_cfg.macro_manager && expired) {
         message = macros_message();
+    } else if (global_cfg.plugin_menu && expired) {
+        message = plugin_menu_message();
     } else if (global_cfg.architecture_menu) {
         message = global_cfg.screencols < 64 ? "Enter apply | Esc cancel"
             : "Up/Down j/k | PgUp/PgDn | Enter apply | Esc cancel | Ctrl-Q quit";
@@ -737,6 +740,8 @@ void editor_draw_screen(append_buffer *ab) {
         names_draw(ab);
     } else if (global_cfg.macro_manager) {
         macros_draw(ab);
+    } else if (global_cfg.plugin_menu) {
+        plugin_menu_draw(ab);
     } else if (global_cfg.architecture_menu) {
         draw_architecture_menu(ab);
     } else if (global_cfg.color_picker) {
@@ -781,7 +786,8 @@ void editor_draw_screen(append_buffer *ab) {
         append_position(ab, 2, column);
         append_to_buffer(ab, "\x1b[?25h", 6);
     } else if ((global_cfg.executable_browser || global_cfg.strings_browser ||
-                global_cfg.names_browser || global_cfg.macro_manager) &&
+                global_cfg.names_browser || global_cfg.macro_manager ||
+                global_cfg.plugin_menu) &&
                !global_cfg.edit_exit_prompt) {
         append_position(ab, 1, 1);
     } else if (global_cfg.editing && edit_view_valid && !global_cfg.edit_exit_prompt &&

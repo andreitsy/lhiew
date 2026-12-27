@@ -239,8 +239,8 @@ int editor_read_key(void) {
         /* Consume unknown and oversized sequences in full, without stray keys. */
         if (overflow)
             return 0;
-        if (introducer == '[' &&
-            (!strcmp(seq, "1;2P") || !strcmp(seq, "23~") || !strcmp(seq, "11;2~")))
+        if ((introducer == '[' && (!strcmp(seq, "1;2P") || !strcmp(seq, "11;2~"))) ||
+            (introducer == 'O' && !strcmp(seq, "2P")))
             return SHIFT_F1;
         if ((introducer == '[' && (!strcmp(seq, "1;3P") || !strcmp(seq, "11;3~"))) ||
             (introducer == 'O' && !strcmp(seq, "3P"))) return ALT_F1;
@@ -267,7 +267,7 @@ int editor_read_key(void) {
             if (!strcmp(seq, "20~")) return F9_KEY;
             if (!strcmp(seq, "21~")) return F10_KEY;
             if (!strcmp(seq, "21;5~") || !strcmp(seq, "21^")) return CTRL_F10;
-            if (!strcmp(seq, "23;1~")) return F11_KEY;
+            if (!strcmp(seq, "23~") || !strcmp(seq, "23;1~")) return F11_KEY;
             if (!strcmp(seq, "24~") || !strcmp(seq, "24;1~")) return F12_KEY;
             if (!strcmp(seq, "24;2~") || !strcmp(seq, "24$")) return SHIFT_F12;
             if (!strcmp(seq, "1;5C") || !strcmp(seq, "5C")) return CTRL_RIGHT;

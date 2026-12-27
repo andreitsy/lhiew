@@ -56,6 +56,7 @@ same edits.
 | Transform bytes with Crypt VM or XOR | `crypt --program`, `crypt --script`, `crypt --xor` |
 | Try an edit, then discard it: `d` | `--dry-run` |
 | Calculator: `Alt-=`, `=` | `calc --expr` |
+| External `.so` plugins: `F11` (and `hemkeys.ini`) | `plugin --module PATH` |
 
 ## Offsets and long listings
 
@@ -90,6 +91,7 @@ there may be no further match from `next_offset` on.
 | `replace` | `before` and `after` rows, `matches`, `changed` bytes, `saved` |
 | `extract` | `offset`, `count`, `output`, `dest_offset` (`0x...` or `"append"`), `written` |
 | `calc` | `hex`, `unsigned`, `signed`, `octal`, `binary` |
+| `plugin` | `plugin`, `code`, `status`, `changed`, `saved`, `reloaded`, `offset` |
 
 - `bytes` is exact. `text` is what the viewer draws, with `.`, `@` or `?` for
   bytes that are not printable ASCII. `name` writes those as `\u0000` to `\u00ff`.
@@ -182,6 +184,20 @@ lhiew replace app.bin --hex "90 ?? 90" --replace-hex "90 90 90" --count 2
 
 Repeating an edit is safe: bytes that already hold the new value do not count as
 changed.
+
+## Plugins
+
+`plugin` loads a Linux shared-object (`.so`) module exporting
+`const lhiewPluginInfo *lhiew_plugin_info(void)` (see `include/lhiew/plugin.h`),
+validates its ABI version and file-type mask against `FILE`, and runs it
+non-interactively. Any bytes staged through `stage_patch` are saved with the
+usual `FILE.backup` protection unless `--dry-run` is passed; if the plugin
+returns `LHIEW_PLUGIN_RELOAD`, `FILE` is reloaded before reporting the result:
+
+```sh
+lhiew plugin app.elf --module ./plugins/checksum.so --json
+lhiew plugin app.bin --module ./plugins/patcher.so --offset 0x10 --dry-run
+```
 
 ## Exit status
 

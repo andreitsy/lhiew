@@ -15,6 +15,7 @@
 #include "lhiew/hex_edit.h"
 #include "lhiew/macros.h"
 #include "lhiew/names.h"
+#include "lhiew/plugin.h"
 #include "lhiew/render.h"
 #include "lhiew/search.h"
 #include "lhiew/strings.h"
@@ -315,6 +316,8 @@ static void leave_editor(int quit) {
         names_browser_close();
     if (global_cfg.macro_manager)
         macros_manager_close();
+    if (global_cfg.plugin_menu)
+        plugin_menu_close();
     if (global_cfg.editing && hex_edit_dirty_count()) {
         global_cfg.edit_exit_prompt = quit ? 2 : 1;
         return;
@@ -515,6 +518,9 @@ static void edit_keypress(int key) {
         case ALT_F6:
             strings_browser_open();
             return;
+        case F11_KEY:
+            plugin_menu_open();
+            return;
         case F12_KEY:
             names_browser_open();
             return;
@@ -667,6 +673,10 @@ static void dispatch_key_internal(int c, int from_macro) {
         names_keypress(c);
         return;
     }
+    if (global_cfg.plugin_menu) {
+        plugin_menu_keypress(c);
+        return;
+    }
     if (global_cfg.editing) {
         edit_keypress(c);
         return;
@@ -698,6 +708,9 @@ static void dispatch_key_internal(int c, int from_macro) {
             break;
         case ALT_F6:
             strings_browser_open();
+            break;
+        case F11_KEY:
+            plugin_menu_open();
             break;
         case F12_KEY:
             names_browser_open();

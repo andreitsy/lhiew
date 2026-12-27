@@ -13,6 +13,7 @@
 #include "lhiew/file_buffer.h"
 #include "lhiew/hex_edit.h"
 #include "lhiew/input.h"
+#include "lhiew/plugin.h"
 #include "lhiew/render.h"
 #include "lhiew/search.h"
 #include "lhiew/strings.h"
@@ -45,7 +46,7 @@ typedef enum cliArgument {
     OPT_REPLACE_HEX, OPT_REPLACE_TEXT, OPT_IGNORE_CASE,
     OPT_BACKWARD, OPT_NAME, OPT_ORDINAL, OPT_EXPR, OPT_PROGRAM, OPT_SCRIPT, OPT_XOR,
     OPT_OUTPUT, OPT_DEST_OFFSET, OPT_NOP, OPT_RANDOM,
-    OPT_MIN_LEN, OPT_FILTER, OPT_UTF16,
+    OPT_MIN_LEN, OPT_FILTER, OPT_UTF16, OPT_MODULE,
     OPT_DRY_RUN, OPT_JSON, OPT_HELP, OPT_LIMIT,
     ARG_FILE, ARG_END, ARG_INVALID
 } cliArgument;
@@ -83,6 +84,7 @@ static const cliOption option_table[OPT_LIMIT] = {
     [OPT_MIN_LEN] = {"--min-len", "N", "Minimum string length (default 4, minimum 4)"},
     [OPT_FILTER] = {"--filter", "PATTERN", "Hiew wildcard filter (*, ?, {a-z}, !negate)"},
     [OPT_UTF16] = {"--utf16", NULL, "Extract UTF-16LE strings instead of ASCII"},
+    [OPT_MODULE] = {"--module", "PATH", "Path to a shared-object (.so) plugin"},
     [OPT_DRY_RUN] = {"--dry-run", NULL, "Show the change without writing FILE or a backup"},
     [OPT_JSON] = {"--json", NULL, "Print one JSON object"},
     [OPT_HELP] = {"--help", NULL, "Show this help"},
@@ -1000,6 +1002,47 @@ static int run_strings(const cliOptions *options) {
     return finish_rows(options, more);
 }
 
+static int run_plugin(const cliOptions *options) {
+    const char *module = options->values[OPT_MODULE];
+    if (!module || !module[0])
+        return report("plugin needs --module PATH");
+    int dry_run = options->values[OPT_DRY_RUN] != NULL;
+    pluginRunResult result = {0};
+    if (!plugin_run_file(module, dry_run, &result)) {
+        if (global_cfg.editing)
+            hex_edit_cancel();
+        return report("%s", result.error[0] ? result.error : "plugin execution failed");
+    }
+    int saved = 0;
+    if (result.changed > 0) {
+        if (dry_run) {
+            hex_edit_cancel();
+        } else {
+            if (!hex_edit_save())
+                return report_status();
+            saved = 1;
+        }
+    } else if (global_cfg.editing) {
+        hex_edit_cancel();
+    }
+    if (json) {
+        put_text("{\"plugin\":");
+        put_json_string(result.name, strlen(result.name));
+        put(",\"code\":%d,\"status\":", result.code);
+        put_json_string(result.status, strlen(result.status));
+        put(",\"changed\":%zu,\"saved\":%s,\"reloaded\":%s,\"offset\":\"0x%zx\"}\n",
+            result.changed, saved ? "true" : "false",
+            result.reloaded ? "true" : "false", result.cur_byte);
+    } else {
+        put("plugin: %s\n", result.name);
+        put("status: %s\n", result.status[0] ? result.status : "ok");
+        put("changed: %zu%s\n", result.changed,
+            result.changed ? (saved ? " (saved)" : " (dry-run)") : "");
+        put("reloaded: %s\n", result.reloaded ? "yes" : "no");
+    }
+    return CLI_OK;
+}
+
 /* --- Arguments --- */
 
 #define LISTING (BIT(OPT_OFFSET) | BIT(OPT_COUNT) | BIT(OPT_WIDTH) | BIT(OPT_JSON))
@@ -1047,6 +1090,9 @@ static const cliCommand commands[] = {
      EDITING | BIT(OPT_COUNT) | BIT(OPT_HEX) | BIT(OPT_TEXT) | BIT(OPT_NOP) |
      BIT(OPT_RANDOM) | BIT(OPT_ARCH), 0,
      "Fill a byte range with a hex/text pattern, architecture NOPs or random bytes"},
+    {"plugin", run_plugin, HEX_MODE,
+     BIT(OPT_MODULE) | BIT(OPT_OFFSET) | BIT(OPT_DRY_RUN) | BIT(OPT_JSON), 0,
+     "Run a shared-object (.so) plugin against FILE"},
 };
 
 static const cliCommand *find_command(const char *name) {

@@ -195,8 +195,8 @@ LHiew's `printable_byte()` maps every byte >= `0x80` to `?` and wraps text stric
     - Enrich the status bar (when terminal width permits) with file percentage, macro indicator, search direction/scope (`F`/`B`), file state (`R`/`W`/`U`), `O`/`I` edit mode, bookmark slots, format badge, and 64-bit `high32'low32` offset.
     - Add an in-app `F1` context-sensitive help viewer with navigable `[Section]` topics.
     - Add optional SGR terminal mouse support (click to position cursor or select blocks, wheel scrolling, menu selection) and terminal clipboard integration (OSC 52 / `wl-copy` / `xclip` + forgiving hex/number paste sanitization).
-- [ ] **External plugin / module interface (`F11` HEM equivalent & `hemkeys.ini`)**
-  - *Requirement:* Design a clean Linux shared-object (`dlopen` `.so`) C17 plugin ABI inspired by Hiew's HEM SDK: expose read/patch callbacks, file/container/address metadata (`HemTableInfo`), file-type filters (`HEM_FLAG_FILEMASK`), reload signaling, an `F11` plugin launcher menu, and single-key hotkeys configured via `hemkeys.ini`.
+- [x] **External plugin / module interface (`F11` HEM equivalent & `hemkeys.ini`)**
+  - *Done:* Implemented C17 Linux `.so` plugin ABI (`include/lhiew/plugin.h`, `LHIEW_PLUGIN_ABI_VERSION 1`, `LHIEW_PLUGIN_MASK_*` file-type filters, `lhiewPluginHost` read/patch/status/goto callbacks and file/block/local-address context), dynamic `dlopen`/`dlclose` plugin loader and Hiew 7.45 `hemkeys.ini` parser (`src/plugin.c`), interactive `F11` launcher menu with `LHIEW_PLUGIN_RELOAD` handling, and `lhiew plugin FILE --module PATH [--json]` CLI subcommand.
 
 ---
 

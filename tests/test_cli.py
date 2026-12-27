@@ -945,6 +945,152 @@ class StringsTests(CliTestCase):
             viewer.quit()
 
 
+class PluginTests(CliTestCase):
+    def plugin_path(self, env_name, fallback_name):
+        from_env = os.environ.get(env_name)
+        if from_env:
+            return Path(from_env)
+        return self.binary.parent / fallback_name
+
+    def run_cli_env(self, env_updates, *arguments, status=0):
+        env = os.environ.copy()
+        for key, value in env_updates.items():
+            if value is None:
+                env.pop(key, None)
+            else:
+                env[key] = value
+        result = subprocess.run(
+            [str(self.binary), *map(str, arguments)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=env,
+        )
+        self.assertEqual(result.returncode, status,
+                         f"{arguments!r}\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}")
+        return result
+
+    def test_plugin_checksum_and_text_output(self):
+        sample = self.plugin_path("LHIEW_TEST_SAMPLE_PLUGIN", "sample_plugin.so")
+        path = self.file(b"ABCD1234")
+        res = self.run_cli_env({"LHIEW_SAMPLE_PLUGIN_ACTION": "checksum"},
+                               "plugin", path, "--module", sample, "--json")
+        data = json.loads(res.stdout)
+        self.assertEqual(data["plugin"], "Sample Plugin")
+        self.assertEqual(data["code"], 0)
+        self.assertIn("FNV1a=0x", data["status"])
+        self.assertIn("(8 bytes)", data["status"])
+        self.assertEqual(data["changed"], 0)
+        self.assertFalse(data["saved"])
+        self.assertFalse(data["reloaded"])
+        self.assertEqual(data["offset"], "0x0")
+
+        text_res = self.run_cli_env({"LHIEW_SAMPLE_PLUGIN_ACTION": "checksum"},
+                                    "plugin", path, "--module", sample)
+        self.assertIn("plugin: Sample Plugin", text_res.stdout)
+        self.assertIn("changed: 0", text_res.stdout)
+        self.assertIn("reloaded: no", text_res.stdout)
+
+    def test_plugin_patch_dry_run_save_and_reload(self):
+        sample = self.plugin_path("LHIEW_TEST_SAMPLE_PLUGIN", "sample_plugin.so")
+        original = bytes(range(0x10, 0x20))
+        path = self.file(original)
+        backup = Path(f"{path}.backup")
+
+        # Dry run reports changed bytes without modifying disk or creating backup.
+        dry = json.loads(self.run_cli_env(
+            {"LHIEW_SAMPLE_PLUGIN_ACTION": "patch"},
+            "plugin", path, "--module", sample, "--offset", "0x4", "--dry-run", "--json"
+        ).stdout)
+        self.assertEqual(dry["changed"], 2)
+        self.assertFalse(dry["saved"])
+        self.assertEqual(dry["offset"], "0x6")
+        self.assertEqual(path.read_bytes(), original)
+        self.assertFalse(backup.exists())
+
+        # Live patch saves staged edits and creates .backup.
+        live = json.loads(self.run_cli_env(
+            {"LHIEW_SAMPLE_PLUGIN_ACTION": "patch"},
+            "plugin", path, "--module", sample, "--offset", "0x4", "--json"
+        ).stdout)
+        self.assertEqual(live["changed"], 2)
+        self.assertTrue(live["saved"])
+        self.assertEqual(live["offset"], "0x6")
+        self.assertTrue(backup.exists())
+        self.assertEqual(backup.read_bytes(), original)
+        expected = bytearray(original)
+        expected[4] ^= 0xff
+        expected[5] ^= 0xff
+        self.assertEqual(path.read_bytes(), bytes(expected))
+
+        # Reload action appends 4 bytes on disk and signals LHIEW_PLUGIN_RELOAD.
+        reloaded = json.loads(self.run_cli_env(
+            {"LHIEW_SAMPLE_PLUGIN_ACTION": "reload"},
+            "plugin", path, "--module", sample, "--json"
+        ).stdout)
+        self.assertEqual(reloaded["code"], 1)
+        self.assertTrue(reloaded["reloaded"])
+        self.assertEqual(path.read_bytes(), bytes(expected) + b"RLD!")
+
+    def test_plugin_mask_and_error_cases(self):
+        elf_mod = self.plugin_path("LHIEW_TEST_ELF_PLUGIN", "elf_inspector.so")
+        bad_abi = self.plugin_path("LHIEW_TEST_BAD_ABI_PLUGIN", "bad_abi.so")
+        raw = self.file(b"\x01\x02\x03\x04")
+
+        # ELF-only plugin succeeds on ELF fixture, fails on raw file.
+        ok = json.loads(self.run_cli_env(
+            {"LHIEW_SAMPLE_PLUGIN_ACTION": "checksum"},
+            "plugin", ELF, "--module", elf_mod, "--json"
+        ).stdout)
+        self.assertEqual(ok["plugin"], "ELF Inspector")
+        self.assertEqual(ok["code"], 0)
+
+        self.assertIn("does not support Raw",
+                      self.error("plugin", raw, "--module", elf_mod))
+        self.assertIn("ABI mismatch",
+                      self.error("plugin", raw, "--module", bad_abi))
+        self.assertIn("plugin needs --module PATH",
+                      self.error("plugin", raw))
+
+    def test_plugin_interactive_f11_menu_and_hemkeys(self):
+        sample = self.plugin_path("LHIEW_TEST_SAMPLE_PLUGIN", "sample_plugin.so")
+        plugin_dir = self.directory / "plugins"
+        plugin_dir.mkdir()
+        (plugin_dir / "sample_plugin.so").symlink_to(sample)
+        (plugin_dir / "hemkeys.ini").write_text("[HemKeys 7.45]\nc: sample\n")
+        path = self.file(b"INTERACTIVE_TEST")
+
+        previous_dir = os.environ.get("LHIEW_PLUGIN_DIR")
+        previous_act = os.environ.get("LHIEW_SAMPLE_PLUGIN_ACTION")
+        os.environ["LHIEW_PLUGIN_DIR"] = str(plugin_dir)
+        os.environ["LHIEW_SAMPLE_PLUGIN_ACTION"] = "checksum"
+        try:
+            with Viewer(self.binary, path, 80, 24) as viewer:
+                viewer.expect_mode("text", 0, 16)
+                viewer.press(b"\x1b[23~")
+                viewer.expect(
+                    lambda frame: frame.lines[0].startswith("Plugins 1/1")
+                    and any("[c] * Sample Plugin" in line for line in frame.lines),
+                    "F11 plugin menu",
+                )
+                viewer.press(b"c")
+                viewer.expect(
+                    lambda frame: "FNV1a=0x" in frame.lines[-1],
+                    "plugin checksum status message",
+                )
+                viewer.quit()
+        finally:
+            if previous_dir is None:
+                os.environ.pop("LHIEW_PLUGIN_DIR", None)
+            else:
+                os.environ["LHIEW_PLUGIN_DIR"] = previous_dir
+            if previous_act is None:
+                os.environ.pop("LHIEW_SAMPLE_PLUGIN_ACTION", None)
+            else:
+                os.environ["LHIEW_SAMPLE_PLUGIN_ACTION"] = previous_act
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
