@@ -88,6 +88,20 @@ static void decoder_free(instructionDecoder *decoder) {
         cs_close(&decoder->capstone);
 }
 
+/* Zydis cuts a printed branch target to the address size, but a 67h prefix changes
+   that size without changing the target. Print the target at the width of the code
+   instead, or at 32 bits if a target in 16-bit code needs them. */
+static void set_branch_target_width(ZydisDecodedInstruction *instruction,
+                                    const ZydisDecodedOperand *operand, uint64_t address) {
+    ZyanU64 target;
+    if (operand->type != ZYDIS_OPERAND_TYPE_IMMEDIATE || !operand->imm.is_relative ||
+        !ZYAN_SUCCESS(ZydisCalcAbsoluteAddress(instruction, operand, address, &target)))
+        return;
+    instruction->address_width = instruction->stack_width;
+    if (instruction->stack_width == 16 && target > UINT16_MAX)
+        instruction->address_width = 32;
+}
+
 static size_t decode_instruction(instructionDecoder *decoder, size_t offset,
                                  size_t anchor, disassemblerRow *row) {
     char *text = row->diss_str;
@@ -118,6 +132,7 @@ static size_t decode_instruction(instructionDecoder *decoder, size_t offset,
         if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(&decoder->zydis, global_cfg.file + offset,
                                                  length, &instruction, operands)))
             goto invalid;
+        set_branch_target_width(&instruction, &operands[0], address);
         if (!ZYAN_SUCCESS(ZydisFormatterFormatInstruction(
                 &decoder->formatter, &instruction, operands, instruction.operand_count_visible,
                 text, DISASSEMBLED_BUFFER_SIZE, address, ZYAN_NULL)))

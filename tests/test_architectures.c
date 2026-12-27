@@ -104,6 +104,15 @@ static const expectedInstruction x86_64_branch[] = {
     {5, "call 0x0000000000010105"}, {10, "mov $0x12345678, %rax"},
     {4, "add $0x01, %rax"}, {1, "ret"},
 };
+/* A 67h prefix must not cut these targets to 16 and 32 bits. */
+static const expectedInstruction x86_32_prefixed_branch[] = {
+    {6, "call 0x00401006"}, {5, "mov $0x12345678, %eax"},
+    {3, "add $0x01, %eax"}, {1, "ret"},
+};
+static const expectedInstruction x86_64_prefixed_branch[] = {
+    {6, "call 0x0000000140001006"}, {10, "mov $0x12345678, %rax"},
+    {4, "add $0x01, %rax"}, {1, "ret"},
+};
 static const expectedInstruction aarch64_branch[] = {
     {4, "b #0x10108"}, {4, "mov x0, #1"}, {4, "add x0, x0, #2"}, {4, "ret"},
 };
@@ -145,6 +154,10 @@ static const fixtureCase header_cases[] = {
     CASE("mz_x86_16_relocations", ARCH_X86, 0, REAL, BINARY_FORMAT_MZ, 0x40, x86_16),
     CASE("pe_x86_32", ARCH_X86, 0, MODE_LONG_COMPAT_32, BINARY_FORMAT_PE, 0x200, x86_32),
     CASE("pe_x86_64", ARCH_X86, 0, MODE_LONG_COMPAT_64, BINARY_FORMAT_PE, 0x200, x86_64),
+    CASE("pe_x86_32_prefixed_branch", ARCH_X86, 0, MODE_LONG_COMPAT_32, BINARY_FORMAT_PE, 0x200,
+         x86_32_prefixed_branch),
+    CASE("pe_x86_64_prefixed_branch", ARCH_X86, 0, MODE_LONG_COMPAT_64, BINARY_FORMAT_PE, 0x200,
+         x86_64_prefixed_branch),
     CASE("pe_thumb", ARCH_THUMB, 0, MODE_LONG_COMPAT_32, BINARY_FORMAT_PE, 0x200, thumb),
     CASE("pe_aarch64", ARCH_AARCH64, 0, MODE_LONG_COMPAT_32, BINARY_FORMAT_PE, 0x200, aarch64),
     CASE("te_x86_64", ARCH_X86, 0, MODE_LONG_COMPAT_64, BINARY_FORMAT_TE, 0x60, x86_64),

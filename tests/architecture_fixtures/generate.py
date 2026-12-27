@@ -13,6 +13,7 @@ def words(values, width, big_endian=False):
 X86_16 = bytes.fromhex("b8 34 12 83 c0 01 c3")
 X86_32 = bytes.fromhex("b8 78 56 34 12 83 c0 01 c3")
 X86_64 = bytes.fromhex("48 b8 78 56 34 12 00 00 00 00 48 83 c0 01 c3")
+PREFIXED_CALL = bytes.fromhex("67 e8 00 00 00 00")  # addr16/addr32 call to the next byte
 ARM = [0xE3A00001, 0xE2800002, 0xE12FFF1E]  # mov; add; bx lr
 THUMB = [0x2001, 0x3002, 0x4770]  # movs; adds; bx lr
 AARCH64 = words([0xD2800020, 0x91000800, 0xD65F03C0], 4)
@@ -167,6 +168,8 @@ def fixtures():
         "macho_truncated.bin": macho(7, X86_32)[:20],
         "elf_arm_branch.bin": elf(40, words([0xEA000000, *ARM], 4)),
         "elf_x86_64_branch.bin": elf(62, bytes.fromhex("e8 00 00 00 00") + X86_64, 64),
+        "pe_x86_32_prefixed_branch.bin": pe(0x14C, PREFIXED_CALL + X86_32),
+        "pe_x86_64_prefixed_branch.bin": pe(0x8664, PREFIXED_CALL + X86_64, 64),
         "elf_aarch64_branch.bin": elf(183, words([0x14000002], 4) + AARCH64, 64),
         "elf_riscv64_branch.bin": elf(243, words([0x008000EF], 4) + RISCV64, 64, flags=1),
         "elf_thumb_it.bin": elf(40, bytes.fromhex("0c bf 01 20 02 20 70 47"),

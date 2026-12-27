@@ -55,6 +55,7 @@ to exercise the same independent expectations under different compiler modes.
 | `raw_m6809.bin`, `raw_mos6502.bin` | Headerless legacy CPU code; load/add immediate and return |
 | `elf_arm_branch.bin` | ARM branch whose target must use the mapped virtual address |
 | `elf_{x86_64,aarch64,riscv64}_branch.bin` | PC-relative branches with mapped virtual PCs; RISC-V preserves the decoder's relative-displacement operand syntax |
+| `pe_x86_{32,64}_prefixed_branch.bin` | Call with a 67h prefix, which must not shorten its target; the 64-bit image is mapped above 4 GiB |
 | `elf_thumb_it.bin` | Thumb conditional IT block retains EQ/NE suffixes across centering, redraw, and resize |
 | `raw_arm_truncated.bin`, `raw_aarch64_invalid.bin` | Byte fallback at truncated/invalid instructions |
 | `elf_unknown.bin`, `elf_truncated.bin`, `pe_truncated.bin`, `macho_truncated.bin` | Unsupported or incomplete headers remain available for byte inspection and manual override |
