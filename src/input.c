@@ -254,8 +254,12 @@ void editor_move_cursor(int key) {
 
 void editor_change_mode(editorMode mode) {
     global_cfg.mode = mode;
-    if (mode == DISASSEMBLER_MODE && !global_cfg.cur_byte)
-        architecture_jump_to_entry();
+    if (mode == DISASSEMBLER_MODE) {
+        if (!global_cfg.cur_byte)
+            architecture_jump_to_entry();
+        /* Say again why an archive has no instructions to show. */
+        architecture_report_archive();
+    }
     switch_mode();
 }
 

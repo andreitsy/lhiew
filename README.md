@@ -146,6 +146,14 @@ See the
 [architecture analysis, implementation plan and limitations](docs/architectures.md)
 and the list of [features missing compared to Hiew](FEATURES.md).
 
+#### Archives and compressed files
+
+LHiew does not unpack anything. When it opens an archive or a compressed file it
+says so, for example `7z archive: unpack it to view its contents`, and shows the
+bytes of the archive itself. It recognizes 7z, ZIP (also JAR, APK and DOCX), RAR,
+CAB, ARJ, LHA, tar, cpio, ar and RPM archives, and gzip, bzip2, xz, Zstandard, LZ4,
+lzip, lzop and compress (`.Z`) files, by content and not by name.
+
 #### Command line
 
 Every operation of the viewer is also a command that prints its result and exits.

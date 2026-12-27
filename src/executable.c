@@ -1,5 +1,6 @@
 #include "lhiew/types.h"
 #include "lhiew/executable.h"
+#include "lhiew/archive.h"
 #include "executable_internal.h"
 
 #include <stdarg.h>
@@ -73,6 +74,12 @@ void executable_parse(const uint8_t *data, size_t size, executableInfo *info) {
     snprintf(info->format, sizeof(info->format), "Unknown");
     if (!data || !size) {
         exe_error(info, EXE_UNSUPPORTED, "No executable metadata in this file");
+        return;
+    }
+    const char *archive = archive_name(data, size);
+    if (archive) {
+        info->status = EXE_UNSUPPORTED;
+        snprintf(info->message, sizeof(info->message), ARCHIVE_NOTICE, archive);
         return;
     }
     if (size >= 8 && !memcmp(data, "NetWare ", 8)) {

@@ -53,6 +53,7 @@ static void view_mapping(void) {
     size_t width = global_cfg.cur_screencols ? global_cfg.cur_screencols : 1;
     global_cfg.numrows = global_cfg.num_bytes ? global_cfg.num_bytes / width + 1 : 0;
     architecture_detect_file();
+    architecture_report_archive();
 }
 
 void read_file_in_editor(FILE *f_in) {

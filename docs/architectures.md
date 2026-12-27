@@ -147,8 +147,13 @@ column or a virtual-address navigation feature.
 - **Legacy containers:** NE/LE/LX imports and headers can be browsed, but their
   architecture detection and decoder address mapping still require more work.
   NLM browsing/detection is limited to the primary i386 v4 image. COFF objects,
-  archives, firmware containers, compressed/packed code and encrypted images
-  need separate parsing or extraction.
+  firmware containers, packed code and encrypted images need separate parsing or
+  extraction.
+- **Archives and compressed files:** `archive.c` recognizes common formats by
+  signature and asks to unpack them; nothing is extracted. No CPU is selected, so
+  assembly shows bytes until one is chosen manually. Formats without a reliable
+  signature (`.lzma`, tar from before POSIX, binary cpio) are treated as raw, and
+  a self-extracting archive as the executable it is.
 - **Navigation and analysis:** the header/import browser covers PE/NE/LE/LX/NLM;
   symbols/exports, ELF/Mach-O/TE browser panels, VA goto, relocation application,
   branch following and user-forced re-sync remain absent.

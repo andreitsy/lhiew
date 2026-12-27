@@ -705,7 +705,15 @@ static int run_command(int argc, char *argv[]) {
         return show_help();
     if (!file)
         return report("%s needs a FILE; see 'lhiew help'", name);
-    return open_view(&options, file) ? options.command->run(&options) : CLI_ERROR;
+    if (!open_view(&options, file))
+        return CLI_ERROR;
+    int status = options.command->run(&options);
+    if (status != CLI_ERROR && !json) {
+        flush_output();
+        if (!output_error && architecture_report_archive())
+            report_status();
+    }
+    return status;
 }
 
 int cli_requested(int argc, char *argv[]) {

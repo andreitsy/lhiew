@@ -20,6 +20,9 @@ const char *architecture_current_name(void);
 const char *architecture_detection_label(void);
 /* How the active profile was chosen: "manual", "auto" or "auto/raw". */
 const char *architecture_selection_label(void);
+/* Nonzero after setting a status message that the file is an archive to unpack.
+   Choosing an architecture by hand says that it is not. */
+int architecture_report_archive(void);
 void architecture_select(size_t index);
 void architecture_detect_file(void);
 /* Nonzero after moving the cursor to the detected entry. */

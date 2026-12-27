@@ -6,13 +6,19 @@ a pseudo-terminal and compare its rows with what the commands print.
 """
 
 import argparse
+import bz2
+import gzip
+import io
 import json
+import lzma
 import os
 from pathlib import Path
 import re
 import subprocess
+import tarfile
 import tempfile
 import unittest
+import zipfile
 
 from import_fixtures import all_fixtures, pe_fixture
 from test_terminal_resize import Viewer
@@ -392,6 +398,69 @@ class EditingTests(CliTestCase):
         self.assertEqual((malformed["format"], malformed["status"]), ("PE32", "malformed"))
         self.assertEqual([row["kind"] for row in malformed["rows"]], ["header"])
         self.assertIn(malformed["message"], self.run_cli("headers", path, status=2).stderr)
+
+
+def archives():
+    """The same member in each format that Python can write, by detected name."""
+    member = b"\x90\xc3" * 200
+    zipped, tarred = io.BytesIO(), io.BytesIO()
+    with zipfile.ZipFile(zipped, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("a.out", member)
+    with tarfile.open(fileobj=tarred, mode="w") as archive:
+        entry = tarfile.TarInfo("MZ.out")
+        entry.size = len(member)
+        archive.addfile(entry, io.BytesIO(member))
+    return {"ZIP archive": zipped.getvalue(), "tar archive": tarred.getvalue(),
+            "gzip compressed file": gzip.compress(member),
+            "bzip2 compressed file": bz2.compress(member),
+            "xz compressed file": lzma.compress(member)}
+
+
+class ArchiveTests(CliTestCase):
+    @staticmethod
+    def notice(name):
+        return f"{name}: unpack it to view its contents"
+
+    def test_commands_ask_to_unpack(self):
+        for name, data in archives().items():
+            path = self.file(data)
+            notice = f"lhiew: {self.notice(name)}\n"
+            with self.subTest(name=name):
+                self.assertEqual(self.json("info", path),
+                                 {"size": len(data), "detected": name, "architecture": "unsupported",
+                                  "selection": "auto", "entry": None})
+                for command in ("info", "hex", "text", "disasm"):
+                    options = () if command == "info" else ("--count", 16)
+                    self.assertEqual(self.run_cli(command, path, *options).stderr, notice)
+                for command in ("imports", "headers"):
+                    self.assertEqual(self.error(command, path), notice)
+                    self.assertEqual(self.json(command, path, status=2)["message"], notice[7:-1])
+                # The bytes of the archive itself stay available.
+                rows = self.json("hex", path, "--count", len(data))["rows"]
+                self.assertEqual(b"".join(bytes.fromhex(row["bytes"]) for row in rows), data)
+
+    def test_manual_architecture_overrides_the_archive(self):
+        path = self.file(archives()["gzip compressed file"])
+        result = self.run_cli("disasm", path, "--arch", "x86-32", "--count", 1)
+        self.assertEqual(result.stderr, "")
+        self.assertNotIn("db ", result.stdout)
+
+    def test_viewer_asks_to_unpack(self):
+        for name, data in archives().items():
+            path = self.file(data)
+            with self.subTest(name=name), Viewer(self.binary, path, 80, 24) as viewer:
+                def asks(frame):
+                    return frame.lines[-1].rstrip() == self.notice(name)
+                viewer.expect(asks, "notice on opening")
+                viewer.press(b"b")
+                frame = viewer.expect(lambda frame: "Imports" in frame.lines[0], "browser")
+                self.assertEqual(frame.lines[1].rstrip(), self.notice(name))
+                viewer.press(b"\x1b")
+                viewer.expect_mode("text", 0, len(data))
+                viewer.press(b"mm")
+                viewer.expect(lambda frame: asks(frame) and "ASM Unsupported" in frame.lines[-2],
+                              "notice in assembly")
+                viewer.quit()
 
 
 class InvocationTests(CliTestCase):

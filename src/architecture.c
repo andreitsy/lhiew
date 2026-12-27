@@ -1,5 +1,6 @@
 #include "lhiew/types.h"
 #include "lhiew/architecture.h"
+#include "lhiew/archive.h"
 #include "lhiew/editor.h"
 #include "lhiew/render.h"
 
@@ -138,6 +139,8 @@ const char *architecture_detection_label(void) {
         return "Malformed header";
     if (info->status == BINARY_UNSUPPORTED)
         return "Unsupported header/CPU";
+    if (info->status == BINARY_ARCHIVE)
+        return info->archive;
     return binary_format_name(info->format);
 }
 
@@ -146,6 +149,14 @@ const char *architecture_selection_label(void) {
         return "manual";
     const binaryInfo *info = architecture_binary_info();
     return !info || info->status == BINARY_RAW ? "auto/raw" : "auto";
+}
+
+int architecture_report_archive(void) {
+    const binaryInfo *info = architecture_binary_info();
+    if (!info || info->status != BINARY_ARCHIVE || global_cfg.architecture_manual)
+        return 0;
+    editor_set_status_message(ARCHIVE_NOTICE, info->archive);
+    return 1;
 }
 
 void architecture_select(size_t index) {

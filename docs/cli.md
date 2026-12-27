@@ -83,6 +83,23 @@ there may be no further match from `next_offset` on.
   target's runtime address, or on RISC-V its distance from `address`. A target in
   the same section is at file offset `offset + target - address`.
 
+## Archives
+
+Commands show the bytes of an archive or compressed file, not the files in it. With
+text output a note on stderr says so, and the exit status stays the same:
+
+```console
+$ lhiew info backup.7z
+size: 713
+detected: 7z archive
+architecture: unsupported (auto)
+entry: none
+lhiew: 7z archive: unpack it to view its contents
+```
+
+With `--json` there is no note; `detected` in `info` names the format. `imports` and
+`headers` fail with the same message. `disasm --arch` decodes the bytes anyway.
+
 ## Editing
 
 `patch` and `edit-import` follow the rules of [hex editing](hex-editing.md) and
