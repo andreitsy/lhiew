@@ -88,6 +88,7 @@ add_library(lhiew_core STATIC
     src/file_buffer.c
     src/file_backup.c
     src/hex_edit.c
+    src/block.c
     src/editor.c
     src/input.c
     src/render.c
@@ -127,7 +128,7 @@ function(lhiew_add_test name)
 endfunction()
 
 foreach(module append_buffer types terminal editor file_buffer file_backup hex_edit
-        render input disassembler binary_fixtures architectures binary archive search wildcard
+        block render input disassembler binary_fixtures architectures binary archive search wildcard
         executable_pe executable_ne executable_linear executable_nlm)
     lhiew_add_test(${module})
 endforeach()

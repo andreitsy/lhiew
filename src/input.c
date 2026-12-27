@@ -1,6 +1,7 @@
 #include "lhiew/types.h"
 #include "lhiew/input.h"
 #include "lhiew/architecture.h"
+#include "lhiew/block.h"
 #include "lhiew/disassembler.h"
 #include "lhiew/editor.h"
 #include "lhiew/executable_browser.h"
@@ -547,6 +548,35 @@ void editor_process_keypress(void) {
             }
             break;
         }
+        case '*':
+            if (global_cfg.mode == HEX_MODE || global_cfg.mode == DISASSEMBLER_MODE)
+                block_toggle_mark();
+            break;
+        case CTRL_STAR:
+        case CTRL_KEY('a'):
+            if (global_cfg.mode == HEX_MODE || global_cfg.mode == DISASSEMBLER_MODE)
+                block_select_all();
+            break;
+        case ALT_STAR:
+            if (global_cfg.mode == HEX_MODE || global_cfg.mode == DISASSEMBLER_MODE)
+                block_resize_to_cursor();
+            break;
+        case '[':
+            if (global_cfg.mode == HEX_MODE || global_cfg.mode == DISASSEMBLER_MODE)
+                block_goto_start();
+            break;
+        case ']':
+            if (global_cfg.mode == HEX_MODE || global_cfg.mode == DISASSEMBLER_MODE)
+                block_goto_end();
+            break;
+        case SHIFT_UP:
+        case SHIFT_DOWN:
+            if (global_cfg.mode == HEX_MODE) {
+                size_t step = global_cfg.cur_screencols ? global_cfg.cur_screencols : 1;
+                ptrdiff_t delta = step > (size_t)PTRDIFF_MAX ? PTRDIFF_MAX : (ptrdiff_t)step;
+                block_shift(c == SHIFT_UP ? -delta : delta);
+            }
+            break;
         case HOME_KEY:
         case END_KEY:
         case CTRL_HOME:

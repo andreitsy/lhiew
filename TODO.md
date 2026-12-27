@@ -74,7 +74,7 @@ LHiew's `F5` (`g`) only accepts an absolute hexadecimal file offset, and disasse
 
 Block marking is LHiew's largest workflow prerequisite: it gates block export/import, fill, copy/move, deletion, color markers, crypt transforms, string extraction, and scoped search.
 
-- [ ] **Block marking & manipulation (`*`, `Ctrl-*`, `Alt-*`, `[` / `]`, `Shift-Up` / `Shift-Down`)**
+- [x] **Block marking & manipulation (`*`, `Ctrl-*`, `Alt-*`, `[` / `]`, `Shift-Up` / `Shift-Down`)**
   - *Gap:* LHiew highlights only `cur_byte`.
   - *Requirement:* Allow marking a `[start, end]` byte range in Hex and Disassembler views without entering Edit mode (`*` sets anchor / closes range, `Ctrl-*` selects whole file, `Alt-*` resizes nearest bound to cursor, `[` / `]` jumps to start/end, `Shift-Up` / `Shift-Down` in Hex mode shifts the marked block backward/forward by one row).
 - [ ] **Block file I/O: PutBlk (`F2`) and GetBlk (`Ctrl-F2`) with optional XOR & transcoding**

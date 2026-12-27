@@ -22,6 +22,10 @@ enum editorKey {
     END_KEY,
     CTRL_HOME,
     CTRL_END,
+    SHIFT_UP,
+    SHIFT_DOWN,
+    CTRL_STAR,
+    ALT_STAR,
 };
 
 _Noreturn void die_safely(const char *s);

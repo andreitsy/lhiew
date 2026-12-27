@@ -1,6 +1,7 @@
 #include "lhiew/types.h"
 #include "lhiew/render.h"
 #include "lhiew/architecture.h"
+#include "lhiew/block.h"
 #include "lhiew/disassembler.h"
 #include "lhiew/editor.h"
 #include "lhiew/executable_browser.h"
@@ -48,23 +49,36 @@ static void append_position(append_buffer *ab, size_t row, size_t col) {
     append_to_buffer(ab, position, (size_t)len);
 }
 
-static void append_selected(append_buffer *ab, const char *text, size_t length, int selected) {
-    if (selected) append_to_buffer(ab, "\x1b[7m", 4);
+static int block_overlaps(size_t start, size_t end) {
+    size_t bstart = 0, bend = 0;
+    return start < end && block_bounds(&bstart, &bend) && start <= bend && bstart < end;
+}
+
+static void append_styled(append_buffer *ab, const char *text, size_t length,
+                          int selected, int blocked) {
+    if (selected && blocked)
+        append_to_buffer(ab, "\x1b[1;7;36m", 9);
+    else if (selected)
+        append_to_buffer(ab, "\x1b[7m", 4);
+    else if (blocked)
+        append_to_buffer(ab, "\x1b[44;97m", 8);
     append_to_buffer(ab, text, length);
-    if (selected) append_to_buffer(ab, "\x1b[m", 3);
+    if (selected || blocked)
+        append_to_buffer(ab, "\x1b[m", 3);
 }
 
 static void append_hex_byte(append_buffer *ab, size_t position, size_t cursor) {
     static const char digits[] = "0123456789abcdef";
     uint8_t byte = file_byte(position);
     char hex[] = {digits[byte >> 4], digits[byte & 15]};
-    append_selected(ab, hex, sizeof(hex), position == cursor);
+    int is_blocked = cursor != NO_CURSOR && block_contains(position);
+    append_styled(ab, hex, sizeof(hex), position == cursor, is_blocked);
 }
 
-static void append_offset(append_buffer *ab, size_t offset, int selected) {
+static void append_offset(append_buffer *ab, size_t offset, int selected, int blocked) {
     char text[24];
     size_t length = editor_format_offset(text, sizeof(text), offset, 0);
-    append_selected(ab, text, length, selected);
+    append_styled(ab, text, length, selected, blocked);
     append_to_buffer(ab, "  ", 2);
 }
 
@@ -109,7 +123,7 @@ void draw_hex_at(append_buffer *ab, size_t start, size_t length, size_t cursor) 
         columns = global_cfg.cur_screencols;
     if (length > columns)
         length = columns;
-    append_offset(ab, start, 0);
+    append_offset(ab, start, 0, 0);
 
     for (size_t j = 0; j < columns; ++j) {
         if (j < length) {
@@ -122,7 +136,9 @@ void draw_hex_at(append_buffer *ab, size_t start, size_t length, size_t cursor) 
     append_to_buffer(ab, " |", 2);
     for (size_t j = 0; j < columns; ++j) {
         char byte = j < length ? printable_byte(file_byte(start + j)) : ' ';
-        append_selected(ab, &byte, 1, j < length && start + j == cursor);
+        int is_cursor = j < length && start + j == cursor;
+        int is_blocked = j < length && cursor != NO_CURSOR && block_contains(start + j);
+        append_styled(ab, &byte, 1, is_cursor, is_blocked);
     }
     append_to_buffer(ab, "|", 1);
 }
@@ -141,7 +157,8 @@ void draw_instruction(append_buffer *ab, const disassemblerRow *row, size_t curs
     if (global_cfg.screencols <= offset_width + 2)
         return;
     int selected = row->start_byte <= cursor && cursor < row->end_byte;
-    append_offset(ab, row->start_byte, selected);
+    int blocked = cursor != NO_CURSOR && block_overlaps(row->start_byte, row->end_byte);
+    append_offset(ab, row->start_byte, selected, blocked);
     size_t available = global_cfg.screencols - offset_width - 2;
 
     /* Keep at least 24 cells for the instruction before adding raw bytes. */
@@ -157,11 +174,15 @@ void draw_instruction(append_buffer *ab, const disassemblerRow *row, size_t curs
         append_to_buffer(ab, "  ", 2);
         available -= 32;
     }
-    if (selected)
+    if (selected && blocked)
+        append_to_buffer(ab, "\x1b[1;7;36m", 9);
+    else if (selected)
         append_to_buffer(ab, "\x1b[7m", 4);
+    else if (blocked)
+        append_to_buffer(ab, "\x1b[44;97m", 8);
     append_clipped(ab, row->diss_str, strnlen(row->diss_str, sizeof(row->diss_str)),
                    available, 1);
-    if (selected)
+    if (selected || blocked)
         append_to_buffer(ab, "\x1b[m", 3);
 }
 
@@ -318,6 +339,16 @@ void editor_draw_status_bar(append_buffer *ab) {
                      global_cfg.cur_byte, global_cfg.num_bytes);
         if (strlen(status) > width)
             snprintf(status, sizeof(status), "%s @%zx", mode, global_cfg.cur_byte);
+    }
+    size_t block_start = 0, block_end = 0;
+    if (block_bounds(&block_start, &block_end)) {
+        char blk[40];
+        size_t block_size = block_end - block_start + 1;
+        snprintf(blk, sizeof(blk), " BLK:%zu", block_size);
+        size_t len = strlen(status);
+        size_t blk_len = strlen(blk);
+        if (len + blk_len <= width && len + blk_len < sizeof(status))
+            memcpy(status + len, blk, blk_len + 1);
     }
     size_t status_len = strlen(status);
     if (status_len > width)

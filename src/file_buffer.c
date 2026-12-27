@@ -1,6 +1,7 @@
 #include "lhiew/types.h"
 #include "lhiew/file_buffer.h"
 #include "lhiew/architecture.h"
+#include "lhiew/block.h"
 #include "lhiew/hex_edit.h"
 #include "lhiew/render.h"
 #include "lhiew/terminal.h"
@@ -212,6 +213,7 @@ int open_file(const char *filename) {
     global_cfg.filename = name;
     global_cfg.fp = stream;
     global_cfg.num_bytes = size;
+    block_clear();
     file_refresh();
     size_t width = global_cfg.cur_screencols ? global_cfg.cur_screencols : 1;
     global_cfg.numrows = size ? size / width + 1 : 0;

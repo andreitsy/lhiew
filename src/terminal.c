@@ -121,6 +121,8 @@ int editor_read_key(void) {
     if (c == '\x1b') {
         char introducer;
         if (read(STDIN_FILENO, &introducer, 1) != 1) return '\x1b';
+        if (introducer == '*')
+            return ALT_STAR;
         if (introducer != '[' && introducer != 'O')
             return 0;
         char seq[32];
@@ -157,6 +159,10 @@ int editor_read_key(void) {
                 !strcmp(seq, "8;5~")) return CTRL_END;
             if (!strcmp(seq, "1~") || !strcmp(seq, "7~")) return HOME_KEY;
             if (!strcmp(seq, "4~") || !strcmp(seq, "8~")) return END_KEY;
+            if (!strcmp(seq, "1;2A") || !strcmp(seq, "2A")) return SHIFT_UP;
+            if (!strcmp(seq, "1;2B") || !strcmp(seq, "2B")) return SHIFT_DOWN;
+            if (!strcmp(seq, "27;5;42~") || !strcmp(seq, "42;5u")) return CTRL_STAR;
+            if (!strcmp(seq, "27;3;42~") || !strcmp(seq, "42;3u")) return ALT_STAR;
         }
         if (!strcmp(seq, "H")) return HOME_KEY;
         if (!strcmp(seq, "F")) return END_KEY;
