@@ -3,6 +3,7 @@
 #include "lhiew/architecture.h"
 #include "lhiew/block.h"
 #include "lhiew/bookmarks.h"
+#include "lhiew/calc.h"
 #include "lhiew/disassembler.h"
 #include "lhiew/editor.h"
 #include "lhiew/executable_browser.h"
@@ -390,6 +391,8 @@ void editor_draw_message_bar(append_buffer *ab) {
         message = "Enter go | Esc cancel";
     } else if (global_cfg.search_prompt && expired) {
         message = search_prompt_message();
+    } else if (global_cfg.calc_prompt && expired) {
+        message = calc_prompt_message();
     } else if (global_cfg.executable_browser && expired) {
         message = executable_browser_message();
     } else if (global_cfg.architecture_menu) {
@@ -475,6 +478,8 @@ void editor_draw_screen(append_buffer *ab) {
         draw_edit_prompt(ab);
     } else if (global_cfg.search_prompt) {
         search_draw_prompt(ab);
+    } else if (global_cfg.calc_prompt) {
+        calc_draw_prompt(ab);
     } else if (global_cfg.executable_browser) {
         executable_browser_draw(ab);
     } else if (global_cfg.architecture_menu) {
@@ -498,9 +503,12 @@ void editor_draw_screen(append_buffer *ab) {
     editor_draw_status_bar(ab);
     editor_draw_message_bar(ab);
     if (!global_cfg.edit_exit_prompt && (global_cfg.goto_prompt || global_cfg.search_prompt ||
+        global_cfg.calc_prompt ||
         (global_cfg.executable_browser && global_cfg.executable_prompt))) {
         size_t length = global_cfg.goto_prompt ? global_cfg.goto_length
-            : global_cfg.search_prompt ? global_cfg.search_input_length : global_cfg.executable_input_length;
+            : global_cfg.search_prompt ? global_cfg.search_input_length
+            : global_cfg.calc_prompt ? global_cfg.calc_input_length
+            : global_cfg.executable_input_length;
         size_t column = length + 3;
         if (column > global_cfg.screencols) column = global_cfg.screencols;
         append_position(ab, 2, column);

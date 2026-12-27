@@ -3,6 +3,7 @@
 #include "lhiew/architecture.h"
 #include "lhiew/block.h"
 #include "lhiew/bookmarks.h"
+#include "lhiew/calc.h"
 #include "lhiew/disassembler.h"
 #include "lhiew/editor.h"
 #include "lhiew/executable_browser.h"
@@ -294,6 +295,7 @@ static void quit_editor(void) {
 
 static void leave_editor(int quit) {
     global_cfg.goto_prompt = 0;
+    global_cfg.calc_prompt = 0;
     if (global_cfg.editing && hex_edit_dirty_count()) {
         global_cfg.edit_exit_prompt = quit ? 2 : 1;
         return;
@@ -399,6 +401,9 @@ static void edit_keypress(int key) {
         case F8_KEY:
             executable_browser_open();
             return;
+        case ALT_EQUALS:
+            calc_open_prompt();
+            return;
         case '\t':
             global_cfg.edit_ascii = !global_cfg.edit_ascii;
             global_cfg.edit_nibble = 0;
@@ -476,6 +481,10 @@ void editor_process_keypress(void) {
         search_keypress(c);
         return;
     }
+    if (global_cfg.calc_prompt) {
+        calc_keypress(c);
+        return;
+    }
     if (global_cfg.executable_browser) {
         executable_browser_keypress(c);
         return;
@@ -509,6 +518,10 @@ void editor_process_keypress(void) {
         case F7_KEY:
         case 's':
             search_open_prompt();
+            break;
+        case ALT_EQUALS:
+        case '=':
+            calc_open_prompt();
             break;
         case SHIFT_F7:
             search_repeat(global_cfg.search_backward);

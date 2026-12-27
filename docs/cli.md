@@ -47,6 +47,7 @@ same edits.
 | Edit an import: `F3` in the browser | `edit-import` |
 | Edit bytes and save: `F3`, `Tab`, `F9` | `patch --hex`, `patch --text` |
 | Try an edit, then discard it: `d` | `--dry-run` |
+| Calculator: `Alt-=`, `=` | `calc --expr` |
 
 ## Offsets and long listings
 
@@ -71,6 +72,7 @@ there may be no further match from `next_offset` on.
 | `text`, `hex`, `disasm`, `search` | `rows`, each with `offset`, `bytes`, `text` and, for `disasm`, `address`; `next_offset` |
 | `imports`, `headers` | `format`, `status`, `message`; `rows`, each with `offset`, `length`, `kind`, `text`, `editable` and, for imports, `name` or `ordinal` |
 | `patch`, `edit-import` | `before` and `after` rows, `changed` bytes, `saved` |
+| `calc` | `hex`, `unsigned`, `signed`, `octal`, `binary` |
 
 - `bytes` is exact. `text` is what the viewer draws, with `.`, `@` or `?` for
   bytes that are not printable ASCII. `name` writes those as `\u0000` to `\u00ff`.

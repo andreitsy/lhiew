@@ -18,6 +18,7 @@
 #define SEARCH_PATTERN_MAX  64
 #define BOOKMARK_COUNT      8
 #define BOOKMARK_MODE_COUNT 3
+#define CALC_INPUT_MAX      256
 
 #define EDITOR_VERSION     "0.0.2"
 #define TEXT_MODE_STR      "Text Mode"
@@ -129,6 +130,9 @@ typedef struct editorConfig {
     size_t            block_start;
     size_t            block_end;
     modeBookmarks     bookmarks[BOOKMARK_MODE_COUNT];
+    int               calc_prompt;
+    size_t            calc_input_length;
+    char              calc_input[CALC_INPUT_MAX];
     time_t            statusmsg_time;
     FILE             *fp;
     char             *filename;

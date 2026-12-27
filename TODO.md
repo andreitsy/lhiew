@@ -178,11 +178,8 @@ LHiew detects ELF/PE/TE/Mach-O/MZ/NLM for disassembly, while `src/executable*.c`
 
 - [ ] **User symbols/names & inline comments (`F12`, `Shift-F12`, `;`, `.names` files)**
   - *Requirement:* Allow naming any global or local address (`Shift-F12`, permitting leading `$` and symbol characters) and attaching inline comments (`;`). Build an `F12` Names browser with wildcard filtering, jump-to-symbol, symbol base shifting (`F12` -> `F6` rebase offset), and plain-text `.names` import/export (e.g., `nm`/IDA/map output). Render user names and colored comments (`ColorCodeComment`) directly in Disassembler rows, `OffTbl`, and cross-reference lists.
-- [ ] **64-bit programmer's calculator (`Alt-=` / `lhiew calc`)**
-  - *Requirement:* Implement an interactive 64-bit expression evaluator supporting C arithmetic/bitwise/shift operators, hex/dec/oct/bin formatting, and live file-context variables:
-    - `@b`, `@w`, `@d`, `@q`: unsigned 8/16/32/64-bit **little-endian** values at `cur_byte`.
-    - `#b`, `#w`, `#d`, `#q`: unsigned 8/16/32/64-bit **big-endian** values at `cur_byte` (Hiew 8.83).
-    - `@o`, `@O`: current **local** (VA/segment) and **global** (file) offsets (Hiew 8.63).
+- [x] **64-bit programmer's calculator (`Alt-=` / `lhiew calc`)**
+  - *Done:* Implemented 64-bit recursive-descent expression evaluator (`src/calc.c`) with C arithmetic/bitwise/shift precedence, hex/dec/oct/bin/char literals, live file-context variables (`@b/@w/@d/@q`, `#b/#w/#d/#q`, `@o`, `@O`), interactive `Alt-=` / `=` prompt, and `lhiew calc` CLI command.
 - [ ] **64-bit Crypt system (`Ctrl-F7` in Edit mode, `.cry` programs) & quick XOR (`Edit/F8`)**
   - *Requirement:*
     - Quick XOR string transform (`F8` while editing) over the marked block or current offset.

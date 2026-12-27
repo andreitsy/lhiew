@@ -127,6 +127,8 @@ int editor_read_key(void) {
             return ALT_0 + (introducer - '0');
         if (introducer == '-')
             return ALT_MINUS;
+        if (introducer == '=')
+            return ALT_EQUALS;
         if (introducer != '[' && introducer != 'O')
             return 0;
         char seq[32];

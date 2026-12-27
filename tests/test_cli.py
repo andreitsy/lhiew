@@ -601,6 +601,50 @@ class InvocationTests(CliTestCase):
                           self.run_cli("info", ELF, status=2, stdout=full).stderr)
 
 
+class CalcTests(CliTestCase):
+    def test_calc_without_file(self):
+        self.assertEqual(
+            self.json("calc", "--expr", "0x10 + 10 * 2"),
+            {"hex": "0x24", "unsigned": 36, "signed": 36,
+             "octal": "0o44", "binary": "0b100100"})
+        self.assertEqual(
+            self.lines("calc", "--expr", "-1"),
+            ["hex: 0xffffffffffffffff",
+             "unsigned: 18446744073709551615",
+             "signed: -1",
+             "octal: 0o1777777777777777777777",
+             "binary: 0b" + "1" * 64])
+
+    def test_calc_with_file_variables_and_mapped_local_address(self):
+        path = self.file(b"\x01\x02\x03\x04\x05\x06\x07\x08")
+        self.assertEqual(self.json("calc", path, "--expr", "@d")["hex"], "0x4030201")
+        self.assertEqual(self.json("calc", path, "--expr", "#d")["hex"], "0x1020304")
+        self.assertEqual(self.json("calc", path, "--offset", "0x4", "--expr", "@O")["unsigned"], 4)
+        self.assertEqual(
+            self.json("calc", ELF, "--offset", "entry", "--expr", "@o")["hex"], "0x400078")
+        self.assertEqual(
+            self.json("calc", ELF, "--offset", "entry", "--expr", "@O")["hex"], "0x78")
+
+    def test_calc_errors(self):
+        self.assertIn("needs --expr", self.error("calc"))
+        self.assertIn("needs a FILE", self.error("calc", "--offset", "0", "--expr", "1"))
+        self.assertIn("requires an open file", self.error("calc", "--expr", "@b"))
+        self.assertIn("Division by zero", self.error("calc", "--expr", "1 / 0"))
+        path = self.file(b"\x01\x02")
+        self.assertIn("past end of file", self.error("calc", path, "--expr", "@q"))
+
+    def test_calc_interactive_alt_equals(self):
+        path = self.file(b"\x34\x12\x00\x00")
+        with Viewer(self.binary, path, 80, 24) as viewer:
+            viewer.expect_mode("text", 0, 4)
+            viewer.press(b"\x1b=@w+1")
+            viewer.expect(lambda frame: any("Hex: 0x1235" in line for line in frame.lines),
+                          "live calculator output")
+            viewer.press(b"\x1b")
+            viewer.expect_mode("text", 0, 4)
+            viewer.quit()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)

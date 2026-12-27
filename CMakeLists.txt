@@ -99,6 +99,7 @@ add_library(lhiew_core STATIC
     src/archive.c
     src/search.c
     src/wildcard.c
+    src/calc.c
     src/executable.c
     src/executable_pe.c
     src/executable_ne.c
@@ -129,7 +130,7 @@ function(lhiew_add_test name)
 endfunction()
 
 foreach(module append_buffer types terminal editor bookmarks file_buffer file_backup hex_edit
-        block render input disassembler binary_fixtures architectures binary archive search wildcard
+        block render input disassembler binary_fixtures architectures binary archive search wildcard calc
         executable_pe executable_ne executable_linear executable_nlm)
     lhiew_add_test(${module})
 endforeach()

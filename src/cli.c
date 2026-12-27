@@ -2,6 +2,7 @@
 #include "lhiew/cli.h"
 #include "lhiew/append_buffer.h"
 #include "lhiew/architecture.h"
+#include "lhiew/calc.h"
 #include "lhiew/disassembler.h"
 #include "lhiew/editor.h"
 #include "lhiew/executable_browser.h"
@@ -35,7 +36,7 @@ enum { CLI_OK = 0, CLI_NO_MATCH = 1, CLI_ERROR = 2 };
 
 typedef enum cliArgument {
     OPT_OFFSET = 0, OPT_AROUND, OPT_COUNT, OPT_ARCH, OPT_WIDTH, OPT_HEX, OPT_TEXT,
-    OPT_BACKWARD, OPT_NAME, OPT_ORDINAL, OPT_DRY_RUN, OPT_JSON, OPT_HELP, OPT_LIMIT,
+    OPT_BACKWARD, OPT_NAME, OPT_ORDINAL, OPT_EXPR, OPT_DRY_RUN, OPT_JSON, OPT_HELP, OPT_LIMIT,
     ARG_FILE, ARG_END, ARG_INVALID
 } cliArgument;
 
@@ -56,6 +57,7 @@ static const cliOption option_table[OPT_LIMIT] = {
     [OPT_BACKWARD] = {"--backward", NULL, "Search toward offset 0, by default from the end"},
     [OPT_NAME] = {"--name", "NAME", "New import name, exactly as long as the old one"},
     [OPT_ORDINAL] = {"--ordinal", "N", "New import ordinal, in decimal"},
+    [OPT_EXPR] = {"--expr", "EXPR", "64-bit integer expression to evaluate"},
     [OPT_DRY_RUN] = {"--dry-run", NULL, "Show the change without writing FILE or a backup"},
     [OPT_JSON] = {"--json", NULL, "Print one JSON object"},
     [OPT_HELP] = {"--help", NULL, "Show this help"},
@@ -315,6 +317,40 @@ static int run_search(const cliOptions *options) {
     return status;
 }
 
+static int run_calc(const cliOptions *options) {
+    const char *expr = options->values[OPT_EXPR];
+    if (!expr)
+        return report("calc needs --expr");
+    byteSource file = {0};
+    if (global_cfg.fp) {
+        file_refresh();
+        file = file_source();
+    }
+    calcContext ctx = {
+        .source = global_cfg.fp ? &file : NULL,
+        .offset = global_cfg.cur_byte,
+        .local_addr = global_cfg.fp ? calc_current_local_addr() : 0,
+    };
+    uint64_t value = 0;
+    char error[CALC_ERROR_MAX];
+    if (!calc_eval(&ctx, expr, &value, error, sizeof(error)))
+        return report("%s", error);
+    char bin[80];
+    calc_format_binary(value, bin, sizeof(bin));
+    if (json) {
+        put("{\"hex\":\"0x%" PRIx64 "\",\"unsigned\":%" PRIu64 ",\"signed\":%" PRId64,
+            value, value, (int64_t)value);
+        put(",\"octal\":\"0o%" PRIo64 "\",\"binary\":\"%s\"}\n", value, bin);
+    } else {
+        put("hex: 0x%" PRIx64 "\n", value);
+        put("unsigned: %" PRIu64 "\n", value);
+        put("signed: %" PRId64 "\n", (int64_t)value);
+        put("octal: 0o%" PRIo64 "\n", value);
+        put("binary: %s\n", bin);
+    }
+    return CLI_OK;
+}
+
 /* --- Executable tables --- */
 
 static void put_record(const executableRow *row) {
@@ -538,6 +574,8 @@ static const cliCommand commands[] = {
      "Overwrite bytes; repeat --offset, --hex and --text to write more"},
     {"edit-import", run_edit_import, HEX_MODE, EDITING | BIT(OPT_NAME) | BIT(OPT_ORDINAL), 0,
      "Rename or renumber the import that 'imports' lists at --offset"},
+    {"calc", run_calc, HEX_MODE, BIT(OPT_EXPR) | BIT(OPT_OFFSET) | BIT(OPT_JSON), 0,
+     "Evaluate a 64-bit integer expression, optionally with FILE context"},
 };
 
 static const cliCommand *find_command(const char *name) {
@@ -710,10 +748,15 @@ static int run_command(int argc, char *argv[]) {
         return CLI_ERROR;
     if (options.values[OPT_HELP])
         return show_help();
-    if (!file)
-        return report("%s needs a FILE; see 'lhiew help'", name);
-    if (!open_view(&options, file))
+    if (!file) {
+        if (options.command->run != run_calc)
+            return report("%s needs a FILE; see 'lhiew help'", name);
+        if (options.values[OPT_OFFSET])
+            return report("calc --offset needs a FILE");
+        init_editor(24, 80);
+    } else if (!open_view(&options, file)) {
         return CLI_ERROR;
+    }
     int status = options.command->run(&options);
     if (status != CLI_ERROR && file_report_error()) {
         flush_output();
