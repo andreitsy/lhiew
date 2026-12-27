@@ -638,7 +638,10 @@ void editor_process_keypress(void) {
             break;
         case 127:
         case CTRL_KEY('h'):
-            addressing_jump_pop();
+            if (global_cfg.mode == DISASSEMBLER_MODE)
+                disassembler_jump_back();
+            else
+                addressing_jump_pop();
             break;
         case F7_KEY:
         case 's':
@@ -663,8 +666,6 @@ void editor_process_keypress(void) {
                 disassembler_force_resync(global_cfg.cur_byte);
             break;
         case '0':
-        case 127:
-        case CTRL_KEY('h'):
             if (global_cfg.mode == DISASSEMBLER_MODE)
                 disassembler_jump_back();
             break;
