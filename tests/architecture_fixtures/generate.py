@@ -110,12 +110,16 @@ def macho(cpu, code, bits=32, big_endian=False):
     return (header + segment + main).ljust(0x100, b"\0") + code
 
 
-def mz(code):
+def mz(code, relocated_words=0):
+    if relocated_words:
+        code = code.ljust(0x10, b"\0") + bytes(2 * relocated_words)
     result = bytearray(0x40 + len(code))
     result[:2] = b"MZ"
     # One partial 512-byte page, four header paragraphs, CS:IP = 0:0.
-    struct.pack_into("<13H", result, 2, len(result), 1, 0, 4, 0, 0xFFFF,
+    struct.pack_into("<13H", result, 2, len(result), 1, relocated_words, 4, 0, 0xFFFF,
                      0, 0x100, 0, 0, 0, 0x1C, 0)
+    for index in range(relocated_words):  # Offset, segment; the ninth is at 0x3C.
+        struct.pack_into("<HH", result, 0x1C + 4 * index, 2 * index, 1)
     result[0x40:] = code
     return bytes(result)
 
@@ -144,6 +148,7 @@ def fixtures():
         "raw_arm_truncated.bin": words(ARM[:1], 4) + b"\xff\xff",
         "raw_aarch64_invalid.bin": bytes.fromhex("ff ff ff ff") + AARCH64,
         "mz_x86_16.bin": mz(X86_16),
+        "mz_x86_16_relocations.bin": mz(X86_16, relocated_words=9),
         "pe_x86_32.bin": pe(0x14C, X86_32),
         "pe_x86_64.bin": pe(0x8664, X86_64, 64),
         "pe_thumb.bin": pe(0x1C4, words(THUMB, 2)),

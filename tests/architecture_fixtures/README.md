@@ -50,6 +50,7 @@ to exercise the same independent expectations under different compiler modes.
 | `macho_{x86_32,x86_64,arm,aarch64,ppc32,ppc64}.bin` | Thin Mach-O, both byte orders, LC_SEGMENT/LC_SEGMENT_64 and LC_MAIN |
 | `macho_fat.bin` | Universal Mach-O containing AArch64 then AMD64 slices |
 | `mz_x86_16.bin` | DOS MZ with a real-mode 16-bit move/add/return sequence |
+| `mz_x86_16_relocations.bin` | The same code with nine relocations, whose table covers the new-header pointer at `0x3C` |
 | `raw_x86_16.bin` | Headerless code, tested with real and protected 16-bit profiles |
 | `raw_m6809.bin`, `raw_mos6502.bin` | Headerless legacy CPU code; load/add immediate and return |
 | `elf_arm_branch.bin` | ARM branch whose target must use the mapped virtual address |

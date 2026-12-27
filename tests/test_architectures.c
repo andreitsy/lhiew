@@ -142,6 +142,7 @@ static const fixtureCase header_cases[] = {
     ELF("elf_tricore", ARCH_TRICORE, 0, tricore), ELF("elf_xcore", ARCH_XCORE, 0, xcore),
     ELF("elf_tms320c64x", ARCH_TMS320C64X, 0, tms320c64x),
     CASE("mz_x86_16", ARCH_X86, 0, REAL, BINARY_FORMAT_MZ, 0x40, x86_16),
+    CASE("mz_x86_16_relocations", ARCH_X86, 0, REAL, BINARY_FORMAT_MZ, 0x40, x86_16),
     CASE("pe_x86_32", ARCH_X86, 0, MODE_LONG_COMPAT_32, BINARY_FORMAT_PE, 0x200, x86_32),
     CASE("pe_x86_64", ARCH_X86, 0, MODE_LONG_COMPAT_64, BINARY_FORMAT_PE, 0x200, x86_64),
     CASE("pe_thumb", ARCH_THUMB, 0, MODE_LONG_COMPAT_32, BINARY_FORMAT_PE, 0x200, thumb),

@@ -157,6 +157,9 @@ class ViewingTests(CliTestCase):
         raw = self.json("info", FIXTURES / "raw_x86_64.bin")
         self.assertEqual((raw["architecture"], raw["selection"], raw["entry"]),
                          ("x86-32", "auto/raw", None))
+        dos = self.json("info", ARCHITECTURES / "mz_x86_16_relocations.bin")
+        self.assertEqual((dos["detected"], dos["architecture"], dos["entry"]),
+                         ("DOS MZ", "x86-real16", "0x40"))
         unknown = self.json("info", ARCHITECTURES / "elf_unknown.bin")
         self.assertEqual((unknown["detected"], unknown["architecture"]),
                          ("Unsupported header/CPU", "unsupported"))
