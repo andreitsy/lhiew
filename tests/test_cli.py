@@ -174,10 +174,28 @@ class ViewingTests(CliTestCase):
 
     def test_offsets_name_the_entry_and_the_last_byte(self):
         self.assertEqual(self.json("hex", ELF, "--offset", "entry")["rows"][0]["offset"], "0x78")
+        self.assertEqual(self.json("hex", ELF, "--offset", "OEP")["rows"][0]["offset"], "0x78")
+        self.assertEqual(self.json("hex", ELF, "--offset", ".400078")["rows"][0]["offset"], "0x78")
+        self.assertEqual(self.json("hex", ELF, "--offset", "120t")["rows"][0]["offset"], "0x78")
         self.assertEqual(self.json("hex", ELF, "--offset", "end")["rows"],
                          [{"offset": "0x83", "bytes": "05", "text": "."}])
         # One past the last byte is where a finished listing continues.
         self.assertEqual(self.json("hex", ELF, "--offset", "0x84"), {"rows": [], "next_offset": None})
+
+    def test_disasm_base_and_local_offset(self):
+        # jmp +2 (eb 02); nop; nop; nop
+        raw = self.file(b"\xeb\x02\x90\x90\x90" + b"\x90" * 16)
+        rebased = self.json("disasm", raw, "--base", "0x8000", "--count", 1)
+        self.assertEqual(rebased["rows"][0]["address"], "0x8000")
+        self.assertIn("8004", rebased["rows"][0]["text"])
+        at_local = self.json("disasm", raw, "--base", "0x8000", "--offset", ".0x8004", "--count", 1)
+        self.assertEqual(at_local["rows"][0]["offset"], "0x4")
+        self.assertEqual(at_local["rows"][0]["address"], "0x8004")
+        cursor_rebased = self.json("disasm", raw, "--offset", "0x10", "--base", "*0x1000", "--count", 1)
+        self.assertEqual(cursor_rebased["rows"][0]["offset"], "0x10")
+        self.assertEqual(cursor_rebased["rows"][0]["address"], "0x1000")
+        self.assertIn("Invalid base address", self.error("disasm", raw, "--base", "xyz"))
+        self.assertIn("Incorrect jump calculation", self.error("hex", ELF, "--offset", ".999999"))
 
     def test_manual_architecture(self):
         path = FIXTURES / "raw_x86_16.bin"

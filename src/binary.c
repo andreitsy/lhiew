@@ -274,6 +274,7 @@ static int detect_pe(byteSource *file, size_t offset, binaryInfo *info) {
     info->table_count = read_u16(coff + 2, 0);
     info->table_stride = 40;
     info->image_base = wide ? read_u64(optional + 24, 0) : read_u32(optional + 28, 0);
+    info->section_alignment = read_u32(optional + 32, 0);
     uint64_t entry = read_u32(optional + 16, 0);
     if (entry > UINT64_MAX - info->image_base) return 0;
     pe_architecture(info, read_u16(coff, 0));
@@ -687,6 +688,105 @@ int binary_region_at(byteSource *file, const binaryInfo *info,
                             }
                     } else if (macho_segment(p, size, be, wide, &candidate) && contains(&candidate, offset)) {
                         return finish_region(file, info, offset, candidate, region);
+                    }
+                }
+                command_offset += read_u32(p + 4, be);
+            }
+        }
+    }
+    return 0;
+}
+
+static int contains_address(const binaryRegion *region, uint64_t address) {
+    return address >= region->address && address - region->address < region->size;
+}
+
+static int elf_section_alloc(byteSource *file, const binaryInfo *info,
+                             size_t index, binaryRegion *region) {
+    uint8_t p[64];
+    if (!source_read(file, info->secondary_offset + index * info->secondary_stride, p,
+                     info->container_64 ? 64 : 40)) return 0;
+    int be = info->container_big_endian;
+    uint32_t type = read_u32(p + 4, be);
+    if (!type || type == 8) return 0; /* SHT_NULL and SHT_NOBITS have no bytes. */
+    uint64_t flags = info->container_64 ? read_u64(p + 8, be) : read_u32(p + 8, be);
+    if (info->table_count && !(flags & 2)) return 0; /* Require SHF_ALLOC when segments exist. */
+    uint64_t address = info->container_64 ? read_u64(p + 16, be) : read_u32(p + 12, be);
+    uint64_t offset = info->container_64 ? read_u64(p + 24, be) : read_u32(p + 16, be);
+    uint64_t length = info->container_64 ? read_u64(p + 32, be) : read_u32(p + 20, be);
+    return set_region(file->size, offset, length, address, !!(flags & 4), region);
+}
+
+int binary_address_to_offset(byteSource *file, const binaryInfo *info,
+                             uint64_t address, size_t *offset) {
+    if (!file || !info || !offset ||
+        (info->status != BINARY_DETECTED && info->status != BINARY_UNSUPPORTED))
+        return 0;
+    size_t size = file->size;
+    binaryRegion candidate;
+    if (info->format == BINARY_FORMAT_ELF) {
+        for (size_t i = 0; i < info->secondary_count; ++i)
+            if (elf_section_alloc(file, info, i, &candidate) &&
+                contains_address(&candidate, address)) {
+                *offset = candidate.offset + (size_t)(address - candidate.address);
+                return 1;
+            }
+        for (size_t i = 0; i < info->table_count; ++i)
+            if (elf_segment(file, info, i, &candidate) &&
+                contains_address(&candidate, address)) {
+                *offset = candidate.offset + (size_t)(address - candidate.address);
+                return 1;
+            }
+    } else if (info->format == BINARY_FORMAT_PE || info->format == BINARY_FORMAT_TE) {
+        for (size_t i = 0; i < info->table_count; ++i)
+            if (pe_section(file, info, i, &candidate) &&
+                contains_address(&candidate, address)) {
+                *offset = candidate.offset + (size_t)(address - candidate.address);
+                return 1;
+            }
+    } else if (info->format == BINARY_FORMAT_MZ) {
+        if (set_region(size, info->data_offset, info->data_size, 0, 1, &candidate) &&
+            contains_address(&candidate, address)) {
+            *offset = candidate.offset + (size_t)(address - candidate.address);
+            return 1;
+        }
+    } else if (info->format == BINARY_FORMAT_NLM) {
+        if (set_region(size, info->data_offset, info->data_size, info->data_offset, 1, &candidate) &&
+            contains_address(&candidate, address)) {
+            *offset = candidate.offset + (size_t)(address - candidate.address);
+            return 1;
+        }
+        if (set_region(size, info->table_offset, info->table_count, info->table_offset, 0, &candidate) &&
+            contains_address(&candidate, address)) {
+            *offset = candidate.offset + (size_t)(address - candidate.address);
+            return 1;
+        }
+    } else if (info->format == BINARY_FORMAT_MACHO) {
+        int be = info->container_big_endian;
+        for (int sections_first = 1; sections_first >= 0; --sections_first) {
+            size_t command_offset = info->table_offset;
+            for (size_t i = 0; i < info->table_count; ++i) {
+                uint8_t p[MACHO_COMMAND];
+                if (!read_head(file, command_offset, p, sizeof(p))) return 0;
+                uint32_t command = read_u32(p, be);
+                if (command == 1 || command == 0x19) {
+                    int wide = command == 0x19;
+                    if (sections_first) {
+                        size_t count = read_u32(p + (wide ? 64 : 48), be);
+                        size_t fixed = wide ? 72 : 56;
+                        size_t stride = wide ? 80 : 68;
+                        uint8_t s[80];
+                        for (size_t j = 0; j < count &&
+                             source_read(file, command_offset + fixed + j * stride, s, stride); ++j)
+                            if (macho_section(s, size, be, wide, &candidate) &&
+                                contains_address(&candidate, address)) {
+                                *offset = candidate.offset + (size_t)(address - candidate.address);
+                                return 1;
+                            }
+                    } else if (macho_segment(p, size, be, wide, &candidate) &&
+                               contains_address(&candidate, address)) {
+                        *offset = candidate.offset + (size_t)(address - candidate.address);
+                        return 1;
                     }
                 }
                 command_offset += read_u32(p + 4, be);

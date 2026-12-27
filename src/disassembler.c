@@ -109,6 +109,8 @@ static size_t decode_instruction(instructionDecoder *decoder, size_t offset,
         if (region.size - within < length)
             length = region.size - within;
     }
+    if (global_cfg.has_rebase)
+        address += (uint64_t)global_cfg.rebase_delta;
     row->address = address;
     uint8_t code[MAX_INSTRUCTION_BYTES];
     if (length > sizeof(code))

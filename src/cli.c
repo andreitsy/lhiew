@@ -1,5 +1,6 @@
 #include "lhiew/types.h"
 #include "lhiew/cli.h"
+#include "lhiew/addressing.h"
 #include "lhiew/append_buffer.h"
 #include "lhiew/architecture.h"
 #include "lhiew/block_ops.h"
@@ -38,7 +39,7 @@
 enum { CLI_OK = 0, CLI_NO_MATCH = 1, CLI_ERROR = 2 };
 
 typedef enum cliArgument {
-    OPT_OFFSET = 0, OPT_AROUND, OPT_COUNT, OPT_ARCH, OPT_WIDTH, OPT_HEX, OPT_TEXT,
+    OPT_OFFSET = 0, OPT_AROUND, OPT_COUNT, OPT_ARCH, OPT_BASE, OPT_WIDTH, OPT_HEX, OPT_TEXT,
     OPT_BACKWARD, OPT_NAME, OPT_ORDINAL, OPT_EXPR, OPT_PROGRAM, OPT_SCRIPT, OPT_XOR,
     OPT_OUTPUT, OPT_DEST_OFFSET, OPT_NOP, OPT_RANDOM,
     OPT_MIN_LEN, OPT_FILTER, OPT_UTF16,
@@ -53,10 +54,11 @@ typedef struct cliOption {
 } cliOption;
 
 static const cliOption option_table[OPT_LIMIT] = {
-    [OPT_OFFSET] = {"--offset", "OFFSET", "0x and hex digits, 0, entry, or end (the last byte)"},
+    [OPT_OFFSET] = {"--offset", "OFFSET", "0x hex, 0, Nt dec, +/-rel, .VA, entry/OEP, or end"},
     [OPT_AROUND] = {"--around", "OFFSET", "Center the rows on the instruction holding OFFSET"},
     [OPT_COUNT] = {"--count", "N", "Bytes, instructions or matches to show"},
     [OPT_ARCH] = {"--arch", "ID", "Decode for this architecture, not the detected one"},
+    [OPT_BASE] = {"--base", "ADDR", "Rebase disassembly addresses (hex or *ADDR for cursor)"},
     [OPT_WIDTH] = {"--width", "N", "Terminal width in columns, or unit width (1, 2, 4, 8) for crypt"},
     [OPT_HEX] = {"--hex", "BYTES", "Hexadecimal byte pairs, such as \"de ad be ef\""},
     [OPT_TEXT] = {"--text", "TEXT", "The bytes of TEXT, without escape sequences"},
@@ -226,19 +228,29 @@ static int finish_rows(const cliOptions *options, int more) {
 
 /* --- Viewing --- */
 
-/* An offset without 0x could be meant as decimal, so it is refused. */
+static int cli_offset_allowed(const char *text) {
+    size_t len = strlen(text);
+    if (!len)
+        return 0;
+    if (!strcasecmp(text, "entry") || !strcasecmp(text, "oep") ||
+        !strcasecmp(text, "end") || !strcmp(text, "0"))
+        return 1;
+    if (len > 1 && text[0] == '0' && (text[1] == 'x' || text[1] == 'X'))
+        return 1;
+    if (text[0] == '.' || text[0] == '+' || text[0] == '-')
+        return 1;
+    if (len > 1 && (text[len - 1] == 't' || text[len - 1] == 'T'))
+        return 1;
+    return 0;
+}
+
+/* A bare number without 0x could be meant as decimal, so it is refused. */
 static int go_to(const char *text) {
-    int moved = 1;
-    if (!strcmp(text, "entry")) {
-        moved = editor_goto_entry();
-    } else if (!strcmp(text, "end")) {
-        editor_move_cursor(CTRL_END);
-    } else if (strncmp(text, "0x", 2) && strcmp(text, "0")) {
+    if (!cli_offset_allowed(text)) {
         report("offset '%s' needs a 0x prefix, unless it is 0, entry or end", text);
         return 0;
-    } else {
-        moved = editor_goto(text, strlen(text));
     }
+    int moved = editor_goto(text, strlen(text));
     if (!moved)
         report("offset '%s': %s", text, global_cfg.statusmsg);
     return moved;
@@ -871,7 +883,8 @@ static const cliCommand commands[] = {
      "Show bytes in hexadecimal and as text"},
     {"text", run_bytes, TEXT_MODE, LISTING, 1024,
      "Show bytes as text"},
-    {"disasm", run_disasm, DISASSEMBLER_MODE, LISTING | BIT(OPT_AROUND) | BIT(OPT_ARCH), 32,
+    {"disasm", run_disasm, DISASSEMBLER_MODE,
+     LISTING | BIT(OPT_AROUND) | BIT(OPT_ARCH) | BIT(OPT_BASE), 32,
      "Show instructions, by default from the entry point"},
     {"search", run_search, HEX_MODE,
      LISTING | BIT(OPT_HEX) | BIT(OPT_TEXT) | BIT(OPT_BACKWARD), 100,
@@ -1048,9 +1061,21 @@ static int open_view(const cliOptions *options, const char *file) {
     if (architecture)
         architecture_select(profile);
     editor_change_mode(options->command->mode);
+    const char *base = options->values[OPT_BASE];
+    int base_relative = base && base[0] == '*';
+    if (base && !base_relative && !addressing_rebase(base, strlen(base))) {
+        report("--base '%s': %s", base, global_cfg.statusmsg);
+        return 0;
+    }
     value = options->values[OPT_AROUND] ? options->values[OPT_AROUND]
                                         : options->values[OPT_OFFSET];
-    return !value || go_to(value);
+    if (value && !go_to(value))
+        return 0;
+    if (base && base_relative && !addressing_rebase(base, strlen(base))) {
+        report("--base '%s': %s", base, global_cfg.statusmsg);
+        return 0;
+    }
+    return 1;
 }
 
 static int run_command(int argc, char *argv[]) {

@@ -1,5 +1,6 @@
 #include "lhiew/types.h"
 #include "lhiew/render.h"
+#include "lhiew/addressing.h"
 #include "lhiew/architecture.h"
 #include "lhiew/block.h"
 #include "lhiew/block_ops.h"
@@ -314,10 +315,22 @@ void editor_draw_prompt(append_buffer *ab, const char *title, const char *input,
 
 static void draw_edit_prompt(append_buffer *ab) {
     if (global_cfg.goto_prompt && !global_cfg.edit_exit_prompt) {
-        char help[64];
-        snprintf(help, sizeof(help), "Range: 0..%zx", global_cfg.num_bytes);
-        editor_draw_prompt(ab, "Go to file offset (hex)", global_cfg.goto_input,
+        char help[160];
+        const char *last = addressing_history_last();
+        if (last)
+            snprintf(help, sizeof(help), "Range: 0..%zx | .VA +/-rel Nt OEP END | Last: %s",
+                     global_cfg.num_bytes, last);
+        else
+            snprintf(help, sizeof(help), "Range: 0..%zx | .VA +/-rel Nt OEP END",
+                     global_cfg.num_bytes);
+        editor_draw_prompt(ab, "Go to file offset / .VA", global_cfg.goto_input,
                            global_cfg.goto_length, help);
+        return;
+    }
+    if (global_cfg.rebase_prompt && !global_cfg.edit_exit_prompt) {
+        editor_draw_prompt(ab, "Rebase address (hex or *addr)", global_cfg.goto_input,
+                           global_cfg.goto_length,
+                           "Base at 0, *XX for cursor, Ctrl-F5 again for *0");
         return;
     }
     const char *save = global_cfg.edit_exit_prompt == 2 ? "s Save and quit" : "s Save and leave edit mode";
@@ -419,7 +432,11 @@ void editor_draw_message_bar(append_buffer *ab) {
         message = global_cfg.screencols < 40 ? "s save d discard Esc stay"
             : "s save | d discard | Esc continue editing";
     } else if (global_cfg.goto_prompt && expired) {
-        message = "Enter go | Esc cancel";
+        message = global_cfg.screencols < 48 ? "Enter go | Up/PgDn hist | Esc cancel"
+            : "Enter go | Up/Down/PgDn history | Esc cancel";
+    } else if (global_cfg.rebase_prompt && expired) {
+        message = global_cfg.screencols < 48 ? "Enter apply | ^F5 *0 | Esc cancel"
+            : "Enter apply | Ctrl-F5 *0 at cursor | Esc cancel";
     } else if (global_cfg.search_prompt && expired) {
         message = search_prompt_message();
     } else if (global_cfg.calc_prompt && expired) {
@@ -511,7 +528,7 @@ void editor_draw_screen(append_buffer *ab) {
     }
     file_refresh();
     int edit_view_valid = 1;
-    if (global_cfg.goto_prompt || global_cfg.edit_exit_prompt) {
+    if (global_cfg.goto_prompt || global_cfg.rebase_prompt || global_cfg.edit_exit_prompt) {
         draw_edit_prompt(ab);
     } else if (global_cfg.search_prompt) {
         search_draw_prompt(ab);
@@ -545,11 +562,12 @@ void editor_draw_screen(append_buffer *ab) {
     }
     editor_draw_status_bar(ab);
     editor_draw_message_bar(ab);
-    if (!global_cfg.edit_exit_prompt && (global_cfg.goto_prompt || global_cfg.search_prompt ||
-        global_cfg.calc_prompt || global_cfg.block_ops_prompt ||
+    if (!global_cfg.edit_exit_prompt && (global_cfg.goto_prompt || global_cfg.rebase_prompt ||
+        global_cfg.search_prompt || global_cfg.calc_prompt || global_cfg.block_ops_prompt ||
         (global_cfg.executable_browser && global_cfg.executable_prompt) ||
         (global_cfg.strings_browser && global_cfg.strings_prompt))) {
-        size_t length = global_cfg.goto_prompt ? global_cfg.goto_length
+        size_t length = (global_cfg.goto_prompt || global_cfg.rebase_prompt)
+            ? global_cfg.goto_length
             : global_cfg.search_prompt ? global_cfg.search_input_length
             : global_cfg.calc_prompt ? global_cfg.calc_input_length
             : global_cfg.block_ops_prompt ? global_cfg.block_ops_input_length

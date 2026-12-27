@@ -1,5 +1,6 @@
 #include "lhiew/types.h"
 #include "lhiew/calc.h"
+#include "lhiew/addressing.h"
 #include "lhiew/architecture.h"
 #include "lhiew/editor.h"
 #include "lhiew/file_buffer.h"
@@ -411,9 +412,9 @@ int calc_eval(const calcContext *ctx, const char *expr, uint64_t *result,
 }
 
 uint64_t calc_current_local_addr(void) {
-    binaryRegion region;
-    if (architecture_region(global_cfg.cur_byte, &region))
-        return region.address + (uint64_t)(global_cfg.cur_byte - region.offset);
+    uint64_t local = 0;
+    if (addressing_offset_to_local(global_cfg.cur_byte, &local))
+        return local;
     return (uint64_t)global_cfg.cur_byte;
 }
 

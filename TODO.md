@@ -45,25 +45,13 @@ LHiew reads the opened regular file (`S_ISREG`) with `pread` through a fixed num
 
 LHiew's `F5` (`g`) only accepts an absolute hexadecimal file offset, and disassembly gutters only show raw file offsets.
 
-- [ ] **Local vs. global offset model (`.` prefix)**
-  - *Gap:* Decoders receive mapped runtime addresses internally, but users cannot view or jump by Virtual Address (VA), Relative Virtual Address (RVA), or segment/object offset.
-  - *Requirement:* Implement bidirectional mapping between global file offsets and container-specific local offsets (prefixed with `.`):
-    - **PE/PE32+/TE:** ImageBase + RVA (`.401023`), plus current-section local jumps when the input is smaller than section/object alignment (`.23`).
-    - **ELF & Mach-O:** Virtual address mapping across `PT_LOAD` segments / `__TEXT`/`__DATA` segments and relocatable sections.
-    - **NE:** `SSSSOOOO` segment:offset addressing (`.10023` -> segment 1, offset `0x0023`; `.23` -> offset `0x0023` in current segment).
-    - **LE/LX:** Object base + local offset (`.10023` and >64 KiB flat object offsets like `.200234`).
-    - **Dual-EXE headers:** Allow switching the active header between the DOS `MZ` stub and the secondary `PE`/`NE`/`LE`/`LX` header, scoping local offsets and code-segment searches accordingly.
-    - Report a clear status error (`incorrect jump calculation`) when a local jump is requested outside any mapped segment/section.
-- [ ] **Rich `F5` Goto expressions, history, and clipboard paste**
-  - *Gap:* No relative offsets, decimal suffix, input history, or previous-location stack.
-  - *Requirement:* Extend `editor_goto` to parse:
-    - Relative offsets (`+100`, `-20`, `-1`).
-    - Decimal suffix `t` (`1234t`), optional `0x` prefix (including pasted strings with spaces or `.xxxx` local prefixes).
-    - Special tokens (`OEP` / `entry`, `END`).
-    - Goto input history (`PgDn` dropdown + showing the last used target in the prompt) and `Backspace` in view mode to pop back to the pre-jump offset.
-- [ ] **Manual rebasing (`Ctrl-F5` / `*XX`)**
-  - *Gap:* Raw firmware images, bootloaders, and ROM dumps have no header load address; LHiew always decodes them at base `0`.
-  - *Requirement:* Add a user-configurable base delta applied to all displayed offsets and branch targets. Support entering an explicit base constant or `*XX` (rebasing so the current cursor offset `YY` maps to `XX`; pressing `Ctrl-F5` twice sets `*0` at the cursor). Expose `--base` in `lhiew disasm`.
+- [x] **Local vs. global offset model (`.` prefix)**
+  - *Done:* Bidirectional mapping (`include/lhiew/addressing.h`, `src/addressing.c`, `binary_address_to_offset`) between global file offsets and local/VA offsets (`.` prefix) for ELF, PE/PE32+ (VA, RVA, and current-section short local offsets `< SectionAlignment`), TE/TE64, Mach-O, DOS MZ, NLM, and rebased raw files, reporting `Incorrect jump calculation` when unmapped.
+  - *Remaining:* NE `SSSSOOOO` segment:offset addressing, LE/LX object addressing, and dual-EXE MZ/secondary header switching (deferred to the executable-format wave).
+- [x] **Rich `F5` Goto expressions, history, and clipboard paste**
+  - *Done:* `addressing_parse_goto` supports hex (with optional `0x` and surrounding spaces), decimal `t` suffix (`256t`), overflow-safe relative offsets (`+100`, `-20`, `-1`, `+16t`, `-8t`), `.local` addresses, and `OEP`/`entry`/`END` tokens; includes a 16-entry goto input history (`Up`/`Down`/`PgDn`, last-entry hint) and a 64-entry jump return stack popped by `Backspace` in view mode.
+- [x] **Manual rebasing (`Ctrl-F5` / `*XX`)**
+  - *Done:* `Ctrl-F5` prompt and `addressing_rebase` support explicit hex base at offset `0` or `*XX` to rebase `cur_byte` to `XX` (pressing `Ctrl-F5` twice or empty/`*0` rebases cursor to `0`), applied to disassembly addresses, calculator `@o`, and `.local` jumps, plus `lhiew disasm --base ADDR`.
 - [x] **Per-mode screen bookmarks (`+`, `Alt-1`..`Alt-8`, `-`, `Alt--`, `Alt-0`)**
   - *Gap:* No bookmarking exists.
   - *Requirement:* Maintain up to 8 saved screen states **independently per view mode** (`Text`, `Hex`, `Decode`). `+` pushes the current state into the next free slot `1..8`, `Alt-1`..`Alt-8` restores by index, `-` restores the most recent, `Alt--` deletes current, and `Alt-0` clears all. Display the 8-slot indicator (`--------` with `1..8` and `*` for active) in the status bar.

@@ -370,15 +370,18 @@ static void test_goto_moves_only_to_offsets_in_the_file(void) {
     ASSERT_EQ(global_cfg.cx, (size_t)0xf);
     /* One past the last byte is a valid cursor. */
     ASSERT(editor_goto("120", 3));
-    static const char *const invalid[] = {"", "0x", "x1", "1g", "-1", "121", "10000000000000000"};
+    static const char *const invalid[] = {"", "0x", "x1", "1g", "121", "10000000000000000"};
     for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
         ASSERT(!editor_goto(invalid[i], strlen(invalid[i])));
         ASSERT_STR_EQ(global_cfg.statusmsg, "Invalid offset; enter hex from 0 to 120");
         ASSERT_EQ(global_cfg.cur_byte, (size_t)0x120);
     }
+    /* Relative -1 moves back by one byte. */
+    ASSERT(editor_goto("-1", 2));
+    ASSERT_EQ(global_cfg.cur_byte, (size_t)0x11f);
     ASSERT(!editor_goto_entry());
     ASSERT_STR_EQ(global_cfg.statusmsg, "No entry point in this file");
-    ASSERT_EQ(global_cfg.cur_byte, (size_t)0x120);
+    ASSERT_EQ(global_cfg.cur_byte, (size_t)0x11f);
 }
 
 int main(void) {

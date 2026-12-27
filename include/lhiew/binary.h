@@ -49,6 +49,7 @@ typedef struct binaryInfo {
     size_t secondary_count;
     size_t secondary_stride;
     uint64_t image_base;
+    uint32_t section_alignment;
     size_t stripped_size;
     size_t data_offset;
     size_t data_size;
@@ -57,4 +58,6 @@ typedef struct binaryInfo {
 void binary_detect(byteSource *file, binaryInfo *info);
 int binary_region_at(byteSource *file, const binaryInfo *info,
                      size_t offset, binaryRegion *region);
+int binary_address_to_offset(byteSource *file, const binaryInfo *info,
+                             uint64_t address, size_t *offset);
 const char *binary_format_name(binaryFormat format);

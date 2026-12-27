@@ -1,5 +1,6 @@
 #include "lhiew/types.h"
 #include "lhiew/input.h"
+#include "lhiew/addressing.h"
 #include "lhiew/architecture.h"
 #include "lhiew/block.h"
 #include "lhiew/block_ops.h"
@@ -17,6 +18,7 @@
 #include "lhiew/terminal.h"
 
 #include <stdlib.h>
+#include <string.h>
 
 int editor_hex_digit(int key) {
     if (key >= '0' && key <= '9') return key - '0';
@@ -298,6 +300,7 @@ static void quit_editor(void) {
 
 static void leave_editor(int quit) {
     global_cfg.goto_prompt = 0;
+    global_cfg.rebase_prompt = 0;
     global_cfg.calc_prompt = 0;
     global_cfg.color_picker = 0;
     global_cfg.block_ops_prompt = 0;
@@ -337,33 +340,56 @@ static void open_goto_prompt(void) {
     global_cfg.goto_prompt = 1;
     global_cfg.goto_length = 0;
     global_cfg.goto_input[0] = '\0';
+    global_cfg.goto_history_index = global_cfg.goto_history_count;
     global_cfg.edit_nibble = 0;
     global_cfg.statusmsg[0] = '\0';
 }
 
-int editor_goto(const char *text, size_t length) {
-    size_t start = length > 1 && text[0] == '0' && (text[1] == 'x' || text[1] == 'X') ? 2 : 0;
-    size_t offset = 0;
-    int valid = length > start;
-    for (size_t i = start; valid && i < length; ++i) {
-        int digit = editor_hex_digit((unsigned char)text[i]);
-        if (digit < 0 || offset > (SIZE_MAX - (size_t)digit) / 16)
-            valid = 0;
-        else
-            offset = offset * 16 + (size_t)digit;
+static void open_rebase_prompt(void) {
+    global_cfg.rebase_prompt = 1;
+    global_cfg.goto_length = 0;
+    global_cfg.goto_input[0] = '\0';
+    global_cfg.edit_nibble = 0;
+    global_cfg.statusmsg[0] = '\0';
+}
+
+static void load_goto_history(size_t index) {
+    if (index >= global_cfg.goto_history_count) {
+        global_cfg.goto_length = 0;
+        global_cfg.goto_input[0] = '\0';
+        return;
     }
-    if (!valid || offset > global_cfg.num_bytes) {
-        editor_set_status_message("Invalid offset; enter hex from 0 to %zx", global_cfg.num_bytes);
+    const char *entry = global_cfg.goto_history[index];
+    size_t len = strlen(entry);
+    if (len >= sizeof(global_cfg.goto_input))
+        len = sizeof(global_cfg.goto_input) - 1;
+    memcpy(global_cfg.goto_input, entry, len);
+    global_cfg.goto_input[len] = '\0';
+    global_cfg.goto_length = len;
+}
+
+int editor_goto(const char *text, size_t length) {
+    size_t target = 0;
+    char error[sizeof(global_cfg.statusmsg)] = {0};
+    if (!addressing_parse_goto(text, length, &target, error, sizeof(error))) {
+        editor_set_status_message("%s", error);
         return 0;
     }
-    global_cfg.cur_byte = offset;
+    addressing_history_push(text, length);
+    if (target != global_cfg.cur_byte)
+        addressing_jump_push(global_cfg.cur_byte);
+    global_cfg.cur_byte = target;
     switch_mode();
     return 1;
 }
 
 int editor_goto_entry(void) {
-    if (architecture_jump_to_entry())
+    size_t prev = global_cfg.cur_byte;
+    if (architecture_jump_to_entry()) {
+        if (global_cfg.cur_byte != prev)
+            addressing_jump_push(prev);
         return 1;
+    }
     editor_set_status_message("No entry point in this file");
     return 0;
 }
@@ -376,11 +402,53 @@ static void goto_keypress(int key) {
             return;
         global_cfg.goto_prompt = 0;
         global_cfg.statusmsg[0] = '\0';
-    } else if (editor_hex_digit(key) >= 0 || key == 'x' || key == 'X' ||
+    } else if (key == ARROW_UP) {
+        if (global_cfg.goto_history_index > 0) {
+            global_cfg.goto_history_index--;
+            load_goto_history(global_cfg.goto_history_index);
+            global_cfg.statusmsg[0] = '\0';
+        }
+    } else if (key == ARROW_DOWN) {
+        if (global_cfg.goto_history_index < global_cfg.goto_history_count) {
+            global_cfg.goto_history_index++;
+            load_goto_history(global_cfg.goto_history_index);
+            global_cfg.statusmsg[0] = '\0';
+        }
+    } else if (key == PAGE_DOWN) {
+        if (global_cfg.goto_history_count > 0) {
+            if (global_cfg.goto_history_index == 0 ||
+                global_cfg.goto_history_index >= global_cfg.goto_history_count)
+                global_cfg.goto_history_index = global_cfg.goto_history_count - 1;
+            else
+                global_cfg.goto_history_index--;
+            load_goto_history(global_cfg.goto_history_index);
+            global_cfg.statusmsg[0] = '\0';
+        }
+    } else if ((key >= 32 && key < 127) ||
                key == 127 || key == CTRL_KEY('h') || key == CTRL_KEY('u')) {
         if (editor_prompt_key(global_cfg.goto_input, &global_cfg.goto_length,
                               sizeof(global_cfg.goto_input), key) < 0)
             editor_set_status_message("Offset too long; Backspace to correct");
+        else
+            global_cfg.statusmsg[0] = '\0';
+    }
+}
+
+static void rebase_keypress(int key) {
+    if (key == '\x1b') {
+        global_cfg.rebase_prompt = 0;
+    } else if (key == CTRL_F5) {
+        if (addressing_rebase("*0", 2))
+            global_cfg.rebase_prompt = 0;
+    } else if (key == '\r' || key == '\n') {
+        if (!addressing_rebase(global_cfg.goto_input, global_cfg.goto_length))
+            return;
+        global_cfg.rebase_prompt = 0;
+    } else if ((key >= 32 && key < 127) ||
+               key == 127 || key == CTRL_KEY('h') || key == CTRL_KEY('u')) {
+        if (editor_prompt_key(global_cfg.goto_input, &global_cfg.goto_length,
+                              sizeof(global_cfg.goto_input), key) < 0)
+            editor_set_status_message("Base too long; Backspace to correct");
         else
             global_cfg.statusmsg[0] = '\0';
     }
@@ -496,6 +564,10 @@ void editor_process_keypress(void) {
         goto_keypress(c);
         return;
     }
+    if (global_cfg.rebase_prompt) {
+        rebase_keypress(c);
+        return;
+    }
     if (global_cfg.search_prompt) {
         search_keypress(c);
         return;
@@ -557,6 +629,13 @@ void editor_process_keypress(void) {
         case F5_KEY:
         case 'g':
             open_goto_prompt();
+            break;
+        case CTRL_F5:
+            open_rebase_prompt();
+            break;
+        case 127:
+        case CTRL_KEY('h'):
+            addressing_jump_pop();
             break;
         case F7_KEY:
         case 's':

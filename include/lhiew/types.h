@@ -22,6 +22,9 @@
 #define BLOCK_OPS_INPUT_MAX 256
 #define STRINGS_FILTER_MAX  256
 #define STRINGS_MIN_LENGTH_DEFAULT 4
+#define GOTO_INPUT_MAX      64
+#define GOTO_HISTORY_MAX    16
+#define JUMP_STACK_MAX      64
 
 #define EDITOR_VERSION     "0.0.2"
 #define TEXT_MODE_STR      "Text Mode"
@@ -114,8 +117,16 @@ typedef struct editorConfig {
     int               edit_nibble;
     int               edit_exit_prompt;
     int               goto_prompt;
+    int               rebase_prompt;
     size_t            goto_length;
-    char              goto_input[2 * sizeof(size_t) + 3];
+    char              goto_input[GOTO_INPUT_MAX];
+    char              goto_history[GOTO_HISTORY_MAX][GOTO_INPUT_MAX];
+    size_t            goto_history_count;
+    size_t            goto_history_index;
+    size_t            jump_stack[JUMP_STACK_MAX];
+    size_t            jump_stack_count;
+    int               has_rebase;
+    int64_t           rebase_delta;
     int               executable_browser;
     int               executable_prompt;
     int               executable_imports;

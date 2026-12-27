@@ -34,8 +34,9 @@ same edits.
 |---|---|
 | Text, hex and assembly views: `m`, `Ctrl-M` | `text`, `hex`, `disasm` |
 | Status bar | `info` |
-| Goto: `F5`, `g` | `--offset 0x100` |
-| Entry point: `e` | `--offset entry` |
+| Goto: `F5`, `g` | `--offset 0x100`, `--offset .401000`, `--offset 256t`, `--offset +10` |
+| Rebase address: `Ctrl-F5` | `disasm --base 0x8000` or `disasm --base *0x8000` |
+| Entry point: `e` | `--offset entry` (or `OEP`) |
 | First and last byte: `Ctrl-Home`, `Ctrl-End` | `--offset 0`, `--offset end` |
 | Arrows, `PgUp`, `PgDn`, `Home`, `End` | `--offset` and `--count`; `disasm --around` also shows the instructions before an offset |
 | Terminal width | `--width` |
@@ -56,8 +57,14 @@ same edits.
 ## Offsets and long listings
 
 Offsets are file offsets, as in the viewer. Write them in hexadecimal with `0x`:
-other numbers are refused because they could be meant as decimal. `0`, `entry`
-and `end`, the last byte, also work. The first row starts exactly at `--offset`.
+other bare numbers are refused because they could be meant as decimal. Decimal
+offsets with a `t` suffix (`256t`), relative offsets (`+10`, `-8t`), local/VA
+offsets prefixed with `.` (`.400078`, `.0x400078`), `0`, `entry`/`OEP` and `end`,
+the last byte, also work. The first row starts exactly at `--offset`.
+
+`disasm --base ADDR` rebases disassembly addresses (including branch targets and
+JSON `address` fields): pass a hexadecimal base at offset 0 (`--base 0x8000`) or
+`*ADDR` to map `--offset` to `ADDR` (`--offset 0x10 --base *0x8000`).
 
 A listing stops after a default number of bytes, instructions or matches. The
 JSON field `next_offset`, or a note on stderr with text output, says where the

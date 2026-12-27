@@ -91,6 +91,7 @@ add_library(lhiew_core STATIC
     src/block.c
     src/color_markers.c
     src/block_ops.c
+    src/addressing.c
     src/editor.c
     src/bookmarks.c
     src/input.c
@@ -133,7 +134,7 @@ function(lhiew_add_test name)
     add_test(NAME ${name} COMMAND test_${name})
 endfunction()
 
-foreach(module append_buffer types terminal editor bookmarks file_buffer file_backup hex_edit
+foreach(module append_buffer types terminal editor bookmarks addressing file_buffer file_backup hex_edit
         block block_ops color_markers render input disassembler binary_fixtures architectures binary archive search strings wildcard calc crypt
         executable_pe executable_ne executable_linear executable_nlm)
     lhiew_add_test(${module})
