@@ -28,6 +28,17 @@ int exe_collect_pe_fixups(byteSource *file, size_t header, executableFixups *fix
 int exe_collect_mz_fixups(byteSource *file, executableFixups *fixups);
 /* Takes a heap-allocated name, or NULL; frees it on failure. */
 int exe_symbols_add(executableSymbols *symbols, executableSymbol symbol);
-/* The relocated fields in the code of an ELF object file, by file offset and with the
-   name of the symbol if there is one. Zero if some could not be collected. */
+/* The relocated fields in the code of an object file, by file offset. Each has the name of
+   its symbol if the operand of a branch refers to that symbol itself. Other files have none.
+   Zero if some could not be collected. */
 int exe_collect_elf_relocations(byteSource *file, executableSymbols *relocations);
+int exe_collect_macho_relocations(byteSource *file, size_t base, size_t size,
+                                  executableSymbols *relocations);
+int exe_collect_coff_relocations(byteSource *file, executableSymbols *relocations);
+
+/* Count another relocation of a file. Zero after too many: section headers can share a
+   table, but a file has room for only so many, which take 8 bytes or more each. */
+#define EXE_RELOCATION_LIMIT (1u << 20)
+static inline int exe_count_relocation(const byteSource *file, size_t *count) {
+    return ++*count <= EXE_RELOCATION_LIMIT && *count <= file->size / 8;
+}

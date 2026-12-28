@@ -136,6 +136,7 @@ void executable_symbols_clear(void);
 const char *executable_symbol_at(uint64_t address);
 /* Nonzero if the loader writes the address of an imported function there. */
 int executable_is_import_slot(uint64_t address);
-/* Nonzero if a relocation covers part of a file span in an object file, so that the
-   operand there is a placeholder. *name is the symbol it refers to, or NULL. */
+/* Positive if a relocation covers part of a file span in an object file, so that the operand
+   there is a placeholder. *name is the symbol it refers to, or NULL. Negative if none is
+   known to, but some could not be read. */
 int executable_relocation_name(size_t start, size_t end, const char **name);

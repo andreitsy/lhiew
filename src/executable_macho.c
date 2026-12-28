@@ -320,9 +320,7 @@ int exe_parse_macho_at(byteSource *file, size_t base_offset, size_t slice_size,
                     ok = 0;
                     break;
                 }
-                /* In an object file (MH_OBJECT), calls hold placeholders until it is
-                   linked, so an address there does not say what they call. */
-                if (filetype != 1 && (n_type & 0xe0u) == 0 && (n_type & 0x0eu) == 0x0eu) {
+                if ((n_type & 0xe0u) == 0 && (n_type & 0x0eu) == 0x0eu) {
                     row->address = n_value;
                     row->has_address = 1;
                 }
@@ -332,6 +330,155 @@ int exe_parse_macho_at(byteSource *file, size_t base_offset, size_t slice_size,
 
     free(segs);
     return ok;
+}
+
+/* --- Relocated operands of object files ---
+   Little-endian files only: the others are for PowerPC, whose branches get no targets. */
+
+enum { MACHO_ARM64 = 0x0100000c, MACHO_ARM64_32 = 0x0200000c };
+
+typedef struct machoObject {
+    byteSource *file;
+    size_t base, size;           /* The file, or its slice. */
+    int wide;
+    uint32_t cpu;
+    size_t symbols, symbol_count;
+    size_t strings, strings_end;
+    size_t inspected;            /* Relocations looked at. */
+} machoObject;
+
+/* Whether the operand of a branch refers to the symbol itself, not to an address near it.
+   end is the address after its field. */
+static int macho_operand_is_exact(const machoObject *object, unsigned type, int relative,
+                                  uint32_t stored, uint32_t end) {
+    switch (object->cpu) {
+        case 0x01000007u:                                           /* x86-64 */
+            return (type == 1 || type == 2 || type == 4) && !stored; /* SIGNED, BRANCH, GOT */
+        case 7:                                                     /* x86 */
+            /* The distance to a symbol counts as if that were at address zero. */
+            return !type && stored + (relative ? end : 0) == 0;     /* VANILLA */
+        case MACHO_ARM64: case MACHO_ARM64_32:
+            return type == 2 && !(stored & 0x3ffffffu);             /* BRANCH26 */
+        default:
+            return 0;
+    }
+}
+
+/* The name of a symbol, or NULL. */
+static char *macho_symbol_name(const machoObject *object, uint32_t index) {
+    uint8_t symbol[4];
+    if (index >= object->symbol_count ||
+        !source_read(object->file, object->symbols + (size_t)index * (object->wide ? 16 : 12),
+                     symbol, sizeof(symbol)))
+        return NULL;
+    uint32_t offset = read_le32(symbol);
+    char name[256];
+    size_t start, length;
+    if (!offset ||
+        !exe_name(object->file, object->strings + offset, object->strings_end, 0,
+                  name, &start, &length) || !length)
+        return NULL;
+    return strdup(name);
+}
+
+static int macho_collect_section(machoObject *object, const uint8_t section[80],
+                                 executableSymbols *relocations) {
+    const uint8_t *rest = section + (object->wide ? 48 : 40);
+    uint64_t address = object->wide ? read_le64(section + 32) : read_le32(section + 32);
+    uint64_t size = object->wide ? read_le64(section + 40) : read_le32(section + 36);
+    uint32_t code = read_le32(rest), table = read_le32(rest + 8);
+    uint32_t count = read_le32(rest + 12), flags = read_le32(rest + 16);
+    if (!count || !(flags & 0x80000400u))                           /* Has instructions. */
+        return 1;
+    if (!byte_span(object->size, code, size) ||
+        !byte_span(object->size, table, (uint64_t)count * 8))
+        return 0;
+    int is_arm64 = object->cpu == MACHO_ARM64 || object->cpu == MACHO_ARM64_32, has_addend = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        uint8_t entry[8], stored[4];
+        if (!exe_count_relocation(object->file, &object->inspected) ||
+            !source_read(object->file, object->base + table + (size_t)i * 8, entry, sizeof(entry)))
+            return 0;
+        uint32_t field = read_le32(entry), bits = read_le32(entry + 4);
+        int relative = bits >> 24 & 1, external = bits >> 27 & 1;
+        unsigned type = bits >> 28;
+        /* ARM64 stores an addend as a relocation before the one it belongs to. */
+        int near = has_addend;
+        has_addend = is_arm64 && type == 10;
+        /* Those for a section leave an address in this file. So do scattered ones, which have
+           the top bit of the field set. */
+        if (!external || field >= size)
+            continue;
+        size_t offset = object->base + code + field;
+        char *name = !near && source_read(object->file, offset, stored, sizeof(stored)) &&
+                     macho_operand_is_exact(object, type, relative, read_le32(stored),
+                                            (uint32_t)address + field + 4)
+            ? macho_symbol_name(object, bits & 0xffffffu) : NULL;
+        if (!exe_symbols_add(relocations, (executableSymbol){
+                .address = offset, .name = name, .priority = name != NULL, .order = i}))
+            return 0;
+    }
+    return 1;
+}
+
+int exe_collect_macho_relocations(byteSource *file, size_t base, size_t size,
+                                  executableSymbols *relocations) {
+    uint8_t header[28];
+    if (size < sizeof(header) || !byte_span(file->size, base, size))
+        return 1;
+    if (!source_read(file, base, header, sizeof(header)))
+        return 0;
+    uint32_t magic = read_le32(header);
+    if ((magic != 0xfeedfaceu && magic != 0xfeedfacfu) || read_le32(header + 12) != 1)
+        return 1;                                                   /* MH_OBJECT */
+    machoObject object = {
+        .file = file, .base = base, .size = size,
+        .wide = magic == 0xfeedfacfu, .cpu = read_le32(header + 4),
+    };
+    size_t offset = object.wide ? 32 : 28;
+    uint32_t commands = read_le32(header + 16), commands_size = read_le32(header + 20);
+    if (!byte_span(size, offset, commands_size))
+        return 0;
+    size_t end = offset + commands_size, sections = 0;
+    uint32_t section_count = 0;
+    size_t fixed = object.wide ? 72 : 56, stride = object.wide ? 80 : 68;
+    for (uint32_t i = 0; i < commands; ++i) {
+        uint8_t command[72];
+        if (!byte_span(end, offset, 8) || !source_read(file, base + offset, command, 8))
+            return 0;
+        uint32_t type = read_le32(command), length = read_le32(command + 4);
+        if (length < 8 || !byte_span(end, offset, length))
+            return 0;
+        if (type == 1 || type == 0x19) {                            /* The only segment. */
+            if (sections || (type == 0x19) != object.wide || length < fixed ||
+                !source_read(file, base + offset, command, fixed))
+                return 0;
+            sections = base + offset + fixed;
+            section_count = read_le32(command + fixed - 8);
+            if (section_count > (length - fixed) / stride)
+                return 0;
+        } else if (type == 2 && length >= 24) {                     /* The symbols. */
+            if (!source_read(file, base + offset, command, 24))
+                return 0;
+            uint32_t symbols = read_le32(command + 8), count = read_le32(command + 12);
+            uint32_t strings = read_le32(command + 16), strings_size = read_le32(command + 20);
+            if (byte_span(size, symbols, (uint64_t)count * (object.wide ? 16 : 12)) &&
+                byte_span(size, strings, strings_size)) {
+                object.symbols = base + symbols;
+                object.symbol_count = count;
+                object.strings = base + strings;
+                object.strings_end = object.strings + strings_size;
+            }
+        }
+        offset += length;
+    }
+    for (uint32_t i = 0; i < section_count; ++i) {
+        uint8_t section[80];
+        if (!source_read(file, sections + (size_t)i * stride, section, stride) ||
+            !macho_collect_section(&object, section, relocations))
+            return 0;
+    }
+    return 1;
 }
 
 int exe_parse_macho(byteSource *file, executableInfo *info) {

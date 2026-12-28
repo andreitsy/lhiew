@@ -948,6 +948,22 @@ void executable_symbols_clear(void) {
     active_symbols_file = NULL;
 }
 
+/* Zero if some relocations of the open file could not be collected. */
+static int collect_relocations(byteSource *file, executableSymbols *relocations) {
+    binaryFatSlice slices[BINARY_FAT_MAX_SLICES] = {{.size = file->size}};
+    size_t count = 1, shown = 0;
+    if (global_cfg.macho_slice_selected) {
+        shown = global_cfg.macho_slice;
+        if (!binary_macho_fat_slices(file, slices, BINARY_FAT_MAX_SLICES, &count) ||
+            shown >= count)
+            return 0;
+    }
+    return exe_collect_elf_relocations(file, relocations) &&
+           exe_collect_coff_relocations(file, relocations) &&
+           exe_collect_macho_relocations(file, slices[shown].offset, slices[shown].size,
+                                         relocations);
+}
+
 /* Parse the tables of the open file unless that is done; zero without a file. */
 static int load_active_symbols(void) {
     if (!global_cfg.fp || !global_cfg.num_bytes)
@@ -967,7 +983,7 @@ static int load_active_symbols(void) {
         executable_parse(&file, &info);
     executable_collect_symbols(&info, &active_symbols);
     executable_free(&info);
-    active_relocations_complete = exe_collect_elf_relocations(&file, &active_relocations);
+    active_relocations_complete = collect_relocations(&file, &active_relocations);
     sort_symbols(&active_relocations);
     active_symbols_file = global_cfg.fp;
     active_symbols_size = global_cfg.num_bytes;
@@ -995,8 +1011,7 @@ int executable_relocation_name(size_t start, size_t end, const char **name) {
         *name = active_relocations.items[found].name;
         return 1;
     }
-    /* A relocation that could not be read may cover any operand. */
-    return !active_relocations_complete;
+    return active_relocations_complete ? 0 : -1;
 }
 
 /* --- Format dispatcher --- */

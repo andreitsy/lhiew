@@ -1167,15 +1167,23 @@ static int detect_nlm(byteSource *file, binaryInfo *info) {
     return 1;
 }
 
-/* An x86 COFF object file. It has no signature, so check every header field that is bounded.
-   It stays a raw file, whose pointers are placeholders. */
-static int is_coff_object(byteSource *file) {
+static int is_coff_machine(unsigned machine) {
+    switch (machine) {
+        case 0x14c: case 0x8664:                    /* x86 */
+        case 0x1c4: case 0xaa64: case 0xa641:       /* ARM */
+            return 1;
+        default:
+            return 0;
+    }
+}
+
+int binary_is_coff_object(byteSource *file) {
     uint8_t header[20];
     if (!read_head(file, 0, header, sizeof(header)) || file->size < sizeof(header))
         return 0;
-    unsigned machine = read_u16(header, 0), sections = read_u16(header + 2, 0);
+    unsigned sections = read_u16(header + 2, 0);
     uint32_t symbols = read_u32(header + 8, 0), symbol_count = read_u32(header + 12, 0);
-    return (machine == 0x14c || machine == 0x8664) && sections &&
+    return is_coff_machine(read_u16(header, 0)) && sections &&
            !read_u16(header + 16, 0) &&             /* An image has an optional header, */
            !(read_u16(header + 18, 0) & 2) &&       /* and says that it can run. */
            table_span(file->size, sizeof(header), sections, 40, 40) &&
@@ -1208,7 +1216,7 @@ void binary_detect_with_options(byteSource *file, int prefer_mz, binaryInfo *inf
             valid = detect_fat(file, info, magic);
     }
     if (valid && info->format == BINARY_FORMAT_RAW)
-        info->is_object = is_coff_object(file);
+        info->is_object = binary_is_coff_object(file);
     if (!valid) {
         info->status = BINARY_MALFORMED;
         info->architecture.id = ARCH_UNKNOWN;
@@ -1405,6 +1413,7 @@ static int contains_address(const binaryRegion *region, uint64_t address) {
     return address >= region->address && address - region->address < region->size;
 }
 
+/* A section that gets loaded. Others, such as the symbol table, have no address. */
 static int elf_section_alloc(byteSource *file, const binaryInfo *info,
                              size_t index, binaryRegion *region) {
     uint8_t p[64];
@@ -1414,7 +1423,7 @@ static int elf_section_alloc(byteSource *file, const binaryInfo *info,
     uint32_t type = read_u32(p + 4, be);
     if (!type || type == 8) return 0; /* SHT_NULL and SHT_NOBITS have no bytes. */
     uint64_t flags = info->container_64 ? read_u64(p + 8, be) : read_u32(p + 8, be);
-    if (info->table_count && !(flags & 2)) return 0; /* Require SHF_ALLOC when segments exist. */
+    if (!(flags & 2)) return 0; /* SHF_ALLOC */
     uint64_t address = info->container_64 ? read_u64(p + 16, be) : read_u32(p + 12, be);
     uint64_t offset = info->container_64 ? read_u64(p + 24, be) : read_u32(p + 16, be);
     uint64_t length = info->container_64 ? read_u64(p + 32, be) : read_u32(p + 20, be);

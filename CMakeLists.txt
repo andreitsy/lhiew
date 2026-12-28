@@ -124,6 +124,7 @@ add_library(lhiew_core STATIC
     src/executable_nlm.c
     src/executable_elf.c
     src/executable_macho.c
+    src/executable_coff.c
     src/executable_browser.c
     src/cli.c
 )

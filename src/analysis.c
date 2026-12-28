@@ -555,8 +555,11 @@ int analysis_find_xrefs(uint64_t target_addr, size_t target_offset,
             be = global_cfg.big_endian != 0;
         }
 
+        /* A zero is no pointer, not even in a file whose first address is zero. 64-bit ELF
+           object files have zeros for all their pointers: the relocations hold the addresses. */
         uint64_t stored = addressing_local_to_stored(effective_addr);
-        if (ptr_size == 8 || stored <= UINT32_MAX) {
+        int has_pointers = stored && !(ptr_size == 8 && architecture_is_object_file());
+        if (has_pointers && (ptr_size == 8 || stored <= UINT32_MAX)) {
             uint8_t needle[8] = {0};
             encode_ptr(stored, ptr_size, be, needle);
             uint8_t *buf = malloc(PTR_SCAN_CHUNK);
