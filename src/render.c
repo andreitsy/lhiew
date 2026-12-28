@@ -352,25 +352,18 @@ void editor_draw_rows(append_buffer *ab) {
     }
 }
 
-static void draw_architecture_menu(append_buffer *ab) {
-    size_t count = architecture_profile_count();
+/* Draw a menu that editor_menu_choice() moves through. A star marks the current item. */
+static void draw_choices(append_buffer *ab, const char *title, size_t count, size_t choice,
+                         size_t current, const char *(*name)(size_t index)) {
     size_t visible = global_cfg.screenrows > 1 ? global_cfg.screenrows - 1 : 1;
-    size_t choice = global_cfg.architecture_choice;
-    if (count && choice >= count)
-        choice = count - 1;
     size_t first = choice / visible * visible;
-    size_t current = architecture_current_profile();
     for (size_t y = 0; y < global_cfg.screenrows; ++y) {
         append_to_buffer(ab, "\x1b[K", 3);
         if (!y) {
-            char title[160];
-            snprintf(title, sizeof(title), "Architecture %zu/%zu%s%s", choice + 1, count,
-                     global_cfg.screencols >= 64 ? " | " : "",
-                     global_cfg.screencols >= 64 ? architecture_detection_label() : "");
             append_clipped(ab, title, strlen(title), global_cfg.screencols, 1);
         } else if (first + y - 1 < count) {
             size_t index = first + y - 1;
-            const architectureProfile *profile = architecture_profile(index);
+            const char *text = name(index);
             char prefix[] = "   ";
             prefix[0] = index == choice ? '>' : ' ';
             prefix[1] = index == current ? '*' : ' ';
@@ -378,13 +371,41 @@ static void draw_architecture_menu(append_buffer *ab) {
                 append_to_buffer(ab, "\x1b[7m", 4);
             size_t prefix_width = global_cfg.screencols < 3 ? global_cfg.screencols : 3;
             append_clipped(ab, prefix, 3, prefix_width, 0);
-            append_clipped(ab, profile->name, strlen(profile->name),
-                           global_cfg.screencols - prefix_width, 1);
+            append_clipped(ab, text, strlen(text), global_cfg.screencols - prefix_width, 1);
             if (index == choice)
                 append_to_buffer(ab, "\x1b[m", 3);
         }
         append_to_buffer(ab, "\r\n", 2);
     }
+}
+
+static const char *architecture_choice_name(size_t index) {
+    return architecture_profile(index)->name;
+}
+
+static void draw_architecture_menu(append_buffer *ab) {
+    size_t count = architecture_profile_count();
+    size_t choice = global_cfg.architecture_choice;
+    if (count && choice >= count)
+        choice = count - 1;
+    char title[160];
+    snprintf(title, sizeof(title), "Architecture %zu/%zu%s%s", choice + 1, count,
+             global_cfg.screencols >= 64 ? " | " : "",
+             global_cfg.screencols >= 64 ? architecture_detection_label() : "");
+    draw_choices(ab, title, count, choice, architecture_current_profile(),
+                 architecture_choice_name);
+}
+
+static const char *view_choice_name(size_t index) {
+    static const char *const names[EDITOR_MODE_COUNT] = {
+        [TEXT_MODE] = "1 Text", [HEX_MODE] = "2 Hex", [DISASSEMBLER_MODE] = "3 Assembly",
+    };
+    return names[index];
+}
+
+static void draw_view_menu(append_buffer *ab) {
+    draw_choices(ab, "View", EDITOR_MODE_COUNT, global_cfg.view_choice,
+                 (size_t)global_cfg.mode, view_choice_name);
 }
 
 void editor_draw_prompt(append_buffer *ab, const char *title, const char *input,
@@ -670,6 +691,9 @@ void editor_draw_message_bar(append_buffer *ab) {
     } else if (global_cfg.architecture_menu) {
         message = global_cfg.screencols < 64 ? "Enter apply | Esc cancel"
             : "Up/Down j/k | PgUp/PgDn | Enter apply | Esc cancel | Ctrl-Q quit";
+    } else if (global_cfg.view_menu) {
+        message = global_cfg.screencols < 48 ? "Enter | F4 next | Esc cancel"
+            : "1-3 or Enter choose | F4 next view | Esc cancel";
     } else if (global_cfg.color_picker && expired) {
         message = color_picker_message();
     } else if (expired) {
@@ -814,6 +838,8 @@ void editor_draw_screen(append_buffer *ab) {
         analysis_refer_draw(ab);
     } else if (global_cfg.architecture_menu) {
         draw_architecture_menu(ab);
+    } else if (global_cfg.view_menu) {
+        draw_view_menu(ab);
     } else if (global_cfg.color_picker) {
         color_picker_draw(ab);
     } else if (global_cfg.editing && !(edit_view_valid = hex_edit_check_file())) {
@@ -873,7 +899,7 @@ void editor_draw_screen(append_buffer *ab) {
             : editor_offset_width() + 3 + 3 * global_cfg.cx + (size_t)global_cfg.edit_nibble;
         append_position(ab, global_cfg.cy - global_cfg.rowoff + 1, col);
         append_to_buffer(ab, "\x1b[?25h", 6);
-    } else if (!global_cfg.architecture_menu && !global_cfg.color_picker &&
+    } else if (!global_cfg.architecture_menu && !global_cfg.view_menu && !global_cfg.color_picker &&
         !global_cfg.edit_exit_prompt &&
         global_cfg.mode == TEXT_MODE &&
         global_cfg.screenrows && global_cfg.screencols) {

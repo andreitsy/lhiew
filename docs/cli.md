@@ -32,7 +32,7 @@ same edits.
 
 | In the viewer | On the command line |
 |---|---|
-| Text, hex and assembly views: `m`, `Ctrl-M` | `text`, `hex`, `disasm` |
+| Text, hex and assembly views: `m`, `Ctrl-M`, `F4` | `text`, `hex`, `disasm` |
 | Status bar | `info` |
 | Goto: `F5`, `g` | `--offset 0x100`, `--offset .401000`, `--offset 256t`, `--offset +10` |
 | Rebase address: `Ctrl-F5` | `disasm --base 0x8000` or `disasm --base *0x8000` |
