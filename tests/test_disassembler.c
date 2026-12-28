@@ -8,6 +8,7 @@
 #include "lhiew/executable.h"
 #include "lhiew/file_buffer.h"
 #include "lhiew/hex_edit.h"
+#include "lhiew/input.h"
 #include "lhiew/names.h"
 #include "lhiew/architecture.h"
 #include "lhiew/render.h"
@@ -586,6 +587,57 @@ static void test_disassemble_direct_branch_x86_and_jump_stack(void) {
     ASSERT_EQ(global_cfg.jump_stack_count, (size_t)0);
     ASSERT(!disassembler_jump_back());
 
+    teardown();
+}
+
+static void test_jump_table_sets_the_keys(void) {
+    /* Forty times jmp +4, each to three rows below it. */
+    uint8_t code[80];
+    for (size_t i = 0; i < sizeof(code); i += 2) {
+        code[i] = 0xeb;
+        code[i + 1] = 0x04;
+    }
+    setup_with_bytes(code, sizeof(code));
+    editor_resize(44, 80);
+    global_cfg.mode = DISASSEMBLER_MODE;
+    disassemble_block(0);
+    char labels[41] = {0};
+    for (size_t i = 0; i < 40; ++i)
+        labels[i] = global_cfg.disassembler_buffer[i].jump_key;
+    ASSERT_STR_EQ(labels, "123456789ABCDEFGHIJKLMOPQRSTUVWXYZ");
+
+    ASSERT(!disassembler_set_jump_table("112"));
+    ASSERT(!disassembler_set_jump_table(""));
+    ASSERT(disassembler_set_jump_table("Z2nA"));
+    disassemble_block(0);
+    memset(labels, 0, sizeof(labels));
+    for (size_t i = 0; i < 40; ++i)
+        labels[i] = global_cfg.disassembler_buffer[i].jump_key;
+    ASSERT_STR_EQ(labels, "2NA");
+
+    /* N labels the second branch, and Z instead of 0 returns. */
+    editor_dispatch_key('N');
+    ASSERT_EQ(global_cfg.cur_byte, 8u);
+    ASSERT_STR_EQ(global_cfg.statusmsg, "Jumped [N] to 8 (Z/BkSp returns)");
+    editor_dispatch_key('0');
+    ASSERT_EQ(global_cfg.cur_byte, 8u);
+    editor_dispatch_key('Z');
+    ASSERT_EQ(global_cfg.cur_byte, 0u);
+    disassemble_block(0);
+    editor_dispatch_key('A');
+    ASSERT_EQ(global_cfg.cur_byte, 10u);
+    ASSERT_EQ(global_cfg.asm_prompt, 0);
+
+    /* Without its label on screen, A assembles; other views have no labels. */
+    ASSERT(disassembler_set_jump_table("0"));
+    disassemble_block(10);
+    editor_dispatch_key('A');
+    ASSERT_EQ(global_cfg.asm_prompt, 1);
+    global_cfg.asm_prompt = 0;
+    editor_change_mode(HEX_MODE);
+    editor_dispatch_key('0');
+    ASSERT_EQ(global_cfg.cur_byte, 10u);
+    ASSERT_EQ(global_cfg.jump_stack_count, 1u);
     teardown();
 }
 
@@ -1348,6 +1400,7 @@ int main(void) {
     RUN_TEST(test_disassemble_forced_resync);
     RUN_TEST(test_disassemble_pack_nops_and_int3);
     RUN_TEST(test_disassemble_direct_branch_x86_and_jump_stack);
+    RUN_TEST(test_jump_table_sets_the_keys);
     RUN_TEST(test_disassemble_direct_branch_arm_aarch64_riscv);
     RUN_TEST(test_le_vxdcall_and_vmmcall_decoding);
     RUN_TEST(test_ne_16bit_branch_target_uses_segment_address);

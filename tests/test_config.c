@@ -454,6 +454,29 @@ static void test_undo_redo_save_edit_undo_policy(void) {
     cleanup_paths();
 }
 
+static void test_ini_jump_table(void) {
+    static const struct { const char *value, *table; } cases[] = {
+        {"\"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ\"", "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"},
+        {"z12ab ; the first returns", "Z12AB"},
+        {"\"0\"", "0"},
+        /* Refused: a key twice, a sign, no key, and one key too many. */
+        {"\"01231\"", NULL}, {"0aA", NULL}, {"01-", NULL}, {"\"\"", NULL}, {"\"", NULL},
+        {"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ0", NULL},
+        {"\"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789\"", NULL},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        setup_editor_clean();
+        char ini[128];
+        snprintf(ini, sizeof(ini), "JumpTable = %s\n", cases[i].value);
+        ASSERT(make_temp_file(tmp_ini, sizeof(tmp_ini), "/tmp/lhiew-ini-XXXXXX",
+                              ini, strlen(ini)));
+        ASSERT(config_load_ini(tmp_ini));
+        ASSERT_STR_EQ(global_cfg.jump_table, cases[i].table ? cases[i].table : "");
+        ASSERT_EQ(strstr(global_cfg.statusmsg, "JumpTable") != NULL, !cases[i].table);
+        cleanup_paths();
+    }
+}
+
 static void test_ini_text_and_help_settings(void) {
     setup_editor_clean();
     char folder[] = "/tmp/lhiew-ini-dir-XXXXXX", ini[64], xlt[64], hlp[64], text[64];
@@ -524,6 +547,7 @@ int main(void) {
     RUN_TEST(test_undo_redo_single_byte_edits);
     RUN_TEST(test_undo_redo_atomic_patch_group);
     RUN_TEST(test_undo_redo_save_edit_undo_policy);
+    RUN_TEST(test_ini_jump_table);
     RUN_TEST(test_ini_text_and_help_settings);
     TEST_REPORT();
 }

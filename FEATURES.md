@@ -43,7 +43,7 @@ Marking, coloring, writing, reading, filling, copying, moving and deleting block
 
 ## Code view
 
-- **Indirect branches** — Hiew also labels calls and jumps through a pointer, such as `call [12345678]`, when the pointer holds a valid address. LHiew labels direct branches only, on x86, ARM, Thumb, AArch64 and RISC-V. Its labels are fixed and skip `N`; Hiew's come from `JumpTable`.
+- **Indirect branches** — Hiew also labels calls and jumps through a pointer, such as `call [12345678]`, when the pointer holds a valid address. LHiew labels direct branches only, on x86, ARM, Thumb, AArch64 and RISC-V.
 - **Virtual-address display** — `Alt-F1` switches the offsets on screen between file and virtual addresses. LHiew's gutter and cursor stay on file offsets, also after `Ctrl-F5`; the calculator shows the cursor's address, and `lhiew disasm --json` shows each instruction's.
 
 ## Executables

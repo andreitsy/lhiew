@@ -297,7 +297,7 @@ for each. Letters and symbols work while viewing; in the editor they are input.
 | `e` | Go to the entry point or first executable region |
 | `Shift-F1`, `a` | Choose the CPU |
 | `o`, `i` | Cycle the x86 mode, switch AT&T and Intel syntax |
-| `1` to `9`, `A` to `Z` | Follow the branch with that label |
+| `1` to `9`, `A` to `Z` | Follow the branch with that label; [`JumpTable`](docs/settings.md#other-settings) changes the keys |
 | `A` | Assemble an x86 instruction, if no branch has the label `A` |
 | `F6`, `Ctrl-F6` | Find references to the cursor, go to the next one |
 | `G`, `Ctrl-G` | Follow the pointer under the cursor |

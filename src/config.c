@@ -2,6 +2,7 @@
 #include "lhiew/config.h"
 #include "lhiew/architecture.h"
 #include "lhiew/bookmarks.h"
+#include "lhiew/disassembler.h"
 #include "lhiew/editor.h"
 #include "lhiew/file_buffer.h"
 #include "lhiew/help.h"
@@ -125,6 +126,21 @@ static void load_ini_resource(const char *ini, const char *name, const char *wha
         set_error(ini_error, sizeof(ini_error), "Cannot load %s from '%.120s'", what, name);
 }
 
+/* Hiew writes the keys in quotes. */
+static int set_jump_table(const char *val) {
+    char keys[JUMP_TABLE_MAX + 2];                   /* Room to notice one key too many. */
+    size_t length = strlen(val);
+    if (length > 1 && val[0] == '"' && val[length - 1] == '"') {
+        val++;
+        length -= 2;
+    }
+    if (length >= sizeof(keys))
+        return 0;
+    memcpy(keys, val, length);
+    keys[length] = '\0';
+    return disassembler_set_jump_table(keys);
+}
+
 static void apply_ini_kv(const char *ini, const char *key, const char *val,
                          size_t *xlat_table) {
     int flag = 0;
@@ -146,6 +162,10 @@ static void apply_ini_kv(const char *ini, const char *key, const char *val,
     } else if (!strcasecmp(key, "IntelSyntax")) {
         if (parse_bool(val, &flag))
             global_cfg.intel_syntax = flag;
+    } else if (!strcasecmp(key, "JumpTable")) {
+        if (!set_jump_table(val))
+            set_error(ini_error, sizeof(ini_error),
+                      "JumpTable takes different digits and letters, not %.60s", val);
     } else if (!strcasecmp(key, "PackNops")) {
         if (parse_bool(val, &flag))
             global_cfg.pack_nops = flag;
