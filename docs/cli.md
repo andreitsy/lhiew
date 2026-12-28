@@ -55,8 +55,8 @@ same edits.
 | Search and replace | `replace --hex`/`--text` with `--replace-hex`/`--replace-text` |
 | Extract strings: `Alt-F6`, `Tab`, `f`/`/` | `strings --min-len`, `strings --utf16`, `strings --filter` |
 | Executable browser: `F8`, `b`, then `Tab` / `F9` / `F12` / `Alt-F4` | `imports`, `headers`, `exports`, `resources`, `exceptions` |
-| Universal Mach-O slice chooser: `Enter` (decode) / `s` (inspect) on a slice row in `F8` | `info`, `disasm`, `headers`, `imports` with `--slice N` (0-based) |
-| Dual-header MZ stub toggle: `H` in `F8` browser | `--mz` (with `info`, `disasm`, `headers`, etc.) |
+| Universal Mach-O slice chooser: `Enter` (decode) / `s` (inspect) on a slice row in `F8` | `--slice N` (0-based), with `info`, `headers`, `imports`, `hex`, `text` and every command that decodes instructions or pointers |
+| Dual-header MZ stub toggle: `H` in `F8` browser | `--mz`, with the same commands and `exports`, `resources`, `exceptions` |
 | Filter browser rows: `F7`, `/` in the browser | `imports --filter`, `headers --filter`, `exports --filter`, `resources --filter`, `exceptions --filter` |
 | Extract PE resource: `F2` in Resources tab | `resources --extract-offset OFF --output PATH` |
 | Bytes of a record: `Enter` in the browser | `hex --offset` with the record's offset |
@@ -258,8 +258,8 @@ lhiew move-block data.bin --offset 0x0 --count 16 --dest-offset 0x20
 ```
 
 `fill` overwrites `--count` bytes starting at `--offset` with a repeating
-`--hex` or `--text` pattern, architecture-appropriate `--nop` bytes (respecting
-`--arch`), or `--random` bytes:
+`--hex` or `--text` pattern, `--random` bytes or, with `--nop`, the NOP of the CPU
+that the file, `--arch`, `--slice` or `--mz` selects:
 
 ```sh
 lhiew fill a.out --offset 0x78 --count 10 --nop --dry-run
