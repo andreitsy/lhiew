@@ -2,6 +2,7 @@
 #include "lhiew/binary.h"
 #include "lhiew/executable.h"
 #include "test_harness.h"
+#include "test_bytes.h"
 
 static void put32(uint8_t *p, uint32_t value) {
     for (size_t i = 0; i < 4; ++i) p[i] = (uint8_t)(value >> (8 * i));
@@ -58,7 +59,7 @@ static void test_nlm_navigation_and_imports(void) {
     uint8_t data[512];
     make_nlm(data);
     executableInfo info = {0};
-    executable_parse(data, sizeof(data), &info);
+    executable_parse(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, EXE_OK);
     ASSERT_STR_EQ(info.format, "NLM");
     ASSERT_EQ(info.count, (size_t)6);
@@ -97,11 +98,11 @@ static void test_nlm_equal_length_renaming_preserves_references(void) {
     make_nlm(data);
     memcpy(original, data, sizeof(data));
     executableInfo info = {0};
-    executable_parse(data, sizeof(data), &info);
+    executable_parse(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, EXE_OK);
     memcpy(data + info.rows[4].name_offset, "rename", info.rows[4].name_length);
     memcpy(data + info.rows[3].name_offset, "TEST.NLM", info.rows[3].name_length);
-    executable_parse(data, sizeof(data), &info);
+    executable_parse(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, EXE_OK);
     ASSERT(strstr(info.rows[4].label, "rename"));
     ASSERT(strstr(info.rows[3].label, "TEST.NLM"));
@@ -115,7 +116,7 @@ static void test_nlm_empty_tables_and_images(void) {
     make_nlm(data);
     memset(data + 50, 0, 60);
     executableInfo info = {0};
-    executable_parse(data, sizeof(data), &info);
+    executable_parse(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, EXE_OK);
     ASSERT_EQ(info.count, (size_t)2);
     executable_free(&info);
@@ -126,7 +127,7 @@ static void test_nlm_unsupported_versions(void) {
     make_nlm(data);
     executableInfo info = {0};
     put32(data + 24, 5);
-    executable_parse(data, sizeof(data), &info);
+    executable_parse(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, EXE_UNSUPPORTED);
     ASSERT_EQ(info.count, (size_t)0);
     executable_free(&info);
@@ -150,7 +151,7 @@ static void test_nlm_malformed_header_and_ranges(void) {
         make_nlm(data);
         put32(data + cases[i].offset, cases[i].value);
         executableInfo info = {0};
-        executable_parse(data, sizeof(data), &info);
+        executable_parse(memory_source(data, sizeof(data)), &info);
         ASSERT_EQ(info.status, EXE_MALFORMED);
         executable_free(&info);
     }
@@ -169,21 +170,21 @@ static void test_nlm_malformed_names_and_truncation(void) {
         make_nlm(data);
         data[cases[i].offset] = cases[i].value;
         executableInfo info = {0};
-        executable_parse(data, sizeof(data), &info);
+        executable_parse(memory_source(data, sizeof(data)), &info);
         ASSERT_EQ(info.status, EXE_MALFORMED);
         executable_free(&info);
     }
     uint8_t data[512];
     make_nlm(data);
     executableInfo info = {0};
-    executable_parse(data, 129, &info);
+    executable_parse(memory_source(data, 129), &info);
     ASSERT_EQ(info.status, EXE_MALFORMED);
     executable_free(&info);
     put32(data + 86, 508);
     put32(data + 90, 1);
     data[508] = 1;
     data[509] = 'f';
-    executable_parse(data, sizeof(data), &info);
+    executable_parse(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, EXE_MALFORMED);
     executable_free(&info);
 }
@@ -195,7 +196,7 @@ static void test_nlm_reference_inspection_limit(void) {
     make_nlm(data);
     put32(data + 343, 100001);
     executableInfo info = {0};
-    executable_parse(data, size, &info);
+    executable_parse(memory_source(data, size), &info);
     ASSERT_EQ(info.status, EXE_LIMIT);
     executable_free(&info);
     free(data);
@@ -217,22 +218,22 @@ static void test_nlm_maximum_header_strings_and_every_truncation(void) {
     }
     executableInfo info = {0};
     binaryInfo binary;
-    executable_parse(data, cursor, &info);
-    binary_detect(data, cursor, &binary);
+    executable_parse(memory_source(data, cursor), &info);
+    binary_detect(memory_source(data, cursor), &binary);
     ASSERT_EQ(info.status, EXE_OK);
     ASSERT_EQ(binary.status, BINARY_DETECTED);
     ASSERT_EQ(info.count, (size_t)1);
     ASSERT_EQ(info.rows[0].length, cursor);
     ASSERT(!binary.has_entry);
     for (size_t size = 130; size < cursor; ++size) {
-        executable_parse(data, size, &info);
-        binary_detect(data, size, &binary);
+        executable_parse(memory_source(data, size), &info);
+        binary_detect(memory_source(data, size), &binary);
         ASSERT_EQ(info.status, EXE_MALFORMED);
         ASSERT_EQ(binary.status, BINARY_MALFORMED);
     }
     data[cursor - 1] = 'X';
-    executable_parse(data, cursor, &info);
-    binary_detect(data, cursor, &binary);
+    executable_parse(memory_source(data, cursor), &info);
+    binary_detect(memory_source(data, cursor), &binary);
     ASSERT_EQ(info.status, EXE_MALFORMED);
     ASSERT_EQ(binary.status, BINARY_MALFORMED);
     executable_free(&info);
@@ -243,11 +244,52 @@ static void test_nlm_percent_signs_are_literal_names(void) {
     make_nlm(data);
     memcpy(data + 337, "f%s%n?", 6);
     executableInfo info = {0};
-    executable_parse(data, sizeof(data), &info);
+    executable_parse(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, EXE_OK);
     ASSERT_STR_EQ(info.rows[4].label, "Import: f%s%n? [global; 2 references]");
     ASSERT(info.rows[4].editable);
     executable_free(&info);
+}
+
+static void test_nlm_v3_and_module_subtypes(void) {
+    const struct {
+        uint32_t version;
+        uint32_t module_type;
+        const char *name;
+        const char *format;
+        const char *version_tag;
+    } cases[] = {
+        {3, 0, "UTIL.NLM", "NLM", "NLM v3 i386"},
+        {4, 1, "DRV.NLM", "LAN", "LAN v4 i386"},
+        {4, 2, "DRV.NLM", "DSK", "DSK v4 i386"},
+        {3, 3, "DRV.NLM", "NAM", "NAM v3 i386"},
+        {4, 14, "DRV.NLM", "HAM", "HAM v4 i386"},
+        {4, 15, "DRV.NLM", "CDM", "CDM v4 i386"},
+        {4, 5, "DRV.NLM", "MSL", "MSL v4 i386"},
+        {4, 0, "IDE.DSK", "DSK", "DSK v4 i386"},
+        {3, 0, "NE2000.LAN", "LAN", "LAN v3 i386"},
+        {4, 0, "LONG.NAM", "NAM", "NAM v4 i386"},
+        {4, 0, "AHA.HAM", "HAM", "HAM v4 i386"},
+        {4, 0, "DISK.CDM", "CDM", "CDM v4 i386"},
+        {4, 0, "SFT3.MSL", "MSL", "MSL v4 i386"},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        uint8_t data[512];
+        make_nlm(data);
+        put32(data + 24, cases[i].version);
+        memset(data + 28, 0, 14);
+        size_t len = strlen(cases[i].name);
+        data[28] = (uint8_t)len;
+        memcpy(data + 29, cases[i].name, len);
+        put32(data + 122, cases[i].module_type);
+        executableInfo info = {0};
+        executable_parse(memory_source(data, sizeof(data)), &info);
+        ASSERT_EQ(info.status, EXE_OK);
+        ASSERT_STR_EQ(info.format, cases[i].format);
+        ASSERT(strstr(info.rows[0].label, cases[i].version_tag) != NULL);
+        ASSERT(strstr(info.rows[0].label, cases[i].name) != NULL);
+        executable_free(&info);
+    }
 }
 
 int main(void) {
@@ -260,5 +302,6 @@ int main(void) {
     RUN_TEST(test_nlm_reference_inspection_limit);
     RUN_TEST(test_nlm_maximum_header_strings_and_every_truncation);
     RUN_TEST(test_nlm_percent_signs_are_literal_names);
+    RUN_TEST(test_nlm_v3_and_module_subtypes);
     TEST_REPORT();
 }

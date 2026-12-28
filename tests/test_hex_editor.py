@@ -41,11 +41,17 @@ class HexEditorTests(unittest.TestCase):
             self.snapshot_dir.mkdir(parents=True, exist_ok=True)
             (self.snapshot_dir / f"{label}.txt").write_text(frame.dump() + "\n")
 
-    def expect_edit(self, viewer, offset, pane="hex", resized=False):
+    def expect_edit(self, viewer, offset, pane="hex", resized=False, total=None):
         def matches(frame):
             status = frame.lines[-2].lower()
-            position = re.search(rf"\b{offset}:[0-9]+\b", status)
-            position = position or re.search(rf"@{offset:x}\b", status)
+            if total is not None and total > 0xFFFFFFFF:
+                high_width = max(1, len(f"{total >> 32:x}"))
+                cur = f"{offset >> 32:0{high_width}x}'{offset & 0xFFFFFFFF:08x}"
+                tot = f"{total >> 32:0{high_width}x}'{total & 0xFFFFFFFF:08x}"
+                position = (f"{cur}:{tot}" in status) or (f"@{cur}" in status)
+            else:
+                position = re.search(rf"\b{offset}:[0-9]+\b", status)
+                position = position or re.search(rf"@{offset:x}\b", status)
             return re.search(rf"\bedit {pane}\b", status) and position
         return viewer.expect(matches, f"{pane} editing at {offset}",
                              allow_old_geometry=resized)
@@ -55,14 +61,15 @@ class HexEditorTests(unittest.TestCase):
             lambda frame: "save" in frame.lines[-1].lower()
             and "discard" in frame.lines[-1].lower(), "unsaved changes prompt")
 
-    def goto(self, viewer, offset, mode="edit", pane="hex", key=F5):
+    def goto(self, viewer, offset, mode="edit", pane="hex", key=F5, total=None):
         viewer.press(key)
         viewer.expect(lambda frame: "Go to file offset" in frame.lines[0],
                       "absolute hexadecimal offset prompt")
         viewer.press(f"{offset:x}".encode("ascii") + b"\r")
         if mode == "edit":
-            return self.expect_edit(viewer, offset, pane)
-        return viewer.expect_mode(mode, offset, self.fixture.stat().st_size)
+            return self.expect_edit(viewer, offset, pane, total=total)
+        return viewer.expect_mode(mode, offset,
+                                  total if total is not None else self.fixture.stat().st_size)
 
     def save(self, viewer):
         viewer.press(F9)
@@ -255,17 +262,17 @@ class HexEditorTests(unittest.TestCase):
         with self.viewer(filename, columns=120) as viewer:
             viewer.expect_mode("text", 0, length)
             viewer.press(F3)
-            self.expect_edit(viewer, 0)
+            self.expect_edit(viewer, 0, total=length)
             target = (1 << 32) + 0x100
-            frame = self.goto(viewer, target)
-            self.assertIn("100000", "\n".join(frame.lines[:-2]))
+            frame = self.goto(viewer, target, total=length)
+            self.assertIn("1'00000", "\n".join(frame.lines[:-2]))
             viewer.press(b"deadbeef")
-            self.expect_edit(viewer, target + 4)
+            self.expect_edit(viewer, target + 4, total=length)
             viewer.press(FILE_END)
-            self.expect_edit(viewer, length - 1)
+            self.expect_edit(viewer, length - 1, total=length)
             viewer.press(b"21")
             # At EOF, replacements stay within the existing file.
-            self.expect_edit(viewer, length)
+            self.expect_edit(viewer, length, total=length)
             viewer.press(b"ab")
             viewer.expect(lambda frame: "end of file" in frame.lines[-1].lower(),
                           "replacement past EOF rejected")
@@ -285,8 +292,8 @@ class HexEditorTests(unittest.TestCase):
         with self.viewer(filename, columns=120) as viewer:
             viewer.expect_mode("text", 0, length)
             viewer.press(F3)
-            self.expect_edit(viewer, 0)
-            frame = self.goto(viewer, target)
+            self.expect_edit(viewer, 0, total=length)
+            frame = self.goto(viewer, target, total=length)
             self.assertIn("de ad be ef", "\n".join(frame.lines))
             viewer.quit()
 
@@ -329,6 +336,29 @@ class HexEditorTests(unittest.TestCase):
             viewer.expect_mode("hex", 0, 0)
             self.assertEqual(self.fixture.read_bytes(), b"")
             viewer.quit()
+
+    def test_external_truncate_while_viewing_is_reported(self):
+        contents = bytes(range(33, 127)) * 100
+        for mode, keys in (("text", b""), ("hex", b"m"), ("asm", b"mm")):
+            with self.subTest(mode=mode):
+                self.fixture.write_bytes(contents)
+                with self.viewer() as viewer:
+                    viewer.expect_mode("text", 0, len(contents))
+                    if keys:
+                        viewer.press(keys)
+                        viewer.expect_mode(mode, 0, len(contents))
+                    with self.fixture.open("r+b") as stream:
+                        stream.truncate(0)
+                    viewer.press(RIGHT)
+                    viewer.expect(lambda frame: "cannot read offset 0:" in frame.lines[-1].lower(),
+                                  "unreadable bytes reported")
+                    # The same file with its bytes back needs no restart.
+                    with self.fixture.open("r+b") as stream:
+                        stream.write(contents)
+                    frame = self.goto(viewer, 0x10, mode=mode)
+                    if mode != "asm":
+                        self.assertIn("!\"#$%&'()*+,-./0", "\n".join(frame.lines))
+                    viewer.quit()
 
     def test_dirty_quit_confirmation_works_below_minimum_terminal_size(self):
         for action in (b"s", b"d"):

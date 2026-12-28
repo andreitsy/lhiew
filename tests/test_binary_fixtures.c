@@ -1,18 +1,16 @@
 #include "lhiew/types.h"
 #include "test_harness.h"
+#include "test_bytes.h"
 #include "lhiew/disassembler.h"
 #include "lhiew/editor.h"
 #include "lhiew/file_buffer.h"
 
-#include <sys/mman.h>
 
 #ifndef LHIEW_TEST_FIXTURE_DIR
 #error "LHIEW_TEST_FIXTURE_DIR must name the committed fixture directory"
 #endif
 
 static void cleanup_fixture(void) {
-    if (global_cfg.file && global_cfg.file != MAP_FAILED)
-        munmap(global_cfg.file, global_cfg.num_bytes);
     if (global_cfg.fp)
         fclose(global_cfg.fp);
     free(global_cfg.filename);
@@ -90,12 +88,14 @@ static void test_open_and_decode_64bit_fixture(void) {
 static void test_open_and_decode_elf_entry(void) {
     open_fixture("minimal_exit_x86_64.elf", MODE_LONG_COMPAT_64, 10);
     ASSERT_EQ(global_cfg.num_bytes, (size_t)132);
-    ASSERT(memcmp(global_cfg.file, "\x7f" "ELF\x02\x01\x01", 7) == 0);
+    ASSERT(view_holds("\x7f" "ELF\x02\x01\x01", 7));
     /* ELF64 little-endian header: x86-64, executable, entry 0x400078. */
-    ASSERT_EQ(global_cfg.file[16], 2);
-    ASSERT_EQ(global_cfg.file[18], 62);
+    ASSERT_EQ(file_byte(16), 2);
+    ASSERT_EQ(file_byte(18), 62);
     const uint8_t entry[] = {0x78, 0x00, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00};
-    ASSERT(memcmp(global_cfg.file + 24, entry, sizeof(entry)) == 0);
+    uint8_t field[sizeof(entry)];
+    ASSERT(file_read(24, field, sizeof(field)));
+    ASSERT_EQ(memcmp(field, entry, sizeof(entry)), 0);
     ASSERT_EQ(disassemble_block(0x78), EXIT_SUCCESS);
     assert_row(5, 0x78, 0x7D, "mov", "$0x3C", "%eax");
     assert_row(6, 0x7D, 0x82, "mov", "$0x2A", "%edi");
@@ -146,7 +146,6 @@ static void test_open_empty_fixture(void) {
     open_fixture("empty.bin", MODE_LONG_COMPAT_64, 3);
     ASSERT_NE(global_cfg.fp, NULL);
     ASSERT_EQ(global_cfg.num_bytes, (size_t)0);
-    ASSERT_EQ(global_cfg.file, NULL);
     ASSERT_EQ(disassemble_block(0), EXIT_SUCCESS);
     assert_unused_rows(0);
 }

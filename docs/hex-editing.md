@@ -1,13 +1,14 @@
 # Hexadecimal editing
 
 LHiew can overwrite existing bytes in a regular file using hexadecimal or
-printable ASCII input. Edits stay in a private mapping until an explicit save.
-The file length does not change. There is no application-defined file-size cap;
-the file must fit the platform's file-offset types and virtual-address space.
+printable ASCII input. Edits stay in memory, apart from the file, until an explicit
+save. The file length does not change. There is no application-defined file-size cap;
+the file must fit the platform's file-offset types. Those are 64 bits wide, except
+that a 32-bit build refuses files of 4 GiB and more.
 
-This is byte editing, not an assembler. Instruction-text input, insertion,
-deletion, file resizing, new-file creation, blocks, and general undo are not
-implemented. The [feature comparison](../FEATURES.md) records these limits.
+Commands outside this editor [insert, delete, copy and move
+bytes](#inserting-deleting-and-moving-bytes), and do change the length. LHiew does not
+create new files. The [feature comparison](../FEATURES.md) records other limits.
 
 ## Open, navigate, edit, and save
 
@@ -16,17 +17,21 @@ implemented. The [feature comparison](../FEATURES.md) records these limits.
    the same nonempty file can be opened for writing and securing its `.backup`.
    Read-only or empty files
    remain viewable, but cannot enter this overwrite editor.
-3. Press **F5**, enter an **absolute hexadecimal file offset**, and press
+3. Press **F5**, enter a **hexadecimal file offset**, and press
    **Enter**. `g` also opens goto while viewing, but is ordinary text in the
-   ASCII editor. Goto does not accept virtual addresses or relative expressions.
-   An optional `0x` prefix is accepted; Backspace corrects, Ctrl-U clears, and Escape
+   ASCII editor. Goto also accepts `+10` and `-10` relative to the cursor, `256t` in
+   decimal, `.401000` for a runtime address, `entry` and `end`. Backspace corrects, Ctrl-U clears, and Escape
    cancels it without moving.
 4. Type two hexadecimal digits to replace a byte. The first digit changes the
    high nibble; the second changes the low nibble and advances to the next byte.
    Each digit changes the pending byte immediately when its value differs.
 5. Press **Tab** to switch to printable ASCII input. Each character overwrites
    one byte and advances. Press Tab again for hex input. ASCII accepts characters
-   from space through `~`; use hex input for arbitrary byte values.
+   from space through `~`; use hex input for arbitrary byte values. With a character
+   table selected (`Alt-F8`), LHiew writes the byte that stands for the character in
+   it: `A` is `C1` in EBCDIC. If editing began
+   in the assembly view of an x86 file, Tab opens the assembler instead: type an
+   instruction in Intel syntax, and press **F4** to choose between encodings.
 6. Press **F9** to save changed bytes and keep editing. The file stays the same
    length; LHiew does not rewrite the complete file.
 7. Press **Escape** or **F10** to leave editing and remain in hex view.
@@ -40,6 +45,12 @@ input panes, or going to another offset resets hex input to the high nibble.
 Typing after the final byte does not extend the file. Goto can select that EOF
 position, but Ctrl-End selects the last existing byte. Backspace in the editor
 moves one byte left; it does not undo a change.
+
+**Ctrl-U** undoes the latest change and **Ctrl-R** redoes it. A digit, a character,
+the bytes of one assembled instruction or a whole block operation count as one change.
+A block operation that fails partway leaves no change behind. A save
+or discard clears the history; with `SaveEditUndo = On` in `lhiew.ini` it survives a
+save, and undoing then stages the old bytes again.
 
 In view mode, `m` and Ctrl-M cycle text, hex, and assembly views. While editing,
 printable keys are input rather than view/navigation shortcuts: in particular,
@@ -82,6 +93,33 @@ The same navigation is available at large offsets. For example, F5 followed by
 `100000000` selects offset 4 GiB when that offset exists in the opened file.
 Creating a large sparse file is an external setup operation, not an LHiew command.
 
+## Inserting, deleting and moving bytes
+
+These commands work outside the editor. Mark the block first: **`*`** at one end and
+**`*`** again at the other.
+
+| Key | Action | Command |
+|---|---|---|
+| **Shift-F2** | Delete the block | `lhiew delete` |
+| **Shift-F3** | Insert NUL bytes at the cursor; needs no block | `lhiew insert` |
+| **Shift-F5** | Copy the block, over the bytes at the destination or, after **Ins**, between them | `lhiew copy-block` |
+| **Shift-F6** | Move the block; the length stays the same | `lhiew move-block` |
+
+They secure the same `.backup`, write the new contents to a temporary file beside the
+original, flush it and rename it over the original. Unlike an F9 save, the change
+therefore happens completely or not at all. It needs free space for a second copy of
+the file, and takes effect at once: there is no save step, and Ctrl-U does not undo
+it. Unsaved edits must be saved or discarded first. Block devices cannot be resized.
+
+The new file keeps the owner, permissions and extended attributes; if LHiew cannot
+set them, it leaves the file alone. Through a symbolic link, it replaces the file that
+the link names. It refuses a file with other hard links, because those would keep the
+old contents.
+
+Names, comments, color markers, bookmarks and return positions move with their bytes,
+and those on deleted bytes go away. LHiew updates the `.names` and `.cmarkers` files at
+once. An inserted copy gets no marks of its own.
+
 ## Storage, conflicts, and limits
 
 Before entering editing, LHiew creates **`<filename>.backup`** beside the file.
@@ -101,13 +139,35 @@ copying a large nonsparse file can take time.
 
 The backup stores file contents with private permissions; it does not preserve
 all source metadata, and there is no built-in restore command. It does not make
-later saves atomic or provide per-edit undo.
+later saves atomic.
 
-File data is demand-paged through a private mapping. Pending change records are
-stored for modified bytes; memory use does not require a second complete file
-copy. Dirty pages and change records still consume memory, so editing large
-ranges has a cost even when opening the file is inexpensive. A whole-file mapping
-must fit available address space; no sliding mapping window is implemented.
+Block devices, such as `/dev/sdb`, get no `.backup`. After a confirmation, each save
+first writes the original bytes to a rollback journal in `$LHIEW_JOURNAL_DIR` or
+`$XDG_STATE_HOME/lhiew` (`~/.local/state/lhiew` by default), and the message line then
+names the journal file. To undo that save, run:
+
+```sh
+lhiew restore /dev/sdb --journal PATH --dry-run   # Show what would change
+lhiew restore /dev/sdb --journal PATH
+```
+
+It asks nothing further. It writes only if the device has the size in the journal and
+still holds the bytes of that save, so another disk under the same name is left alone.
+After several saves over the same bytes, restore the newest journal first. A restore is a
+save too and leaves its own journal. FILE can also be an image of the device; that gets a
+`.backup` instead. A journal covers one save, not the whole device, so make your own copy
+of anything you cannot afford to lose.
+
+The viewer reads a file through 16 windows of 64 KiB, and a search through blocks of
+at most 256 KiB, so memory use does not grow with the file. Pending changes are kept
+as one record of 16 bytes for each modified byte and laid over what is read. They
+last until a save or discard, so changing a large range still takes memory.
+
+Each screen reads the file again and shows changes that other programs made to it.
+Bytes that cannot be read, because of a disk error or because the file has become
+shorter, show as zeros while the message line names the first of them. They are not
+decoded as instructions and cannot be edited, and a search stops there with the same
+message.
 
 Saving verifies the opened file's identity, length, and recorded modification
 metadata before writing changed byte ranges with positioned writes and flushing
@@ -119,8 +179,7 @@ Save is **not atomic**. An I/O or flush failure may leave some or all intended
 bytes on disk while pending edits remain. Discard reloads the opened file's disk
 contents; it does not undo bytes already written by an unsuccessful save. If
 another process replaced the pathname, reopen the path to view that replacement.
-The original `.backup` remains available, but there is no transaction log or
-general undo history. These checks do not provide exclusive access against
+The original `.backup` remains available. These checks do not provide exclusive access against
 concurrent writers.
 
 ## Relationship to the Hiew 6.03 article
@@ -136,21 +195,21 @@ article is now available.
 |---|---|
 | Open an existing file and inspect bytes | Supported through the command line and text/hex/assembly views |
 | Enter the editor | F3 opens hex editing from any view |
-| Reach a file location | F5 absolute hex file offset; arrows, pages, row/file boundaries |
+| Reach a file location | F5 file offset, runtime address or relative offset; arrows, pages, row/file boundaries |
 | Overwrite bytes or printable text | Hex nibbles or Tab-selected ASCII input; file length unchanged |
 | Save pending changes | F9 saves and continues editing |
 | Browse executable imports and edit existing names/ordinals | F8 browser, F3 field editing, F9 save; [format limits apply](executable-imports.md) |
 | Leave or quit with pending edits | Explicit save/discard/continue prompt; this is LHiew behavior, not a copied historical shortcut contract |
 | Edit beyond one visible screen | Supported; navigation is not limited to a screen-sized edit buffer |
 | Create a file using the navigator | Not implemented; the walkthrough creates its file externally |
-| Use relative/virtual goto or manual rebasing | Not implemented; detected executable mappings do not supply a general address prompt |
-| Insert/delete bytes, resize files, or operate on blocks | Not implemented |
-| Assemble instructions, search instruction patterns, or apply Crypt/XOR transforms | Not implemented |
-| Undo arbitrary edits or repair structured headers | Not implemented; whole pending-change discard is not general undo |
+| Use relative/virtual goto or manual rebasing | F5 accepts `+`, `-` and `.address`; Ctrl-F5 rebases |
+| Insert/delete bytes, resize files, or operate on blocks | Shift-F2, Shift-F3, Shift-F5 and Shift-F6; F2, Ctrl-F2 and Alt-F2 write, read and fill blocks |
+| Assemble instructions or search instruction patterns | Tab while editing in the assembly view, x86 only; F7 twice searches for instructions |
+| Apply Crypt/XOR transforms | XOR in the F2 and Ctrl-F2 prompts; Crypt programs only as `lhiew crypt` |
+| Undo edits | Ctrl-U and Ctrl-R, within the limits above |
+| Repair structured headers | F8 edits some PE header fields; checksums are not updated |
 
-The executable browser supplies a separate import-table workflow. File history,
-configuration, and calculator functions remain separate missing features. The
-actions the article describes that LHiew still lacks are listed, with the rest
+The executable browser supplies a separate import-table workflow. The actions the article describes that LHiew still lacks are listed, with the rest
 of the Hiew gaps, in [FEATURES.md](../FEATURES.md).
 
 ## Verification
@@ -159,7 +218,8 @@ of the Hiew gaps, in [FEATURES.md](../FEATURES.md).
 discard, backup protection, failures/conflicts,
 boundary handling, invalid/overlapping patch groups, and overwrites in a sparse
 file beyond 4 GiB. [`tests/test_file_buffer.c`](../tests/test_file_buffer.c) checks
-transactional reloads, file growth/truncation, and reopening an owned pathname. Terminal tests
+transactional reloads, file growth/truncation, reopening an owned pathname, reads that
+cross or replace windows, and unreadable sectors. Terminal tests
 in [`tests/test_hex_editor.py`](../tests/test_hex_editor.py) exercise the visible
 open → goto → edit → save → leave/reopen workflow, both
 input panes, unsaved-change prompts, navigation, read-only failures, and resize.

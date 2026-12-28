@@ -1,18 +1,68 @@
 #include "lhiew/types.h"
 #include "lhiew/editor.h"
+#include "lhiew/analysis.h"
+#include "lhiew/color_markers.h"
+#include "lhiew/device.h"
 #include "lhiew/disassembler.h"
+#include "lhiew/executable.h"
+#include "lhiew/macros.h"
+#include "lhiew/names.h"
+#include "lhiew/plugin.h"
 #include "lhiew/terminal.h"
+#include "lhiew/text_layout.h"
 
+#include <inttypes.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
 
-size_t editor_offset_width(void) {
+/* From this width a row of 16 bytes still fits beside a full offset below 1 TiB. */
+#define OFFSET_64_GUTTER_MIN_COLS 80
+
+static size_t offset_high_digits(uint64_t value) {
+    uint64_t high = value >> 32;
     size_t digits = 1;
-    for (size_t offset = global_cfg.num_bytes; offset >= 16; offset /= 16)
+    while (high >= 16) {
+        high /= 16;
         digits++;
-    return digits < 8 ? 8 : digits;
+    }
+    return digits;
+}
+
+size_t editor_offset_width(void) {
+    if ((uint64_t)global_cfg.num_bytes <= UINT32_MAX ||
+        (!global_cfg.full_offsets && global_cfg.screencols < OFFSET_64_GUTTER_MIN_COLS))
+        return 8;
+    return offset_high_digits((uint64_t)global_cfg.num_bytes) + 9;
+}
+
+size_t editor_format_offset(char *buf, size_t buf_size, size_t offset, int full) {
+    if (!buf || !buf_size)
+        return 0;
+    uint64_t value = (uint64_t)offset;
+    int written;
+    if ((uint64_t)global_cfg.num_bytes > UINT32_MAX) {
+        if (full || global_cfg.full_offsets ||
+            global_cfg.screencols >= OFFSET_64_GUTTER_MIN_COLS) {
+            size_t high_width = offset_high_digits((uint64_t)global_cfg.num_bytes);
+            uint32_t high = (uint32_t)(value >> 32);
+            uint32_t low = (uint32_t)(value & UINT32_MAX);
+            written = snprintf(buf, buf_size, "%0*" PRIx32 "'%08" PRIx32,
+                               (int)high_width, high, low);
+        } else {
+            uint32_t low = (uint32_t)(value & UINT32_MAX);
+            written = snprintf(buf, buf_size, "%08" PRIx32, low);
+        }
+    } else {
+        written = snprintf(buf, buf_size, "%08zx", offset);
+    }
+    if (written < 0) {
+        buf[0] = '\0';
+        return 0;
+    }
+    return (size_t)written < buf_size ? (size_t)written : buf_size - 1;
 }
 
 void switch_mode(void) {
@@ -24,6 +74,8 @@ void switch_mode(void) {
         width = width > overhead ? (width - overhead) / 4 : 1;
         if (width >= 4)
             width -= width % 4;
+    } else if (global_cfg.mode == TEXT_MODE && text_rows_vary()) {
+        width = 1;                   /* Rows are then counted in bytes. */
     }
     global_cfg.cur_screencols = width ? width : 1;
     if (global_cfg.cur_byte > global_cfg.num_bytes)
@@ -78,20 +130,28 @@ int editor_update_window_size(void) {
     return 1;
 }
 
-void init_editor(void) {
+void init_editor(size_t rows, size_t cols) {
     /* Raw mode was enabled before initialization; retain its restoration data. */
     global_cfg = (editorConfig){
         .disassembler_mode = MODE_LONG_COMPAT_32,
+        .default_x86_mode = MODE_LONG_COMPAT_32,
         .architecture = ARCH_X86,
         .mode = TEXT_MODE,
         .executable_imports = 1,
+        .strings_min_length = STRINGS_MIN_LENGTH_DEFAULT,
+        .text_ending = TEXT_ENDING_AUTO,
+        .text_unwrapped_rows = TEXT_ROWS_FIXED,
+        .text_tab_size = TEXT_TAB_SIZE_DEFAULT,
         .cur_screencols = 1,
         .orig_termios = global_cfg.orig_termios,
     };
-
-    size_t rows, cols;
-    if (get_window_size(&rows, &cols) == -1)
-        die_safely("getWindowSize");
+    color_markers_clear();
+    names_clear();
+    macros_reset();
+    plugin_unload_all();
+    device_menu_close();
+    analysis_reset_file_state();
+    executable_fixups_clear();
     editor_resize(rows, cols);
     atexit(free_disassembler_buffer);
 }

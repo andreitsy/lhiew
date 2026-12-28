@@ -7,7 +7,6 @@
 #include "lhiew/input.h"
 #include "lhiew/terminal.h"
 
-#include <sys/mman.h>
 
 #ifndef LHIEW_ARCHITECTURE_FIXTURE_DIR
 #error "LHIEW_ARCHITECTURE_FIXTURE_DIR must name the architecture fixture directory"
@@ -104,6 +103,15 @@ static const expectedInstruction x86_64_branch[] = {
     {5, "call 0x0000000000010105"}, {10, "mov $0x12345678, %rax"},
     {4, "add $0x01, %rax"}, {1, "ret"},
 };
+/* A 67h prefix must not cut these targets to 16 and 32 bits. */
+static const expectedInstruction x86_32_prefixed_branch[] = {
+    {6, "call 0x00401006"}, {5, "mov $0x12345678, %eax"},
+    {3, "add $0x01, %eax"}, {1, "ret"},
+};
+static const expectedInstruction x86_64_prefixed_branch[] = {
+    {6, "call 0x0000000140001006"}, {10, "mov $0x12345678, %rax"},
+    {4, "add $0x01, %rax"}, {1, "ret"},
+};
 static const expectedInstruction aarch64_branch[] = {
     {4, "b #0x10108"}, {4, "mov x0, #1"}, {4, "add x0, x0, #2"}, {4, "ret"},
 };
@@ -142,8 +150,13 @@ static const fixtureCase header_cases[] = {
     ELF("elf_tricore", ARCH_TRICORE, 0, tricore), ELF("elf_xcore", ARCH_XCORE, 0, xcore),
     ELF("elf_tms320c64x", ARCH_TMS320C64X, 0, tms320c64x),
     CASE("mz_x86_16", ARCH_X86, 0, REAL, BINARY_FORMAT_MZ, 0x40, x86_16),
+    CASE("mz_x86_16_relocations", ARCH_X86, 0, REAL, BINARY_FORMAT_MZ, 0x40, x86_16),
     CASE("pe_x86_32", ARCH_X86, 0, MODE_LONG_COMPAT_32, BINARY_FORMAT_PE, 0x200, x86_32),
     CASE("pe_x86_64", ARCH_X86, 0, MODE_LONG_COMPAT_64, BINARY_FORMAT_PE, 0x200, x86_64),
+    CASE("pe_x86_32_prefixed_branch", ARCH_X86, 0, MODE_LONG_COMPAT_32, BINARY_FORMAT_PE, 0x200,
+         x86_32_prefixed_branch),
+    CASE("pe_x86_64_prefixed_branch", ARCH_X86, 0, MODE_LONG_COMPAT_64, BINARY_FORMAT_PE, 0x200,
+         x86_64_prefixed_branch),
     CASE("pe_thumb", ARCH_THUMB, 0, MODE_LONG_COMPAT_32, BINARY_FORMAT_PE, 0x200, thumb),
     CASE("pe_aarch64", ARCH_AARCH64, 0, MODE_LONG_COMPAT_32, BINARY_FORMAT_PE, 0x200, aarch64),
     CASE("te_x86_64", ARCH_X86, 0, MODE_LONG_COMPAT_64, BINARY_FORMAT_TE, 0x60, x86_64),
@@ -164,8 +177,6 @@ static const fixtureCase raw_cases[] = {
 };
 
 static void cleanup_fixture(void) {
-    if (global_cfg.file && global_cfg.file != MAP_FAILED)
-        munmap(global_cfg.file, global_cfg.num_bytes);
     if (global_cfg.fp)
         fclose(global_cfg.fp);
     free(global_cfg.filename);
@@ -293,6 +304,68 @@ static void test_universal_macho_requires_manual_slice_inspection(void) {
     assert_sequence(0x2100, x86_64, sizeof(x86_64) / sizeof(x86_64[0]));
 }
 
+static void test_universal_macho_slice_selection(void) {
+    open_fixture("macho_fat.bin");
+    ASSERT_EQ(global_cfg.macho_slice_selected, 0);
+    ASSERT_STR_EQ(architecture_detection_label(), "Mach-O universal");
+
+    /* Slice 0: AArch64 at offset 0x1000, entry 0x1100, runtime address 0x10100. */
+    ASSERT(architecture_select_slice(0));
+    ASSERT_EQ(global_cfg.macho_slice_selected, 1);
+    ASSERT_EQ(global_cfg.macho_slice, (size_t)0);
+    ASSERT_EQ(global_cfg.architecture, ARCH_AARCH64);
+    ASSERT_STR_EQ(architecture_detection_label(), "Mach-O");
+    const binaryInfo *info = architecture_binary_info();
+    ASSERT_NE(info, NULL);
+    ASSERT_EQ(info->status, BINARY_DETECTED);
+    ASSERT_EQ(info->format, BINARY_FORMAT_MACHO);
+    ASSERT(info->has_entry);
+    ASSERT_EQ(info->entry_offset, (size_t)0x1100);
+    ASSERT(architecture_jump_to_entry());
+    ASSERT_EQ(global_cfg.cur_byte, (size_t)0x1100);
+    ASSERT_EQ(disassemble_block(global_cfg.cur_byte), EXIT_SUCCESS);
+    assert_sequence(0x1100, aarch64, sizeof(aarch64) / sizeof(aarch64[0]));
+    const disassemblerRow *row0 = find_row(0x1100);
+    ASSERT_NE(row0, NULL);
+    ASSERT_EQ(row0->address, UINT64_C(0x10100));
+
+    /* Slice 1: x86-64 at offset 0x2000, entry 0x2100, runtime address 0x10100. */
+    ASSERT(architecture_select_slice(1));
+    ASSERT_EQ(global_cfg.macho_slice_selected, 1);
+    ASSERT_EQ(global_cfg.macho_slice, (size_t)1);
+    ASSERT_EQ(global_cfg.architecture, ARCH_X86);
+    ASSERT_EQ(global_cfg.disassembler_mode, MODE_LONG_COMPAT_64);
+    info = architecture_binary_info();
+    ASSERT_NE(info, NULL);
+    ASSERT_EQ(info->entry_offset, (size_t)0x2100);
+    ASSERT(architecture_jump_to_entry());
+    ASSERT_EQ(global_cfg.cur_byte, (size_t)0x2100);
+    ASSERT_EQ(disassemble_block(global_cfg.cur_byte), EXIT_SUCCESS);
+    assert_sequence(0x2100, x86_64, sizeof(x86_64) / sizeof(x86_64[0]));
+    const disassemblerRow *row1 = find_row(0x2100);
+    ASSERT_NE(row1, NULL);
+    ASSERT_EQ(row1->address, UINT64_C(0x10100));
+
+    /* Out-of-range slice fails without disturbing active slice 1. */
+    ASSERT(!architecture_select_slice(2));
+    ASSERT_EQ(global_cfg.macho_slice_selected, 1);
+    ASSERT_EQ(global_cfg.macho_slice, (size_t)1);
+    ASSERT_EQ(global_cfg.architecture, ARCH_X86);
+
+    /* Manual override followed by Auto restores active slice 1. */
+    architecture_select(find_profile(ARCH_ARM, 0, MODE_LONG_COMPAT_32));
+    ASSERT_EQ(global_cfg.architecture, ARCH_ARM);
+    architecture_select(0);
+    ASSERT_EQ(global_cfg.architecture, ARCH_X86);
+    ASSERT_EQ(global_cfg.disassembler_mode, MODE_LONG_COMPAT_64);
+
+    /* Opening a different file resets slice state. */
+    open_fixture("elf_aarch64.bin");
+    ASSERT_EQ(global_cfg.macho_slice_selected, 0);
+    ASSERT_EQ(global_cfg.macho_slice, (size_t)0);
+    ASSERT(!architecture_select_slice(0));
+}
+
 static void test_override_and_auto_restore_header(void) {
     open_fixture("elf_arm_le.bin");
     global_cfg.cur_byte = 0x104;
@@ -312,6 +385,7 @@ static void test_override_and_auto_restore_header(void) {
     ASSERT_EQ(global_cfg.architecture_manual, 0);
 
     open_fixture("raw_m6809.bin");
+    global_cfg.default_x86_mode = MODE_LONG_COMPAT_32;   /* As init_editor() sets it. */
     architecture_select(find_profile(ARCH_M680X, 1, MODE_LONG_COMPAT_32));
     architecture_select(0);
     ASSERT_EQ(global_cfg.architecture, ARCH_X86);
@@ -444,7 +518,7 @@ static void test_profile_bounds_and_auto_label(void) {
     }
 }
 
-static void test_detection_cache_requires_same_mapping_and_size(void) {
+static void test_detection_cache_requires_same_file_and_size(void) {
     open_fixture("elf_aarch64.bin");
     ASSERT_NE(architecture_binary_info(), NULL);
     size_t size = global_cfg.num_bytes;
@@ -454,16 +528,104 @@ static void test_detection_cache_requires_same_mapping_and_size(void) {
     ASSERT_EQ(architecture_region(0x100, &region), 0);
     global_cfg.num_bytes = size;
 
-    uint8_t *mapping = global_cfg.file;
-    uint8_t different_file[] = {0x90};
-    global_cfg.file = different_file;
+    FILE *detected = global_cfg.fp;
+    FILE *different_file = tmpfile();
+    ASSERT_NE(different_file, NULL);
+    global_cfg.fp = different_file;
     ASSERT_EQ(architecture_binary_info(), NULL);
     architecture_jump_to_entry();
     ASSERT_EQ(global_cfg.cur_byte, (size_t)0);
-    global_cfg.file = mapping;
+    global_cfg.fp = detected;
+    fclose(different_file);
     ASSERT_NE(architecture_binary_info(), NULL);
     global_cfg.binary_detected = 0;
     ASSERT_EQ(architecture_binary_info(), NULL);
+}
+
+static void test_profile_ids_find_their_profile(void) {
+    size_t index = SIZE_MAX;
+    for (size_t i = 0; i < architecture_profile_count(); ++i) {
+        ASSERT(architecture_find(architecture_profile(i)->id, &index));
+        ASSERT_EQ(index, i);
+    }
+    ASSERT(architecture_find("X86_64", &index));
+    ASSERT_EQ(index, find_profile(ARCH_X86, 0, MODE_LONG_COMPAT_64));
+    ASSERT(!architecture_find("x86-6", &index));
+    ASSERT(!architecture_find("x86-644", &index));
+    ASSERT(!architecture_find("", &index));
+}
+
+static void test_active_profile_and_selection_label(void) {
+    open_fixture("elf_aarch64.bin");
+    const architectureProfile *active = architecture_active_profile();
+    ASSERT_NE(active, NULL);
+    ASSERT_STR_EQ(active->id, "aarch64");
+    ASSERT_STR_EQ(architecture_selection_label(), "auto");
+    ASSERT(architecture_jump_to_entry());
+    ASSERT_EQ(global_cfg.cur_byte, (size_t)0x100);
+    architecture_select(find_profile(ARCH_X86, 0, REAL));
+    ASSERT_EQ(architecture_active_profile(), architecture_profile(architecture_current_profile()));
+    ASSERT_STR_EQ(architecture_selection_label(), "manual");
+
+    open_fixture("elf_unknown.bin");
+    ASSERT_EQ(architecture_active_profile(), NULL);
+    open_fixture("raw_x86_16.bin");
+    ASSERT_STR_EQ(architecture_selection_label(), "auto/raw");
+    ASSERT(!architecture_jump_to_entry());
+}
+
+typedef struct rowList {
+    disassemblerRow rows[8];
+    size_t count;
+    size_t limit;
+} rowList;
+
+static int collect_row(const disassemblerRow *row, void *context) {
+    rowList *list = context;
+    list->rows[list->count++] = *row;
+    return list->count < list->limit;
+}
+
+/* The centered view and the forward listing must never decode differently. */
+static void test_forward_listing_matches_the_view(void) {
+    static const char *const names[] = {"elf_x86_64_branch.bin", "elf_thumb_it.bin",
+                                        "elf_riscv64_branch.bin", "raw_arm_truncated.bin"};
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
+        open_fixture(names[i]);
+        architecture_jump_to_entry();
+        size_t start = global_cfg.cur_byte;
+        binaryRegion region;
+        uint64_t address = architecture_region(start, &region)
+            ? region.address + start - region.offset : start;
+        disassemble_block(start);
+        ASSERT_EQ(find_row(start)->address, address);
+        /* Start at every row: Thumb IT conditions depend on the rows before. */
+        for (size_t listings = 0; listings < 3; ++listings) {
+            rowList list = {.limit = 3};
+            disassemble_from(start, collect_row, &list);
+            ASSERT_EQ(list.rows[0].start_byte, start);
+            for (size_t row = 0; row < list.count; ++row) {
+                const disassemblerRow *viewed = find_row(list.rows[row].start_byte);
+                ASSERT_NE(viewed, NULL);
+                ASSERT_EQ(viewed->end_byte, list.rows[row].end_byte);
+                ASSERT_EQ(viewed->address, list.rows[row].address);
+                ASSERT_STR_EQ(viewed->diss_str, list.rows[row].diss_str);
+            }
+            start = list.rows[0].end_byte;
+        }
+    }
+}
+
+static void test_forward_listing_starts_and_stops_exactly(void) {
+    open_fixture("raw_x86_16.bin");
+    rowList list = {.limit = 1};
+    /* Byte 1 is inside the first instruction, but is where decoding starts. */
+    disassemble_from(1, collect_row, &list);
+    ASSERT_EQ(list.count, (size_t)1);
+    ASSERT_EQ(list.rows[0].start_byte, (size_t)1);
+    list = (rowList){.limit = 8};
+    disassemble_from(global_cfg.num_bytes, collect_row, &list);
+    ASSERT_EQ(list.count, (size_t)0);
 }
 
 int main(void) {
@@ -482,6 +644,7 @@ int main(void) {
     RUN_TEST(test_manual_profiles_for_every_decoder);
     RUN_TEST(test_manual_legacy_raw_files);
     RUN_TEST(test_universal_macho_requires_manual_slice_inspection);
+    RUN_TEST(test_universal_macho_slice_selection);
     RUN_TEST(test_override_and_auto_restore_header);
     RUN_TEST(test_mapped_branch_uses_virtual_address);
     RUN_TEST(test_truncated_and_invalid_instructions);
@@ -489,7 +652,11 @@ int main(void) {
     RUN_TEST(test_variable_width_navigation_and_resize);
     RUN_TEST(test_thumb_it_context_survives_centering_and_redraw);
     RUN_TEST(test_profile_bounds_and_auto_label);
-    RUN_TEST(test_detection_cache_requires_same_mapping_and_size);
+    RUN_TEST(test_detection_cache_requires_same_file_and_size);
+    RUN_TEST(test_profile_ids_find_their_profile);
+    RUN_TEST(test_active_profile_and_selection_label);
+    RUN_TEST(test_forward_listing_matches_the_view);
+    RUN_TEST(test_forward_listing_starts_and_stops_exactly);
     cleanup_fixture();
     TEST_REPORT();
 }

@@ -36,13 +36,14 @@ also enables AddressSanitizer and UndefinedBehaviorSanitizer.
 | --- | --- | --- |
 | `LHIEW_WARNINGS_AS_ERRORS` | `ON` | Fail first-party compilation on warnings |
 | `LHIEW_FAST_RELEASE` | `ON` | GCC `-Ofast`; Clang `-O3 -ffast-math -fstrict-aliasing`, in Release only |
+| `LHIEW_LTO` | `ON` | GCC link-time optimization of LHiew's own code, in Release only |
 | `LHIEW_SANITIZERS` | `OFF` | Instrument LHiew and its C tests with ASan/UBSan; stop on undefined behavior |
 | `BUILD_TESTING` | `ON` | Build/register unit, fixture and terminal tests |
 
 `lhiew_options` applies the same policy to the application, core library, tests,
 and fault-injection backend. Vendored decoders keep their upstream flags and are
-not instrumented by `LHIEW_SANITIZERS`. The unused Zydis encoder is disabled,
-while its decoder and instruction-formatting support remain enabled. Debug keeps normal CMake debug flags;
+not instrumented by `LHIEW_SANITIZERS`. Zydis is built with its encoder, which the
+inline assembler uses. Debug keeps normal CMake debug flags;
 RelWithDebInfo and MinSizeRel retain their normal optimization levels.
 
 Strict warnings cover `-Wall -Wextra -Wpedantic`, conversions and signedness,
@@ -51,6 +52,12 @@ symbols, writable string literals, qualifier/alignment casts, pointer arithmetic
 variable-length arrays, null dereferences and double promotion. Formatted
 message helpers carry compiler format annotations. Fix a warning's cause before
 adding casts; annotate intentional, range-checked narrowing conversions.
+
+GCC Release builds use link-time optimization so that calls between LHiew's source
+files can be inlined. The text and hex views draw in less than half the time,
+because they append every cell through `append_buffer.c`. Linking takes longer;
+set `-DLHIEW_LTO=OFF` for quicker rebuilds. Vendored decoders are not included,
+and a GCC without LTO support builds without it.
 
 `-Ofast` is aggressive optimization, not a stricter language-conformance check:
 it relaxes some C semantics. The editor and parsers use integer/byte arithmetic,
@@ -98,17 +105,29 @@ it by `__FTLC__`. It differs from GCC and Clang in ways that matter here:
 - `byte_reader.h` centralizes span/overlap checks and unaligned endian reads.
   A reader's caller must first establish that its bytes exist. The detector and
   import browser also share primary NLM header validation in `nlm_internal.h`.
+- `file_buffer` reads the file with `pread` into a few windows and replaces the one
+  used longest ago. It holds saved bytes only; `file_read` lays the pending edits of
+  `hex_edit` over them. Callers get copies, never pointers into a window. Each frame
+  starts with `file_refresh`, which drops the windows and any read error.
+- `byteSource` gives parsers and searches a size and a bounded read. They copy each
+  record before decoding it, so a file that changes meanwhile cannot move a checked
+  field out of bounds. Tests supply arrays through `tests/test_bytes.h`.
 - `file_state.h` distinguishes inode identity from equal extent and version.
   Backup aliases must be rejected even when the source size changes. Opening
-  and reloading share the mapping path, and publish new state only after success.
+  and reloading publish new state only after success.
 - `input` shares hexadecimal conversion, prompt editing and bounded menu
   navigation. Goto, search and import prompts accept printable ASCII with
   Backspace/Ctrl-H and Ctrl-U editing. `render` shares prompt layout and writes
   hex digits directly.
   Cursor coordinates are derived from `cur_byte`; redundant coordinate state
   and unused conversion APIs have been removed.
+- `cli` reads arguments and prints. Every command calls the function behind the
+  matching key, and rows come from the same drawing functions without a cursor, so
+  a change to either shows in both. `disassemble_from` lists any number of
+  instructions in one pass with the decoder state the centered view would have.
 - Forward search uses `memchr` to skip to candidate first bytes; both directions
-  preserve overlapping matches and stop at file boundaries without wrapping.
+  preserve overlapping matches and stop at file boundaries without wrapping. Blocks
+  double from 4 KiB, because repeated searches often end at a match nearby.
 - `append_buffer` grows capacity geometrically, checks addition overflow and
   resets all fields when freed. An allocation failure leaves its prior contents
   intact. It is a byte buffer, not a NUL-terminated string.
@@ -132,12 +151,16 @@ Run the full suite after behavior changes, including optimized builds. Unit
 tests exercise parser truncation/overlap, huge offsets, stale detection metadata,
 single-row disassembly, menu limits, narrow prompts, buffer growth, failed
 reloads and invalid patch transactions. Storage tests also inject allocation,
-read, write and flush failures and exercise sparse files beyond 4 GiB.
+read, write and flush failures and exercise sparse files beyond 4 GiB. Tests of
+files larger than the address space need a tmpfs at `/dev/shm`, and are skipped
+without one.
 
 Expected fixture bytes and instruction strings remain independent of the
 decoder under test. Python integration tests drive real pseudo-terminals for
 resize, editing, import-browser, search and job-control workflows.
 [`tests/test_job_control.py`](../tests/test_job_control.py) gives the viewer its
 own process group, because an orphaned group discards the stop signal Ctrl-Z
-raises. Keep generated builds, temporary files and test snapshots out of
-commits.
+raises. [`tests/test_cli.py`](../tests/test_cli.py) runs every command and compares
+listings and edits with what the viewer shows and saves. Keep generated builds,
+temporary files and test snapshots out of commits. C tests name their temporary files
+with `mkstemp` or `TEST_PATH`, so that several builds can run the suite at once.

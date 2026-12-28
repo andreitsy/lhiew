@@ -10,6 +10,11 @@ initialized in `init_editor()`. The canonical cursor is `global_cfg.cur_byte`;
 move it and let `switch_mode()` re-derive `cx`/`cy`. See the root `AGENTS.md`
 for that invariant and the rendering rules.
 
+The commands in `src/cli.c` call the functions behind these keys, such as
+`editor_goto`, `search_run`, `hex_edit_patch` and `executable_encode_edit`. A change
+to them, or to their status messages, also changes the command line: check
+`docs/cli.md` and run `tests/test_cli.py`.
+
 ## Quitting and job control (Ctrl-Q, Ctrl-C, Ctrl-Z)
 
 `ISIG` stays cleared, so Ctrl-C and Ctrl-Z arrive as the bytes `0x03` and `0x1a`
@@ -29,7 +34,8 @@ the call fails once the job is continued, which must not be fatal.
 ## Modes, coordinates and resize
 
 `editorMode` (`TEXT_MODE`, `HEX_MODE`, `DISASSEMBLER_MODE`) selects which
-`draw_row_*` runs. `switch_mode()` recomputes `cur_screencols`, `cy`, `cx`, and
+`draw_row_*` runs. `m` and Ctrl-M step through the views; F4 opens `view_menu`, where
+`1` to `3` or Enter choose one and F4 takes the next. `switch_mode()` recomputes `cur_screencols`, `cy`, `cx`, and
 `numrows` from `cur_byte`. Text uses the actual terminal width; hex mode
 calculates how many bytes fit alongside offsets and ASCII. Disassembly drops the
 raw-byte column on narrow terminals and clips instruction text to fit.
@@ -47,8 +53,11 @@ enlarging restores the selected byte.
 `architecture` and `big_endian` select the wider CPU profile. `init_editor()`
 defaults to x86-32. File headers override those defaults; raw files retain the
 x86 fallback, while unsupported/malformed headers select `ARCH_UNKNOWN` and
-render bytes. `architecture_select()` clears cached rows without moving
-`cur_byte`; selecting Auto re-detects the header (raw resets to x86-32).
+render bytes. Archives and compressed files also select `ARCH_UNKNOWN`;
+`architecture_report_archive()` sets the message asking to unpack them on opening
+and on entering assembly, until a manual choice. `architecture_select()` clears
+cached rows without moving `cur_byte`; selecting Auto re-detects the header (raw
+resets to x86-32).
 
 Shift-F1 or `a` opens the scrollable architecture menu. `architecture_menu` and
 `architecture_choice` hold its state; Escape cancels, Enter applies. `o` cycles
@@ -59,22 +68,26 @@ uses the normal append buffer.
 The left gutter remains a file offset. Instruction formatting uses the mapped
 runtime address for supported containers; raw/unmapped bytes use file offsets.
 Native relative operand syntax, including RISC-V branch displacements, is
-retained. No relocations, symbols, universal-binary slices, or mixed ARM mapping
-symbols are applied.
+retained. No relocations or mixed ARM mapping symbols are applied; a universal
+Mach-O slice is chosen in the F8 browser.
 
 ## Paging
 
-Page Up/Down moves by `screenrows` instructions in disassembly, preserving the byte offset within the destination instruction where it fits. Text and hex paging moves by `screenrows * cur_screencols` bytes. All modes clamp paging at file boundaries.
+Page Up/Down moves by `screenrows` instructions in disassembly, preserving the byte offset within the destination instruction where it fits. Text and hex paging moves by `screenrows * cur_screencols` bytes. With the `Wrap`, `LineFeed` or `Utf8` setting, text rows vary in length: `cur_screencols` is 1, `rowoff` is the byte offset of the first row, and `text_layout.c` finds rows, columns and clicks. Up, Down and paging then keep the column, and Left and Right step over whole UTF-8 characters. All modes clamp paging at file boundaries.
+
+While viewing text, F2 wraps lines, F6 steps through the line endings and Ctrl-F6 expands tabs (`text_toggle_wrap`, `text_next_ending`, `text_toggle_tabs`). The other views, and editing, use these keys for blocks and references.
 
 ## Hex editing (F3)
 
 F3 enters hex editing from any view. `editing`, `edit_ascii` and `edit_nibble`
 track the edit session, input pane and nibble. Each typed digit updates the
-private mapped byte immediately; after two digits the cursor advances. Tab
+pending byte immediately; after two digits the cursor advances. Tab
 switches to printable ASCII. F9 saves; Escape/F10 leaves edit mode. Leaving or
 quitting with pending changes opens `edit_exit_prompt` (1 = leave, 2 = quit):
 `s` saves, `d` discards, Escape continues. Mode/architecture shortcuts are
-inactive while editing so letters remain data. Editing never resizes the file.
+inactive while editing so letters remain data. Ctrl-U and Ctrl-R undo and redo.
+Editing never resizes the file; the structural block commands (Shift-F2, Shift-F3,
+Shift-F5, Shift-F6) do, and refuse to run while edits are pending.
 
 ## Backup precondition
 
@@ -99,14 +112,17 @@ append buffer. No table resizing, import insertion/removal or relocation occurs.
 
 ## Goto (F5)
 
-F5 (or `g` while viewing) opens `goto_prompt`; `goto_input`/`goto_length` hold an
-absolute hexadecimal file offset, with optional `0x`. Parsing checks overflow
+F5 (or `g` while viewing) opens `goto_prompt`; `goto_input`/`goto_length` hold the
+expression that `addressing_parse_goto` reads: a hexadecimal file offset, `t`
+decimal, `+`/`-` relative, `.address`, `entry` or `end`. Parsing checks overflow
 and file bounds. Home/End select row boundaries; Ctrl-Home/End select the first
 and last bytes. One-past-EOF is a valid viewing cursor but cannot be edited.
 Prompts and edit cursors use the normal append-buffer rendering path. When an
-edit-session file conflict is detected, rendering avoids the stale mapping.
-The build requests 64-bit `off_t`; mappings still require enough virtual address
-space, and pending changes require memory proportional to bytes/pages touched.
+edit-session file conflict is detected, rendering shows that instead of the bytes.
+Each frame reads the file again through `file_buffer`; bytes that cannot be read
+show as zeros with a message, also after another program truncates the file.
+The build requests 64-bit `off_t`; memory does not grow with the file, and pending
+changes require memory proportional to the bytes touched.
 
 ## Search (F7)
 
@@ -116,7 +132,8 @@ pairs and literal text, Ctrl-U clears, and Enter compiles the pattern into
 repeats in the recorded direction; `n`/`N` repeat forward/backward while viewing
 and set that direction. Repeats start one byte away from the cursor in the chosen
 direction so the current match is not returned again. Searches do not wrap.
+Escape in the prompt restores the search that `n` repeats. A repeated instruction
+search continues from the end of the first matched instruction.
 Search works during an edit session, where it
-reads the private mapping and therefore matches pending changes; `F7` is used
-there because letters are data. A scan is a single uninterruptible pass, so add a
-progress/abort path before relaxing the pattern length or adding wildcards.
+reads pending bytes too and therefore matches unsaved changes; `F7` is used
+there because letters are data. F7 inside the prompt switches to instruction search.

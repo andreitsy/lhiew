@@ -13,6 +13,7 @@ def words(values, width, big_endian=False):
 X86_16 = bytes.fromhex("b8 34 12 83 c0 01 c3")
 X86_32 = bytes.fromhex("b8 78 56 34 12 83 c0 01 c3")
 X86_64 = bytes.fromhex("48 b8 78 56 34 12 00 00 00 00 48 83 c0 01 c3")
+PREFIXED_CALL = bytes.fromhex("67 e8 00 00 00 00")  # addr16/addr32 call to the next byte
 ARM = [0xE3A00001, 0xE2800002, 0xE12FFF1E]  # mov; add; bx lr
 THUMB = [0x2001, 0x3002, 0x4770]  # movs; adds; bx lr
 AARCH64 = words([0xD2800020, 0x91000800, 0xD65F03C0], 4)
@@ -110,12 +111,16 @@ def macho(cpu, code, bits=32, big_endian=False):
     return (header + segment + main).ljust(0x100, b"\0") + code
 
 
-def mz(code):
+def mz(code, relocated_words=0):
+    if relocated_words:
+        code = code.ljust(0x10, b"\0") + bytes(2 * relocated_words)
     result = bytearray(0x40 + len(code))
     result[:2] = b"MZ"
     # One partial 512-byte page, four header paragraphs, CS:IP = 0:0.
-    struct.pack_into("<13H", result, 2, len(result), 1, 0, 4, 0, 0xFFFF,
+    struct.pack_into("<13H", result, 2, len(result), 1, relocated_words, 4, 0, 0xFFFF,
                      0, 0x100, 0, 0, 0, 0x1C, 0)
+    for index in range(relocated_words):  # Offset, segment; the ninth is at 0x3C.
+        struct.pack_into("<HH", result, 0x1C + 4 * index, 2 * index, 1)
     result[0x40:] = code
     return bytes(result)
 
@@ -144,6 +149,7 @@ def fixtures():
         "raw_arm_truncated.bin": words(ARM[:1], 4) + b"\xff\xff",
         "raw_aarch64_invalid.bin": bytes.fromhex("ff ff ff ff") + AARCH64,
         "mz_x86_16.bin": mz(X86_16),
+        "mz_x86_16_relocations.bin": mz(X86_16, relocated_words=9),
         "pe_x86_32.bin": pe(0x14C, X86_32),
         "pe_x86_64.bin": pe(0x8664, X86_64, 64),
         "pe_thumb.bin": pe(0x1C4, words(THUMB, 2)),
@@ -162,6 +168,8 @@ def fixtures():
         "macho_truncated.bin": macho(7, X86_32)[:20],
         "elf_arm_branch.bin": elf(40, words([0xEA000000, *ARM], 4)),
         "elf_x86_64_branch.bin": elf(62, bytes.fromhex("e8 00 00 00 00") + X86_64, 64),
+        "pe_x86_32_prefixed_branch.bin": pe(0x14C, PREFIXED_CALL + X86_32),
+        "pe_x86_64_prefixed_branch.bin": pe(0x8664, PREFIXED_CALL + X86_64, 64),
         "elf_aarch64_branch.bin": elf(183, words([0x14000002], 4) + AARCH64, 64),
         "elf_riscv64_branch.bin": elf(243, words([0x008000EF], 4) + RISCV64, 64, flags=1),
         "elf_thumb_it.bin": elf(40, bytes.fromhex("0c bf 01 20 02 20 70 47"),

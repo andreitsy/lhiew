@@ -1,5 +1,7 @@
 #pragma once
 
+#include "lhiew/byte_source.h"
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -33,3 +35,28 @@ static inline uint64_t read_u64(const uint8_t *p, int be) {
 static inline uint16_t read_le16(const uint8_t *p) { return read_u16(p, 0); }
 static inline uint32_t read_le32(const uint8_t *p) { return read_u32(p, 0); }
 static inline uint64_t read_le64(const uint8_t *p) { return read_u64(p, 0); }
+
+/* Single integers of a source. Like source_read, zero outside it. */
+static inline uint8_t source_byte(byteSource *source, size_t offset) {
+    uint8_t byte;
+    source_read(source, offset, &byte, sizeof(byte));
+    return byte;
+}
+
+static inline uint16_t source_le16(byteSource *source, size_t offset) {
+    uint8_t bytes[2];
+    source_read(source, offset, bytes, sizeof(bytes));
+    return read_le16(bytes);
+}
+
+static inline uint32_t source_le32(byteSource *source, size_t offset) {
+    uint8_t bytes[4];
+    source_read(source, offset, bytes, sizeof(bytes));
+    return read_le32(bytes);
+}
+
+static inline uint64_t source_le64(byteSource *source, size_t offset) {
+    uint8_t bytes[8];
+    source_read(source, offset, bytes, sizeof(bytes));
+    return read_le64(bytes);
+}

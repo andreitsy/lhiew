@@ -21,7 +21,7 @@ the complete instruction sequence: instruction boundaries, mnemonic, and operand
 The same suite exercises manual profiles, restoring Auto detection, mapped branch
 targets, malformed headers, invalid/truncated instructions, navigation, and resizing.
 It also checks out-of-range profile selection, automatic profile labels and
-rejection of detection metadata after the mapped pointer or file size changes.
+rejection of detection metadata after the open file or its size changes.
 Use the [Debug, Release and sanitizer build matrix](../../docs/development.md#build-and-test)
 to exercise the same independent expectations under different compiler modes.
 
@@ -50,10 +50,12 @@ to exercise the same independent expectations under different compiler modes.
 | `macho_{x86_32,x86_64,arm,aarch64,ppc32,ppc64}.bin` | Thin Mach-O, both byte orders, LC_SEGMENT/LC_SEGMENT_64 and LC_MAIN |
 | `macho_fat.bin` | Universal Mach-O containing AArch64 then AMD64 slices |
 | `mz_x86_16.bin` | DOS MZ with a real-mode 16-bit move/add/return sequence |
+| `mz_x86_16_relocations.bin` | The same code with nine relocations, whose table covers the new-header pointer at `0x3C` |
 | `raw_x86_16.bin` | Headerless code, tested with real and protected 16-bit profiles |
 | `raw_m6809.bin`, `raw_mos6502.bin` | Headerless legacy CPU code; load/add immediate and return |
 | `elf_arm_branch.bin` | ARM branch whose target must use the mapped virtual address |
 | `elf_{x86_64,aarch64,riscv64}_branch.bin` | PC-relative branches with mapped virtual PCs; RISC-V preserves the decoder's relative-displacement operand syntax |
+| `pe_x86_{32,64}_prefixed_branch.bin` | Call with a 67h prefix, which must not shorten its target; the 64-bit image is mapped above 4 GiB |
 | `elf_thumb_it.bin` | Thumb conditional IT block retains EQ/NE suffixes across centering, redraw, and resize |
 | `raw_arm_truncated.bin`, `raw_aarch64_invalid.bin` | Byte fallback at truncated/invalid instructions |
 | `elf_unknown.bin`, `elf_truncated.bin`, `pe_truncated.bin`, `macho_truncated.bin` | Unsupported or incomplete headers remain available for byte inspection and manual override |

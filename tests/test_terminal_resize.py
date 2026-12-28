@@ -34,7 +34,7 @@ class Screen:
         self.x = self.y = 0
         self.wrap_pending = False
         self.errors = []
-        self.parse(data.decode("ascii", errors="replace"))
+        self.parse(data.decode("utf-8", errors="replace"))
 
     @property
     def lines(self):
@@ -107,7 +107,7 @@ class Screen:
 
 
 class Viewer:
-    def __init__(self, binary, filename, columns, rows, own_process_group=False):
+    def __init__(self, binary, filename, columns, rows, own_process_group=False, cwd=None):
         self.columns, self.rows = columns, rows
         self.buffer = b""
         self.latest = None
@@ -120,7 +120,7 @@ class Viewer:
         try:
             self.process = subprocess.Popen(
                 command, stdin=slave, stdout=slave, stderr=slave,
-                env=dict(os.environ, TERM="xterm-256color"), close_fds=True, **group,
+                env=dict(os.environ, TERM="xterm-256color"), close_fds=True, cwd=cwd, **group,
             )
         finally:
             os.close(slave)
@@ -196,6 +196,12 @@ class Viewer:
         raise AssertionError(f"Timed out waiting for {description}; {errors}\n{details}")
 
     def expect_mode(self, mode, offset, total, allow_old_geometry=False, operand=None):
+        if total > 0xFFFFFFFF:
+            high_width = max(1, len(f"{total >> 32:x}"))
+            expected = (f"{offset >> 32:0{high_width}x}'{offset & 0xFFFFFFFF:08x}"
+                        f":{total >> 32:0{high_width}x}'{total & 0xFFFFFFFF:08x}")
+        else:
+            expected = f"{offset}:{total}"
         def matches(frame):
             status = frame.lines[-2].lower()
             mode_matches = mode in status or (mode == "asm" and "disass" in status)
@@ -205,8 +211,8 @@ class Viewer:
                     re.search(rf"\basm{operand_label}\b", status)
                     or f"disassembler {operand_label}-bit" in status
                 )
-            return mode_matches and re.search(rf"\b{offset}:{total}\b", status)
-        return self.expect(matches, f"{mode} at {offset}:{total}", allow_old_geometry)
+            return mode_matches and re.search(rf"\b{re.escape(expected)}\b", status)
+        return self.expect(matches, f"{mode} at {expected}", allow_old_geometry)
 
     def expect_warning(self, allow_old_geometry=False):
         def matches(frame):
@@ -488,7 +494,7 @@ class TerminalResizeTests(unittest.TestCase):
                     viewer.quit()
 
     def test_shift_f1_sequences_and_menu_cancel(self):
-        for sequence in (b"\x1b[1;2P", b"\x1b[23~", b"\x1b[11;2~"):
+        for sequence in (b"\x1b[1;2P", b"\x1bO2P", b"\x1b[11;2~"):
             with self.subTest(sequence=sequence):
                 with Viewer(self.binary, self.fixture, 80, 24) as viewer:
                     viewer.expect_mode("text", 0, 257)
@@ -501,6 +507,34 @@ class TerminalResizeTests(unittest.TestCase):
                     viewer.press(b"\r")
                     viewer.expect_mode("asm", 7, 257, operand="32")
                     viewer.quit()
+
+    def test_view_menu(self):
+        path = Path(__file__).with_name("architecture_fixtures") / "elf_x86_64_branch.bin"
+        size = path.stat().st_size
+        f4 = b"\x1bOS"
+        with Viewer(self.binary, path, 80, 24) as viewer:
+            viewer.expect_mode("text", 0, size)
+            viewer.press(f4)
+            menu = viewer.expect(lambda frame: frame.lines[0].startswith("View"), "view menu")
+            self.assertEqual([line.rstrip() for line in menu.lines[1:5]],
+                             [">* 1 Text", "   2 Hex", "   3 Assembly", ""])
+            viewer.press(b"jj")
+            viewer.expect(lambda frame: frame.lines[3].startswith(">  3 Assembly"), "third choice")
+            viewer.press(b"\x1b")
+            viewer.expect_mode("text", 0, size)
+            viewer.press(f4 + b"\x1b[B\r")
+            viewer.expect_mode("hex", 0, size)
+            # The file opens at offset zero, from where assembly goes to the entry point.
+            viewer.press(f4 + b"3")
+            viewer.expect_mode("asm", 0x100, size)
+            # F4 twice is the next view, and choosing the current view moves nothing.
+            viewer.press(f4 + f4)
+            viewer.expect_mode("text", 0x100, size)
+            viewer.press(f4 + b"3" + b"g0\r")
+            viewer.expect_mode("asm", 0, size)
+            viewer.press(f4 + b"3" + b"l")
+            viewer.expect_mode("asm", 1, size)
+            viewer.quit()
 
     def test_architecture_menu_apply_and_return_to_auto(self):
         with Viewer(self.binary, self.fixture, 80, 24) as viewer:

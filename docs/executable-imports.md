@@ -6,16 +6,17 @@ load or execute the inspected program or its dependencies.
 
 Names retain their exact byte length, ordinal fields retain their width, and
 the file keeps its original size. Adding/removing imports, moving tables,
-converting name imports to ordinal imports, exports, and general structured
-header editing are not implemented.
+converting name imports to ordinal imports, and editing exports or headers other
+than the PE fields listed below are not implemented.
 
 ## Reachable workflow
 
 1. Open an existing executable with `./build/lhiew /path/to/file`.
 2. Press **F8**, or **`b`** while viewing, to open **Imports**.
 3. Use arrows, **`j`/`k`**, **Page Up/Down**, or **Home/End** to select a row.
-   **Tab** switches between **Imports** and **Headers/regions**. Offsets in the
-   browser are hexadecimal file offsets.
+   **Tab** moves between **Imports**, **Headers/regions** and, where the format has
+   them, **Exports**, **Resources** and **Exceptions**. Offsets in the browser are
+   hexadecimal file offsets.
 4. **Enter** opens the selected record or region in hex view. Use F8 to reopen
    the browser. Region rows represent the underlying file data or table record;
    they do not uniformly represent runtime addresses.
@@ -36,6 +37,11 @@ Opening the browser without editing requires no write permission. Malformed,
 unsupported or inspection-limit results disable structured editing; any
 displayed partial rows are for inspection only.
 
+In a PE file, a problem in the export, resource, exception or load configuration
+table concerns that table alone. Its tab says `[incomplete]` and gives the reason,
+while imports and header fields stay editable. Exception records are read for x86-64,
+Itanium, ARM and ARM64.
+
 ![PE32+ imports in the terminal browser](../pics/import-browser.png)
 
 Import-name storage can be shared by multiple records. Editing a shared name
@@ -46,23 +52,29 @@ LHiew does not verify whether a replacement symbol exists in a target module.
 
 | Format | Browsing and existing-field edits | Limits |
 |---|---|---|
-| PE32 / PE32+ | Header summary, sections, module names, standard import-by-name and import-by-ordinal records; equal-length names and 16-bit ordinal values | Bound imports are browse-only; inconsistent or overlapping metadata is not editable; no export browser |
-| NE | Header, segments, module references and per-segment imported names/ordinals, including additive fixups; 16-bit ordinal fields | Windows self-loading modules are unsupported; standard ordered name/entry tables required; iterated segments stay encoded |
-| LE / LX | Header, object records, module names and external name/ordinal fixups, including source lists and additive forms; existing 8/16/32-bit ordinal fields | Little-endian format level 0 only; nonzero fixup checksum makes imports read-only; overloaded procedure names and entry-table forwarders are not decoded |
+| PE32 / PE32+ | Header summary (with UTC timestamp), sections, editable `ImageBase`/`TimeDateStamp`/section fields, standard and delay-load imports, exports (with forwarders and MSVC C++ undecoration), 3-level resources (with extraction), `.pdata` exception handlers, and base relocation fixup highlighting | Bound and delay imports are browse-only; inconsistent or overlapping metadata is not editable; export names and resources are read-only |
+| NE | Header, segments, module references, per-segment imported names/ordinals (including additive fixups), and Resident/Non-Resident Name Table exports; 16-bit ordinal fields | Windows self-loading modules are unsupported; standard ordered name/entry tables required; iterated segments stay encoded |
+| LE / LX | Header, object records, module names, external name/ordinal fixups (including source lists and additive forms), and Resident/Non-Resident Name Table exports; existing 8/16/32-bit ordinal fields | Little-endian format level 0 only; nonzero fixup checksum makes imports read-only; overloaded procedure names and entry-table forwarders are not decoded |
 | NLM | Primary i386 v4 header, code/data images, module dependencies and global imported symbols | Other versions/CPUs and shared-image import extensions are unsupported; imports have global names, not per-symbol DLL associations |
 
 For unbound PE ordinal imports, the lookup table and matching import-address
 table are changed together. Existing encoding flag bits are retained. If a
 bound PE has no independent lookup table, symbol names/ordinals cannot be
-recovered from its resolved addresses and are not invented. PE delay imports
-are not decoded; a valid delay-directory row allows inspection of its raw bytes.
+recovered from its resolved addresses and are not invented. PE delay-load
+imports (`ImgDelayDescr`, both RVA-based and VA-based) are decoded alongside
+standard imports as read-only `[delay]` rows. In the `F8` browser, `Tab` cycles
+available views (`Imports`, `Headers/regions`, `Exports`, `Resources`,
+`Exceptions`); `F9` (when not editing), `F12`, and `Alt-F4` jump directly to
+Exports, Resources, and Exceptions, and `F2` extracts a selected resource to
+disk. PE base relocations and DOS MZ relocation spans are highlighted in Hex
+and Disassembler views.
 
 NE segment rows jump to encoded segment bytes, or the segment descriptor when
 no file data exists. LE/LX object rows show address/size/flags/page information
 and jump to their **24-byte object descriptor**, not to reconstructed code.
 Neither browser expands compressed or iterated pages or applies relocations.
-NE/LE/LX browsing is independent of automatic CPU detection; choose a decoding
-profile manually for those formats.
+NE and LE/LX files select 16- or 32-bit x86 automatically; `H` in the browser, or
+`--mz`, switches to the DOS program in front of them.
 
 i386 NLM v4 also supports automatic x86-32 detection, entry navigation and
 separate code/data boundaries. NLM runtime load bases are assigned by the loader,
@@ -90,7 +102,7 @@ copy/publish/flush failures, a symlink/nonregular backup, or a backup alias of t
 source prevent editing. The copy preserves bytes, not all file metadata; there
 is no restore command.
 
-Edits use the existing private mapping and remain pending until F9. Save writes
+Edits use the ordinary pending changes and are kept until F9. Save writes
 changed bytes and flushes them. A failed save can leave partial changes on disk;
 discard reloads disk contents and does not roll those writes back. The original
 backup remains available. See [hex editing and recovery limits](hex-editing.md#storage-conflicts-and-limits).
