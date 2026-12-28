@@ -7,6 +7,7 @@
 #include "lhiew/append_buffer.h"
 #include "lhiew/block.h"
 #include "lhiew/block_ops.h"
+#include "lhiew/disassembler.h"
 #include "lhiew/editor.h"
 #include "lhiew/file_buffer.h"
 #include "lhiew/hex_edit.h"
@@ -474,10 +475,43 @@ static void test_nop_current_instruction_without_block(void) {
     cleanup_files();
 }
 
+/* An edit can move the instruction boundaries after it, so the rows shown before the edit no
+   longer say where an instruction starts. */
+static void test_nop_after_an_edit_moved_the_boundaries(void) {
+    uint8_t code[0x80], shown[sizeof(code)];
+    memset(code, 0x90, sizeof(code));
+    open_active(code, sizeof(code));
+    global_cfg.disassembler_mode = MODE_LONG_COMPAT_64;
+    editor_change_mode(DISASSEMBLER_MODE);
+    global_cfg.cur_byte = 0x40;
+    switch_mode();
+    disassemble_block(global_cfg.cur_byte);
+    size_t first = global_cfg.disassembler_buffer[0].start_byte;
+    ASSERT(first > 1 && first < 0x40);
+    editor_dispatch_key(F3_KEY);
+    ASSERT_EQ(global_cfg.mode, HEX_MODE);
+
+    /* mov eax, imm32 right before the first row takes four bytes from the rows. */
+    ASSERT(hex_edit_set_byte(first - 1, 0xb8));
+    global_cfg.cur_byte = first + 1;
+    switch_mode();
+    editor_dispatch_key(ALT_F2);
+    ASSERT(strstr(global_cfg.statusmsg, "NOP: 5 bytes") != NULL);
+    ASSERT(file_read(0, shown, sizeof(shown)));
+    ASSERT(!memcmp(shown, code, sizeof(shown)));
+
+    /* Undo brings the instruction back, also as the one at the cursor. */
+    hex_edit_undo();
+    ASSERT_EQ(file_byte(first - 1), 0xb8);
+    editor_dispatch_key(ALT_F2);
+    ASSERT(strstr(global_cfg.statusmsg, "NOP: 5 bytes") != NULL);
+    cleanup_files();
+}
+
 static void test_nop_instruction_lengths(void) {
     /* c.li a0, 1; addi a0, a0, 0; and one byte that is no instruction */
     const uint8_t code[7] = {0x05, 0x45, 0x13, 0x05, 0x05, 0x00, 0xff};
-    uint8_t shown[sizeof(code)];
+    uint8_t shown[sizeof(code)], nop[BLOCK_OPS_NOP_MAX];
     char err[128] = {0};
     open_active(code, sizeof(code));
     global_cfg.architecture = ARCH_RISCV64;
@@ -487,6 +521,9 @@ static void test_nop_instruction_lengths(void) {
     ASSERT(!memcmp(shown, "\x01\x00\x13\x00\x00\x00\xff", sizeof(shown)));
     ASSERT(!block_ops_nop_instruction(6, 1, err, sizeof(err)));
     ASSERT_STR_EQ(err, "a NOP takes 4 bytes, but 1 are here");
+    ASSERT(!block_ops_nop_instruction(6, 0, err, sizeof(err)));
+    ASSERT_STR_EQ(err, "no instruction");
+    ASSERT_EQ(block_ops_instruction_nop(0, nop, err, sizeof(err)), (size_t)0);
     global_cfg.architecture = ARCH_UNKNOWN;
     ASSERT(!block_ops_nop_instruction(6, 1, err, sizeof(err)));
     ASSERT_STR_EQ(err, "no NOP encoding for current architecture");
@@ -1091,6 +1128,7 @@ int main(void) {
     RUN_TEST(test_fill_pattern_nop_and_random);
     RUN_TEST(test_interactive_prompts_put_get_fill);
     RUN_TEST(test_nop_current_instruction_without_block);
+    RUN_TEST(test_nop_after_an_edit_moved_the_boundaries);
     RUN_TEST(test_nop_instruction_lengths);
     RUN_TEST(test_export_formatted_hex_and_disasm_with_names);
     RUN_TEST(test_insert_zeros_and_delete_truncate);

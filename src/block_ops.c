@@ -434,6 +434,10 @@ int block_ops_fill_nop(size_t offset, size_t length,
 size_t block_ops_instruction_nop(size_t length, uint8_t out[BLOCK_OPS_NOP_MAX],
                                  char *errbuf, size_t errbuf_size) {
     static const uint8_t compressed_nop[] = {0x01, 0x00};
+    if (!length) {
+        set_error(errbuf, errbuf_size, "no instruction");
+        return 0;
+    }
     if ((global_cfg.architecture == ARCH_RISCV32 || global_cfg.architecture == ARCH_RISCV64) &&
         length == sizeof(compressed_nop))
         return copy_nop(out, BLOCK_OPS_NOP_MAX, compressed_nop, sizeof(compressed_nop));

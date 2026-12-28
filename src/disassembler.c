@@ -697,6 +697,14 @@ void disassembler_clear_cache(void) {
     }
 }
 
+void disassembler_bytes_changed(size_t offset) {
+    if (!global_cfg.disassembler_buffer)
+        return;
+    for (size_t i = 0; i < global_cfg.screenrows; ++i)
+        if (global_cfg.disassembler_buffer[i].start_byte > offset)
+            global_cfg.disassembler_buffer[i] = (disassemblerRow){0};
+}
+
 void disassembler_toggle_syntax(void) {
     global_cfg.intel_syntax = !global_cfg.intel_syntax;
     disassembler_clear_cache();

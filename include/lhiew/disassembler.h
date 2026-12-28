@@ -11,6 +11,9 @@ void disassemble_from(size_t start, int (*visit)(const disassemblerRow *row, voi
    zero past the end of the file. */
 int  disassembler_instruction_at(size_t offset, size_t *start, size_t *end);
 void disassembler_clear_cache(void);
+/* Forget where the shown instructions after offset start, because a change there can move
+   them. The earlier ones still start where they did. */
+void disassembler_bytes_changed(size_t offset);
 void disassembler_toggle_syntax(void);
 void disassembler_force_resync(size_t offset);
 int  disassembler_jump_follow(char key);
