@@ -12,7 +12,8 @@ void disassembler_toggle_syntax(void);
 void disassembler_force_resync(size_t offset);
 int  disassembler_jump_follow(char key);
 int  disassembler_jump_back(void);
+/* Name of what the operand refers to, or NULL. For an indirect branch with a target, that
+   is the pointer; the other function names the target. */
 const char *disassembler_operand_name(const disassemblerRow *row);
-/* Name of the dereferenced target of an indirect branch, or NULL if absent. */
 const char *disassembler_indirect_target_name(const disassemblerRow *row);
 void free_disassembler_buffer(void);

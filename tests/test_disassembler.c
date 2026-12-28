@@ -1413,7 +1413,8 @@ static void test_indirect_branch_rip_relative_x86_64(void) {
     ASSERT_EQ(r0->branch_target, (size_t)0x140);
     ASSERT_EQ(r0->branch_target_addr, UINT64_C(0x401040));
     ASSERT_EQ(r0->jump_key, '1');
-    ASSERT_STR_EQ(disassembler_operand_name(r0), "helper");
+    ASSERT(disassembler_operand_name(r0) == NULL);          /* The pointer has no name. */
+    ASSERT_STR_EQ(disassembler_indirect_target_name(r0), "helper");
 
     append_buffer ab = ABUF_INIT;
     draw_instruction(&ab, r0, 0x100);
@@ -1427,6 +1428,7 @@ static void test_indirect_branch_rip_relative_x86_64(void) {
     ASSERT_EQ(r1->branch_target_addr, UINT64_C(0x401044));
     ASSERT_EQ(r1->jump_key, '2');
     ASSERT(disassembler_operand_name(r1) == NULL);
+    ASSERT(disassembler_indirect_target_name(r1) == NULL);
 
     draw_instruction(&ab, r1, NO_CURSOR);
     ASSERT(strstr(ab.buffer, "-> 0x401044") != NULL);
@@ -1640,6 +1642,82 @@ static void test_indirect_branch_raw_file_and_pie_null_slot(void) {
     teardown();
 }
 
+/* Until a PE file is loaded, its import slots hold the RVAs of names. With a low image base
+   such an RVA, here 0x2080, can be taken for an address inside the file. */
+static void test_import_slots_give_no_branch_target(void) {
+    uint8_t pe[0x800];
+    build_test_pe32(pe, sizeof(pe));
+    put32_le_d(pe + 0x98 + 28, 0x1000);                 /* ImageBase */
+    const uint8_t code[] = {
+        0xff, 0x15, 0x00, 0x30, 0x00, 0x00,             /* call [0x3000], the import slot */
+        0xff, 0x15, 0x08, 0x30, 0x00, 0x00,             /* call [0x3008], a pointer */
+    };
+    memcpy(pe + 0x200, code, sizeof(code));
+    put32_le_d(pe + 0x408, 0x2010);
+    for (int rebased = 0; rebased < 2; ++rebased) {
+        ASSERT(open_pe(pe, sizeof(pe), 120));
+        if (rebased) {
+            global_cfg.has_rebase = 1;
+            global_cfg.rebase_delta = 0x500000;
+            disassembler_clear_cache();
+            ASSERT_EQ(disassemble_block(0x200), EXIT_SUCCESS);
+        }
+        const disassemblerRow *rows = global_cfg.disassembler_buffer;
+        ASSERT(!rebased || rows[0].address == 0x502000);
+        ASSERT(!rows[0].has_branch_target && !rows[0].jump_key);
+        ASSERT(disassembler_operand_name(&rows[0]) != NULL);
+        ASSERT(rows[1].has_branch_target && rows[1].branch_is_indirect);
+        ASSERT_EQ(rows[1].branch_target, (size_t)0x210);
+        close_pe();
+    }
+}
+
+/* A row shows the whole target address or none of it, always the key, and a comment before
+   names. The instruction itself comes first in a narrow window. */
+static void test_indirect_branch_row_keeps_comment_and_key(void) {
+    static const char text[] = "call *0x00000020", address[] = " -> 0x30";
+    static const char note[] = " ; map the shared section";
+    uint8_t raw[0x40] = {0xff, 0x15, 0x20};
+    raw[0x20] = 0x30;
+    append_buffer ab = ABUF_INIT;
+    for (int names = 0; names < 4; ++names) {
+        for (size_t columns = 24; columns <= 200; ++columns) {
+            setup_with_bytes(raw, sizeof(raw));
+            global_cfg.screencols = columns;
+            global_cfg.disassembler_mode = MODE_LONG_COMPAT_32;
+            ASSERT_EQ(disassemble_block(0), EXIT_SUCCESS);
+            if (names & 1)
+                ASSERT(names_set_symbol(0x20, "pointer_to_the_function"));
+            if (names & 2)
+                ASSERT(names_set_symbol(0x30, "function_that_maps"));
+            ASSERT(names_set_comment(0, note + 3));
+            draw_instruction(&ab, &global_cfg.disassembler_buffer[0], 0);
+            ASSERT(ab.len <= columns + 32);             /* The escapes of the cursor row. */
+            append_to_buffer(&ab, "", 1);
+            ASSERT(strstr(ab.buffer, " [1]") != NULL);
+            const char *start = strstr(ab.buffer, text), *arrow = strstr(ab.buffer, " ->");
+            size_t cells = columns - 10 - (columns >= 10 + 56 ? 32 : 0) - 4;
+            size_t used = sizeof(text) - 1 + sizeof(address) - 1;
+            if (cells > sizeof(text) - 1)
+                ASSERT(start != NULL);
+            ASSERT_EQ(arrow != NULL, cells >= used);
+            if (arrow)
+                ASSERT(!strncmp(arrow, address, sizeof(address) - 1));
+            if (cells >= used + sizeof(note) - 1)
+                ASSERT(strstr(ab.buffer, note) != NULL);
+            else if (cells > used + 4)
+                ASSERT(strstr(ab.buffer, " ; ") != NULL);
+            if (columns == 200) {
+                ASSERT_EQ(strstr(ab.buffer, " <pointer_to_the_function> -> 0x30") != NULL, names & 1);
+                ASSERT_EQ(strstr(ab.buffer, " -> 0x30 <function_that_maps>") != NULL, names >> 1);
+            }
+            free_append_buffer(&ab);
+            names_clear();
+            teardown();
+        }
+    }
+}
+
 static void test_indirect_branch_pending_hex_edit(void) {
     uint8_t raw[0x40];
     memset(raw, 0x90, sizeof(raw));
@@ -1723,6 +1801,8 @@ int main(void) {
     RUN_TEST(test_indirect_branch_rip_relative_x86_64);
     RUN_TEST(test_indirect_branch_x86_32_absolute_and_guards);
     RUN_TEST(test_indirect_branch_raw_file_and_pie_null_slot);
+    RUN_TEST(test_import_slots_give_no_branch_target);
+    RUN_TEST(test_indirect_branch_row_keeps_comment_and_key);
     RUN_TEST(test_indirect_branch_pending_hex_edit);
     TEST_REPORT();
 }

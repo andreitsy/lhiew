@@ -1167,6 +1167,21 @@ static int detect_nlm(byteSource *file, binaryInfo *info) {
     return 1;
 }
 
+/* An x86 COFF object file. It has no signature, so check every header field that is bounded.
+   It stays a raw file, whose pointers are placeholders. */
+static int is_coff_object(byteSource *file) {
+    uint8_t header[20];
+    if (!read_head(file, 0, header, sizeof(header)) || file->size < sizeof(header))
+        return 0;
+    unsigned machine = read_u16(header, 0), sections = read_u16(header + 2, 0);
+    uint32_t symbols = read_u32(header + 8, 0), symbol_count = read_u32(header + 12, 0);
+    return (machine == 0x14c || machine == 0x8664) && sections &&
+           !read_u16(header + 16, 0) &&             /* An image has an optional header, */
+           !(read_u16(header + 18, 0) & 2) &&       /* and says that it can run. */
+           table_span(file->size, sizeof(header), sections, 40, 40) &&
+           (!symbol_count || table_span(file->size, symbols, symbol_count, 18, 18));
+}
+
 void binary_detect_with_options(byteSource *file, int prefer_mz, binaryInfo *info) {
     if (!info) return;
     memset(info, 0, sizeof(*info));
@@ -1192,6 +1207,8 @@ void binary_detect_with_options(byteSource *file, int prefer_mz, binaryInfo *inf
         else if (magic == 0xcafebabe || magic == 0xcafebabf || magic == 0xbebafeca || magic == 0xbfbafeca)
             valid = detect_fat(file, info, magic);
     }
+    if (valid && info->format == BINARY_FORMAT_RAW)
+        info->is_object = is_coff_object(file);
     if (!valid) {
         info->status = BINARY_MALFORMED;
         info->architecture.id = ARCH_UNKNOWN;

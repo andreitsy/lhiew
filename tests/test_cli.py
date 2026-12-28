@@ -21,7 +21,7 @@ import tempfile
 import unittest
 import zipfile
 
-from import_fixtures import all_fixtures, pe_fixture
+from import_fixtures import all_fixtures, nlm_fixture, pe_fixture
 from test_terminal_resize import Viewer
 
 
@@ -2286,7 +2286,8 @@ class OperandNameTests(CliTestCase):
         path = self.file(elf)
         for base in ((), ("--base", "0x10000000")):
             with self.subTest(base=base):
-                self.assertEqual(self.names(elf, *base), ["slot"])
+                row = self.json("disasm", path, "--offset", hex(CODE), "--count", 1, *base)["rows"][0]
+                self.assertEqual((row["pointer_name"], row["target_name"]), ("slot", "f"))
                 self.assertEqual(self.references(elf, CODE + 0x1c, *base), [("0x100", "CALL")])
                 self.assertEqual(self.references(elf, CODE + 0x10, *base), [("0x11c", "PTR")])
                 row = self.json("offtbl", path, "--offset", "0x11c", "--count", 1, *base)["rows"][0]
@@ -2336,12 +2337,15 @@ class OperandNameTests(CliTestCase):
         self.assertEqual(rows[0]["target_address"], "0x401040")
         self.assertEqual(rows[0]["target_offset"], hex(CODE + 0x40))
         self.assertEqual(rows[0]["target_name"], "target_fn")
+        self.assertNotIn("pointer_name", rows[0])
         self.assertEqual(rows[1]["target_address"], "0x401040")
         self.assertEqual(rows[1]["target_offset"], hex(CODE + 0x40))
-        self.assertEqual(rows[1]["target_name"], "slot_var")
+        self.assertEqual(rows[1]["target_name"], "target_fn")
+        self.assertEqual(rows[1]["pointer_name"], "slot_var")
         self.assertNotIn("target_address", rows[2])
         self.assertNotIn("target_offset", rows[2])
         self.assertNotIn("target_name", rows[2])
+        self.assertNotIn("pointer_name", rows[2])
 
         # Interactive viewer: jump key '1' follows the indirect call and '0' returns.
         with Viewer(self.binary, path, 110, 24) as viewer:
@@ -2356,6 +2360,40 @@ class OperandNameTests(CliTestCase):
             viewer.expect(lambda f: "Returned to 100" in f.lines[-1],
                           "0 returned to indirect caller at 0x100")
             viewer.quit()
+
+
+    def test_pointers_that_are_not_final_have_no_target(self):
+        call = b"\xff\x15"
+        nlm = bytearray(nlm_fixture().data)
+        nlm[256:262] = call + struct.pack("<I", 0x110)
+        struct.pack_into("<I", nlm, 0x110, 0x118)
+        struct.pack_into("<I", nlm, 110, 0)               # The entry point, at the call.
+        coff = bytearray(0x40000)
+        struct.pack_into("<HHIIIHH", coff, 0, 0x14c, 3, 0x200, 0x30000, 2, 0, 0)
+        coff[0x100:0x10c] = call + bytes(4) + call + struct.pack("<I", 4)
+        for name, data, count in (("module.nlm", nlm, 1), ("object.obj", coff, 2)):
+            with self.subTest(name=name):
+                rows = self.json("disasm", self.file(data, name), "--offset", "0x100",
+                                 "--count", count)["rows"]
+                self.assertEqual([row["bytes"][:4] for row in rows], ["ff15"] * count)
+                self.assertFalse([row for row in rows if "target_address" in row])
+        # The same calls in a file that is no object file, except through address zero.
+        struct.pack_into("<H", coff, 18, 2)
+        rows = self.json("disasm", self.file(coff), "--offset", "0x100", "--count", 2)["rows"]
+        self.assertEqual([row.get("target_address") for row in rows], [None, "0x200"])
+
+    def test_references_through_gs(self):
+        # mov %gs:0x78(%rip), %rax and call *%gs:0x69(%rip), as for Linux per-CPU data.
+        code = bytearray(0x90)
+        code[0:8] = bytes.fromhex("65488b05") + struct.pack("<i", 0x78)
+        code[0x10:0x17] = bytes.fromhex("65ff15") + struct.pack("<i", 0x80 - 0x17)
+        struct.pack_into("<Q", code, 0x80, 0x401040)
+        path = self.file(symbol_elf(62, code, [("percpu", GLOBAL | 1, 0x401080)]), "gs.elf")
+        rows = self.json("xrefs", path, "--offset", hex(CODE + 0x80))["rows"]
+        self.assertEqual([row["offset"] for row in rows], [hex(CODE), hex(CODE + 0x10)])
+        row = self.json("disasm", path, "--offset", hex(CODE + 0x10), "--count", 1)["rows"][0]
+        self.assertNotIn("target_address", row)
+        self.assertEqual(row["target_name"], "percpu")
 
 
 def main():

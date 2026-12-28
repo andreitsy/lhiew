@@ -214,64 +214,71 @@ void draw_row_hex(size_t y, append_buffer *ab) {
 /* Cells that a long comment leaves for the name of an operand. */
 #define OPERAND_NAME_CELLS_MIN 16
 
-static void append_shortened_name(char *line, size_t *length, const char *operand,
-                                  size_t width, size_t reserved) {
-    char name[256 + 4];
-    int printed = snprintf(name, sizeof(name), " <%.255s>", operand);
-    size_t name_length = printed > 0 ? (size_t)printed : 0;
-    size_t others = *length + reserved;
-    size_t room = width > others ? width - others : 0;
-    if (room < OPERAND_NAME_CELLS_MIN)
-        room = OPERAND_NAME_CELLS_MIN;
-    if (name_length > room) {
-        memcpy(name + room - 2, "~>", 2);
-        name_length = room;
-    }
-    memcpy(line + *length, name, name_length);
-    *length += name_length;
+/* Fewer cells than this do not show enough of a name. */
+#define SHORT_NAME_CELLS_MIN 8
+
+/* The cells of " <name>" in room, or zero if it has to be left out. */
+static size_t name_cells(const char *name, size_t room) {
+    size_t full = name ? strnlen(name, 255) + 3 : 0;
+    if (full <= room)
+        return full;
+    return room < SHORT_NAME_CELLS_MIN ? 0 : room;
 }
 
-/* Draw an instruction with its label, operand name, jump tag and comment, any of which
-   can be missing. The tag is the key that follows the branch, so it always shows; the
+static size_t append_name(char *line, size_t length, const char *name, size_t cells) {
+    if (!cells)
+        return length;
+    char text[256 + 4];
+    snprintf(text, sizeof(text), " <%.255s>", name);
+    if (cells < strlen(text))
+        memcpy(text + cells - 2, "~>", 2);
+    memcpy(line + length, text, cells);
+    return length + cells;
+}
+
+/* Draw an instruction with its label, operand name, target, jump tag and comment, any of
+   which can be missing. The tag is the key that follows the branch, so it always shows; a
    name, which can be very long, gives way to it and to the comment. */
 static void append_instruction(append_buffer *ab, const disassemblerRow *row,
                                const char *label, const char *operand,
-                               const char *indirect_name, const char *tag,
+                               const char *target_name, const char *tag,
                                const char *comment, size_t available) {
-    char line[NAMES_INPUT_MAX + DISASSEMBLED_BUFFER_SIZE + 32 + 256 * 2 + 32];
+    char line[NAMES_INPUT_MAX + DISASSEMBLED_BUFFER_SIZE + 32 + 2 * 260];
     char note[NAMES_INPUT_MAX + 8];
-    char target[32] = "";
     size_t tag_length = strlen(tag);
     if (available <= tag_length + 1)
         tag_length = 0;
     size_t width = available - tag_length;
     int printed = comment ? snprintf(note, sizeof(note), " ; %.*s", NAMES_INPUT_MAX, comment) : 0;
     size_t note_length = printed > 0 ? (size_t)printed : 0;
-    size_t target_length = 0;
-    if (row->has_branch_target && row->branch_is_indirect) {
-        printed = snprintf(target, sizeof(target), " -> 0x%" PRIx64, row->branch_target_addr);
-        target_length = printed > 0 ? (size_t)printed : 0;
-    }
     printed = snprintf(line, sizeof(line), "%.*s%s%.*s", NAMES_INPUT_MAX, label ? label : "",
                        label ? ": " : "", DISASSEMBLED_BUFFER_SIZE, row->diss_str);
     size_t length = printed > 0 ? (size_t)printed : 0;
+    size_t left = width > length ? width - length : 0;
+    char target[32];
+    size_t target_length = 0;
+    if (row->has_branch_target && row->branch_is_indirect) {
+        printed = snprintf(target, sizeof(target), " -> 0x%" PRIx64, row->branch_target_addr);
+        /* Part of an address would be a wrong one. */
+        if (printed > 0 && (size_t)printed <= left)
+            target_length = (size_t)printed;
+    }
+    left -= target_length;
+    size_t room = left > note_length ? left - note_length : 0;
     if (target_length) {
-        int slot_is_named = operand && operand != indirect_name;
-        if (slot_is_named) {
-            size_t extra = target_length + note_length +
-                           (indirect_name ? OPERAND_NAME_CELLS_MIN : 0);
-            append_shortened_name(line, &length, operand, width, extra);
-        }
+        /* The address already says where the branch goes, so names get only what is left. */
+        size_t target_cells = name_cells(target_name, room);
+        length = append_name(line, length, operand, name_cells(operand, room - target_cells));
         memcpy(line + length, target, target_length);
-        length += target_length;
-        if (indirect_name)
-            append_shortened_name(line, &length, indirect_name, width, note_length);
-    } else if (operand) {
-        append_shortened_name(line, &length, operand, width, note_length);
+        length = append_name(line, length + target_length, target_name, target_cells);
+    } else {
+        if (room < OPERAND_NAME_CELLS_MIN)
+            room = OPERAND_NAME_CELLS_MIN;
+        length = append_name(line, length, operand, name_cells(operand, room));
     }
     append_clipped(ab, line, length, width, 1);
     append_to_buffer(ab, tag, tag_length);
-    if (length < width)
+    if (note_length && length < width)
         append_clipped(ab, note, note_length, width - length, 1);
 }
 

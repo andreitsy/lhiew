@@ -807,13 +807,17 @@ int executable_range_has_fixup(size_t start, size_t end) {
 
 /* --- Sorted executable symbol table (imports, exports, symbols) --- */
 
+/* The priority of a symbol is that of its table times SYMBOL_RANKS, plus its rank there. */
+#define SYMBOL_RANKS 16
+#define SYMBOL_TABLE_IMPORT 4
+
 static int extract_symbol_name(const executableRow *row, char *out, size_t out_size,
                                uint8_t *priority) {
     if (!row || !row->has_address ||
         (row->kind != EXE_IMPORT && row->kind != EXE_EXPORT))
         return 0;
     const char *s = row->label;
-    uint8_t prio = row->kind == EXE_EXPORT ? 3 : 4;
+    uint8_t prio = row->kind == EXE_EXPORT ? 3 : SYMBOL_TABLE_IMPORT;
     if (strncmp(s, "[symtab] ", 9) == 0) {
         s += 9;
         prio = 2;
@@ -906,7 +910,7 @@ int executable_collect_symbols(const executableInfo *info, executableSymbols *sy
         executableSymbol symbol = {
             .address = row->address,
             .name = strdup(name),
-            .priority = (uint8_t)(table * 16 + row->name_rank),
+            .priority = (uint8_t)(table * SYMBOL_RANKS + row->name_rank),
             .order = i,
         };
         if (!symbol.name || !exe_symbols_add(symbols, symbol)) {
@@ -972,6 +976,14 @@ static int load_active_symbols(void) {
 
 const char *executable_symbol_at(uint64_t address) {
     return load_active_symbols() ? executable_symbols_find(&active_symbols, address) : NULL;
+}
+
+int executable_is_import_slot(uint64_t address) {
+    if (!load_active_symbols())
+        return 0;
+    size_t found = symbols_lower_bound(&active_symbols, address);
+    return found < active_symbols.count && active_symbols.items[found].address == address &&
+           active_symbols.items[found].priority / SYMBOL_RANKS == SYMBOL_TABLE_IMPORT;
 }
 
 int executable_relocation_name(size_t start, size_t end, const char **name) {
