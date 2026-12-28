@@ -7,6 +7,10 @@ int  disassemble_block(size_t cur_byte);
    row and returns zero to stop; the listing also stops at the end of the file. */
 void disassemble_from(size_t start, int (*visit)(const disassemblerRow *row, void *context),
                       void *context);
+/* The same for a search through a file, which is faster: a branch through a pointer gets no
+   target, because the pointer is not read. */
+void disassemble_scan(size_t start, int (*visit)(const disassemblerRow *row, void *context),
+                      void *context);
 /* Bounds of the instruction that the code view shows at offset, end exclusive. Returns
    zero past the end of the file. */
 int  disassembler_instruction_at(size_t offset, size_t *start, size_t *end);
@@ -18,5 +22,8 @@ void disassembler_toggle_syntax(void);
 void disassembler_force_resync(size_t offset);
 int  disassembler_jump_follow(char key);
 int  disassembler_jump_back(void);
+/* Name of what the operand refers to, or NULL. For an indirect branch with a target, that
+   is the pointer; the other function names the target. */
 const char *disassembler_operand_name(const disassemblerRow *row);
+const char *disassembler_indirect_target_name(const disassemblerRow *row);
 void free_disassembler_buffer(void);

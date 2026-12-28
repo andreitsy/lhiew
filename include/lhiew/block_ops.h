@@ -98,6 +98,10 @@ int block_ops_fill_random(size_t offset, size_t length,
 int block_ops_export_formatted(size_t start, size_t end, editorMode mode,
                                const char *output_path);
 
+/* Copy the same rows to the clipboard. Rows of more than CLIPBOARD_MAX_BYTES together
+   are refused, not cut. Sets global_cfg.statusmsg. Returns 1 on success, 0 on error. */
+int block_ops_copy_formatted(size_t start, size_t end, editorMode mode);
+
 /* Check whether the currently open regular file can undergo a structural rewrite
    (open regular file, no pending unsaved hex edits, writable, unchanged since open)
    without creating a backup or modifying disk state. Sets statusmsg on failure. */

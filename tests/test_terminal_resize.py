@@ -508,6 +508,34 @@ class TerminalResizeTests(unittest.TestCase):
                     viewer.expect_mode("asm", 7, 257, operand="32")
                     viewer.quit()
 
+    def test_view_menu(self):
+        path = Path(__file__).with_name("architecture_fixtures") / "elf_x86_64_branch.bin"
+        size = path.stat().st_size
+        f4 = b"\x1bOS"
+        with Viewer(self.binary, path, 80, 24) as viewer:
+            viewer.expect_mode("text", 0, size)
+            viewer.press(f4)
+            menu = viewer.expect(lambda frame: frame.lines[0].startswith("View"), "view menu")
+            self.assertEqual([line.rstrip() for line in menu.lines[1:5]],
+                             [">* 1 Text", "   2 Hex", "   3 Assembly", ""])
+            viewer.press(b"jj")
+            viewer.expect(lambda frame: frame.lines[3].startswith(">  3 Assembly"), "third choice")
+            viewer.press(b"\x1b")
+            viewer.expect_mode("text", 0, size)
+            viewer.press(f4 + b"\x1b[B\r")
+            viewer.expect_mode("hex", 0, size)
+            # The file opens at offset zero, from where assembly goes to the entry point.
+            viewer.press(f4 + b"3")
+            viewer.expect_mode("asm", 0x100, size)
+            # F4 twice is the next view, and choosing the current view moves nothing.
+            viewer.press(f4 + f4)
+            viewer.expect_mode("text", 0x100, size)
+            viewer.press(f4 + b"3" + b"g0\r")
+            viewer.expect_mode("asm", 0, size)
+            viewer.press(f4 + b"3" + b"l")
+            viewer.expect_mode("asm", 1, size)
+            viewer.quit()
+
     def test_architecture_menu_apply_and_return_to_auto(self):
         with Viewer(self.binary, self.fixture, 80, 24) as viewer:
             viewer.expect_mode("text", 0, 257)
