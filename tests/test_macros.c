@@ -679,9 +679,10 @@ static void test_terminal_key_decoding_and_playback_interrupt(void) {
     ASSERT_EQ(read_sequence_from_pipe("\x1b[11;3~", 7), ALT_F1);
     ASSERT_EQ(read_sequence_from_pipe("\x1bO3P", 5), ALT_F1);
 
-    /* F11 (explicit 23;1~) while preserving 23~ as Shift-F1 */
+    /* F11 (23~ and 23;1~) while preserving Shift-F1 (1;2P / 11;2~ / O2P) */
     ASSERT_EQ(read_sequence_from_pipe("\x1b[23;1~", 7), F11_KEY);
-    ASSERT_EQ(read_sequence_from_pipe("\x1b[23~", 5), SHIFT_F1);
+    ASSERT_EQ(read_sequence_from_pipe("\x1b[23~", 5), F11_KEY);
+    ASSERT_EQ(read_sequence_from_pipe("\x1b[1;2P", 6), SHIFT_F1);
 
     /* Playback reads queued keys through editor_read_key() when stdin has no interrupt. */
     const int keys[] = {ARROW_RIGHT, ARROW_DOWN};
