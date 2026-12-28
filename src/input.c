@@ -10,6 +10,7 @@
 #include "lhiew/calc.h"
 #include "lhiew/color_markers.h"
 #include "lhiew/config.h"
+#include "lhiew/device.h"
 #include "lhiew/disassembler.h"
 #include "lhiew/editor.h"
 #include "lhiew/executable_browser.h"
@@ -313,6 +314,7 @@ static void leave_editor(int quit) {
     global_cfg.color_picker = 0;
     global_cfg.block_ops_prompt = 0;
     global_cfg.names_prompt = 0;
+    global_cfg.device_write_prompt = 0;
     if (global_cfg.strings_browser)
         strings_browser_close();
     if (global_cfg.names_browser)
@@ -321,6 +323,8 @@ static void leave_editor(int quit) {
         macros_manager_close();
     if (global_cfg.plugin_menu)
         plugin_menu_close();
+    if (global_cfg.device_menu)
+        device_menu_close();
     if (global_cfg.refer_browser)
         analysis_refer_close();
     if (global_cfg.editing && hex_edit_dirty_count()) {
@@ -697,6 +701,14 @@ static void dispatch_key_internal(int c, int from_macro) {
         plugin_menu_keypress(c);
         return;
     }
+    if (global_cfg.device_write_prompt) {
+        device_write_prompt_keypress(c);
+        return;
+    }
+    if (global_cfg.device_menu) {
+        device_menu_keypress(c);
+        return;
+    }
     if (global_cfg.refer_browser) {
         analysis_refer_keypress(c);
         return;
@@ -765,8 +777,15 @@ static void dispatch_key_internal(int c, int from_macro) {
                 global_cfg.text_col_offset += TEXT_HSCROLL_STEP;
             }
             break;
+        case ALT_F3:
+            device_menu_open();
+            break;
         case F3_KEY: {
             int from_disasm = (global_cfg.mode == DISASSEMBLER_MODE);
+            if (global_cfg.is_block_device && !global_cfg.device_write_confirmed) {
+                device_write_prompt_open(from_disasm);
+                break;
+            }
             if (hex_edit_begin()) {
                 global_cfg.edit_ascii = 0;
                 global_cfg.edit_nibble = 0;

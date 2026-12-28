@@ -53,6 +53,7 @@ static const keyNameEntry special_key_table[] = {
     {CTRL_F2,      "Ctrl-F2"},
     {ALT_F2,       "Alt-F2"},
     {F3_KEY,       "F3"},
+    {ALT_F3,       "Alt-F3"},
     {F4_KEY,       "F4"},
     {F5_KEY,       "F5"},
     {CTRL_F5,      "Ctrl-F5"},

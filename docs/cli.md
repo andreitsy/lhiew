@@ -63,6 +63,7 @@ same edits.
 | Transform bytes with Crypt VM or XOR | `crypt --program`, `crypt --script`, `crypt --xor` |
 | Try an edit, then discard it: `d` | `--dry-run` |
 | Calculator: `Alt-=`, `=` | `calc --expr` |
+| Block device picker: `Alt-F3` | `devices` |
 | External `.so` plugins: `F11` (and `hemkeys.ini`) | `plugin --module PATH` |
 
 ## Offsets and long listings
@@ -104,6 +105,7 @@ there may be no further match from `next_offset` on.
 | `replace` | `before` and `after` rows, `matches`, `changed` bytes, `saved` |
 | `extract` | `offset`, `count`, `output`, `dest_offset` (`0x...` or `"append"`), `written` |
 | `calc` | `hex`, `unsigned`, `signed`, `octal`, `binary` |
+| `devices` | `devices`, each with `name`, `path`, `major`, `minor`, `blocks`, `size`, `human_size`, `type` (`disk` or `partition`) |
 | `plugin` | `plugin`, `code`, `status`, `changed`, `saved`, `reloaded`, `offset` |
 
 - `bytes` is exact. `text` is what the viewer draws, with `.`, `@` or `?` for

@@ -9,6 +9,7 @@
 #include "lhiew/bookmarks.h"
 #include "lhiew/calc.h"
 #include "lhiew/color_markers.h"
+#include "lhiew/device.h"
 #include "lhiew/disassembler.h"
 #include "lhiew/editor.h"
 #include "lhiew/executable.h"
@@ -588,6 +589,11 @@ void editor_draw_status_bar(append_buffer *ab) {
         if (len + xlat_len <= width && len + xlat_len < sizeof(status))
             memcpy(status + len, xlat_buf, xlat_len + 1);
     }
+    if (global_cfg.is_block_device) {
+        size_t len = strlen(status);
+        if (len + 4 <= width && len + 4 < sizeof(status))
+            memcpy(status + len, " DEV", 5);
+    }
     size_t status_len = strlen(status);
     char macro_ind = macros_status_indicator();
     if (macro_ind && status_len + 4 + 4 <= width &&
@@ -657,6 +663,10 @@ void editor_draw_message_bar(append_buffer *ab) {
         message = macros_message();
     } else if (global_cfg.plugin_menu && expired) {
         message = plugin_menu_message();
+    } else if (global_cfg.device_write_prompt && expired) {
+        message = device_write_prompt_message();
+    } else if (global_cfg.device_menu && expired) {
+        message = device_menu_message();
     } else if (global_cfg.refer_browser && expired) {
         message = analysis_refer_message();
     } else if (global_cfg.architecture_menu) {
@@ -765,6 +775,10 @@ void editor_draw_screen(append_buffer *ab) {
         macros_draw(ab);
     } else if (global_cfg.plugin_menu) {
         plugin_menu_draw(ab);
+    } else if (global_cfg.device_write_prompt) {
+        device_write_prompt_draw(ab);
+    } else if (global_cfg.device_menu) {
+        device_menu_draw(ab);
     } else if (global_cfg.refer_browser) {
         analysis_refer_draw(ab);
     } else if (global_cfg.architecture_menu) {
@@ -814,7 +828,8 @@ void editor_draw_screen(append_buffer *ab) {
         append_to_buffer(ab, "\x1b[?25h", 6);
     } else if ((global_cfg.executable_browser || global_cfg.strings_browser ||
                 global_cfg.names_browser || global_cfg.macro_manager ||
-                global_cfg.plugin_menu || global_cfg.refer_browser) &&
+                global_cfg.plugin_menu || global_cfg.device_menu ||
+                global_cfg.device_write_prompt || global_cfg.refer_browser) &&
                !global_cfg.edit_exit_prompt) {
         append_position(ab, 1, 1);
     } else if (global_cfg.editing && global_cfg.mode == HEX_MODE &&

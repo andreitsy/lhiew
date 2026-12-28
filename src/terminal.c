@@ -252,6 +252,8 @@ int editor_read_key(void) {
             (introducer == 'O' && !strcmp(seq, "3Q"))) return ALT_F2;
         if ((introducer == 'O' && !strcmp(seq, "R")) ||
             (introducer == '[' && !strcmp(seq, "13~"))) return F3_KEY;
+        if ((introducer == '[' && (!strcmp(seq, "1;3R") || !strcmp(seq, "13;3~"))) ||
+            (introducer == 'O' && !strcmp(seq, "3R"))) return ALT_F3;
         if ((introducer == 'O' && !strcmp(seq, "S")) ||
             (introducer == '[' && !strcmp(seq, "14~"))) return F4_KEY;
         if ((introducer == '[' && (!strcmp(seq, "1;3S") || !strcmp(seq, "14;3~"))) ||

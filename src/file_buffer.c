@@ -18,6 +18,10 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <linux/fs.h>
+#include <sys/ioctl.h>
+#endif
 
 /* The test build injects read failures. */
 #ifndef FILE_PREAD
@@ -47,26 +51,57 @@ static size_t bad_sector = SIZE_MAX;
 static int read_error;           /* errno of the first failed read, or zero. */
 static size_t read_error_offset;
 
-static int file_size(const struct stat *st, size_t *size) {
-    if (!S_ISREG(st->st_mode)) {
-        errno = EINVAL;
-        return 0;
+static int file_size(int fd, const struct stat *st, size_t *size, int *is_block) {
+    if (S_ISREG(st->st_mode)) {
+        if (st->st_size < 0 || (uintmax_t)st->st_size > SIZE_MAX) {
+            errno = EOVERFLOW;
+            return 0;
+        }
+        *size = (size_t)st->st_size;
+        if (is_block)
+            *is_block = 0;
+        return 1;
     }
-    if (st->st_size < 0 || (uintmax_t)st->st_size > SIZE_MAX) {
-        errno = EOVERFLOW;
-        return 0;
+#if defined(__linux__) && defined(BLKGETSIZE64)
+    if (S_ISBLK(st->st_mode)) {
+        if (fd < 0) {
+            errno = EBADF;
+            return 0;
+        }
+        uint64_t bytes = 0;
+        if (ioctl(fd, BLKGETSIZE64, &bytes) != 0)
+            return 0;
+        if (bytes > (uint64_t)SIZE_MAX) {
+            errno = EOVERFLOW;
+            return 0;
+        }
+        *size = (size_t)bytes;
+        if (is_block)
+            *is_block = 1;
+        return 1;
     }
-    *size = (size_t)st->st_size;
-    return 1;
+#else
+    (void)fd;
+#endif
+    errno = EINVAL;
+    return 0;
 }
 
-static int stream_size(FILE *stream, size_t *size) {
+int file_fd_size(int fd, size_t *size, int *is_block) {
     struct stat st;
+    if (fd < 0 || !size) {
+        errno = fd < 0 ? EBADF : EINVAL;
+        return 0;
+    }
+    return fstat(fd, &st) == 0 && file_size(fd, &st, size, is_block);
+}
+
+static int stream_size(FILE *stream, size_t *size, int *is_block) {
     if (!stream) {
         errno = EBADF;
         return 0;
     }
-    return fstat(fileno(stream), &st) == 0 && file_size(&st, size);
+    return file_fd_size(fileno(stream), size, is_block);
 }
 
 void file_refresh(void) {
@@ -189,9 +224,11 @@ byteSource file_source(void) {
 
 int reload_file_in_editor(void) {
     size_t size;
-    if (!stream_size(global_cfg.fp, &size))
+    int is_block = 0;
+    if (!stream_size(global_cfg.fp, &size, &is_block))
         return 0;
     global_cfg.num_bytes = size;
+    global_cfg.is_block_device = is_block;
     global_cfg.binary_detected = 0;
     file_refresh();
     executable_fixups_refresh();
@@ -200,13 +237,24 @@ int reload_file_in_editor(void) {
 
 int open_file(const char *filename) {
     struct stat st;
-    size_t size;
-    /* Opening a FIFO would wait for a writer, so refuse it beforehand. */
-    if (stat(filename, &st) != 0 || !file_size(&st, &size))
+    size_t size = 0;
+    int is_block = 0;
+    /* Opening a FIFO would wait for a writer, so refuse non-regular/non-block beforehand. */
+    if (stat(filename, &st) != 0)
+        return 0;
+    if (!S_ISREG(st.st_mode)
+#if defined(__linux__) && defined(BLKGETSIZE64)
+        && !S_ISBLK(st.st_mode)
+#endif
+    ) {
+        errno = EINVAL;
+        return 0;
+    }
+    if (S_ISREG(st.st_mode) && !file_size(-1, &st, &size, &is_block))
         return 0;
     char *name = strdup(filename);
     FILE *stream = name ? fopen(filename, "rb") : NULL;
-    if (!stream || !stream_size(stream, &size)) {
+    if (!stream || !stream_size(stream, &size, &is_block)) {
         int error = errno;
         if (stream)
             fclose(stream);
@@ -220,14 +268,19 @@ int open_file(const char *filename) {
     global_cfg.filename = name;
     global_cfg.fp = stream;
     global_cfg.num_bytes = size;
+    global_cfg.is_block_device = is_block;
+    global_cfg.device_write_confirmed = 0;
+    global_cfg.device_write_prompt = 0;
     global_cfg.disasm_sync_active = 0;
     global_cfg.jump_stack_count = 0;
     block_clear();
     bookmarks_clear_all();
     color_markers_clear();
-    color_markers_load(NULL);
     names_clear();
-    names_load_file(NULL);
+    if (!is_block) {
+        color_markers_load(NULL);
+        names_load_file(NULL);
+    }
     addressing_reset_file_state();
     analysis_reset_file_state();
     file_refresh();
@@ -241,5 +294,5 @@ int open_file(const char *filename) {
 
 void open_file_to_view(const char *filename) {
     if (!open_file(filename))
-        die_safely(errno == EINVAL ? "Not a regular file" : filename);
+        die_safely(errno == EINVAL ? "Not a regular file or block device" : filename);
 }

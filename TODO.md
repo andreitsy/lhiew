@@ -33,9 +33,8 @@ LHiew reads the opened regular file (`S_ISREG`) with `pread` through a fixed num
 - [x] **Windowed / chunked file I/O beyond virtual address space**
   - *Done:* Viewing, searching, parsing and editing go through `file_buffer`; pending edits are records laid over what is read. See [docs/hex-editing.md](docs/hex-editing.md#storage-conflicts-and-limits).
   - *Remaining limit:* Offsets are `size_t`, so a 32-bit build still refuses files of 4 GiB and more.
-- [ ] **Physical and logical drive viewing & editing (`Alt-F3` Device menu)**
-  - *Gap:* `file_size()` in `src/file_buffer.c` rejects non-regular files (`!S_ISREG(st->st_mode)`), preventing inspection of `/dev/sdX`, `/dev/nvme*`, `/dev/loop*`, or logical partitions.
-  - *Requirement:* Support `S_ISBLK` block devices on Linux using `ioctl(fd, BLKGETSIZE64, &bytes)` and aligned `pread`/`pwrite` or windowed mappings. Provide a Linux device picker (`Alt-F3`, enumerating `/sys/block` / `/proc/partitions` when permitted). Define explicit safety semantics for writable devices (full-disk `<dev>.backup` is infeasible; require explicit user confirmation and journaled undo/rollback records for modified sectors instead).
+- [x] **Physical and logical drive viewing & editing (`Alt-F3` Device menu)**
+  - *Done:* Extended `file_size()` in `src/file_buffer.c` to accept Linux `S_ISBLK` block devices via `ioctl(fd, BLKGETSIZE64, &bytes)` while continuing to reject FIFOs, sockets, directories, and character devices (`EINVAL`). Added `include/lhiew/device.h` and `src/device.c` with `/proc/partitions` parsing (`device_list_parse_partitions`, `device_enumerate`), the interactive `Alt-F3` Device menu, `lhiew devices [--json]`, explicit write-confirmation gating (`device_write_confirmed` + interactive `F3` warning prompt), and atomic checksummed rollback journals written before modifying block-device bytes (preserving the mandatory `<filename>.backup` precondition for regular files).
 - [x] **Readable 64-bit offset formatting (`high32'low32`)**
   - *Done:* Files above 4 GiB format 64-bit offsets as `high'low32` (always in the status bar; in the left gutter when terminal width is > 89 columns, falling back to low 32 bits on narrower terminals). Files <= 4 GiB keep 8-digit hexadecimal offsets.
 

@@ -601,7 +601,7 @@ int config_apply_startup(const viewerStartupOptions *opts,
             strcmp(global_cfg.filename, opts->file_path) != 0) {
             if (!open_file(opts->file_path)) {
                 set_error(error, error_size, "cannot open '%s': %s", opts->file_path,
-                          errno == EINVAL ? "Not a regular file" : strerror(errno));
+                          errno == EINVAL ? "Not a regular file or block device" : strerror(errno));
                 return 0;
             }
         }

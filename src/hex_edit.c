@@ -2,6 +2,7 @@
 #include "file_state.h"
 #include "lhiew/hex_edit.h"
 #include "lhiew/architecture.h"
+#include "lhiew/device.h"
 #include "lhiew/editor.h"
 #include "lhiew/file_buffer.h"
 #include "lhiew/file_backup.h"
@@ -60,7 +61,11 @@ static size_t undo_capacity;
 static uint64_t next_group_id;
 static int edit_fd = -1;
 static int preview_only;
+static int edit_is_block;
+static int edit_is_real_blk;
+static size_t edit_blk_size;
 static struct stat baseline;
+static char last_journal_path[DEVICE_JOURNAL_PATH_MAX];
 
 static int validate_file(void) {
     struct stat current, named;
@@ -68,6 +73,17 @@ static int validate_file(void) {
         fstat(edit_fd, &current) != 0 || stat(global_cfg.filename, &named) != 0) {
         editor_set_status_message("Cannot access edited file: %s", strerror(errno));
         return 0;
+    }
+    if (edit_is_real_blk) {
+        size_t cur_size = 0;
+        if (!file_same_block_device(&baseline, &current) ||
+            !file_same_block_device(&current, &named) ||
+            !file_fd_size(edit_fd, &cur_size, NULL) ||
+            cur_size != edit_blk_size) {
+            editor_set_status_message("Block device changed externally; discard edits and reopen");
+            return 0;
+        }
+        return 1;
     }
     if (!file_same_version(&baseline, &current) || !file_same_extent(&current, &named)) {
         editor_set_status_message("File changed externally; discard edits and reopen");
@@ -106,14 +122,21 @@ static int begin_editing(int preview) {
         editor_set_status_message("Cannot inspect file: %s", strerror(errno));
         return 0;
     }
-    if (!S_ISREG(viewed.st_mode) || viewed.st_size < 0 ||
-        (uintmax_t)viewed.st_size != global_cfg.num_bytes) {
+    size_t viewed_size = 0;
+    int viewed_is_blk = 0;
+    if (!file_fd_size(fileno(global_cfg.fp), &viewed_size, &viewed_is_blk) ||
+        viewed_size != global_cfg.num_bytes) {
         editor_set_status_message("File size changed; reopen before editing");
         return 0;
     }
+    int is_blk = viewed_is_blk || global_cfg.is_block_device;
     /* Respect an explicitly read-only file even when run with elevated rights. */
     if (!(viewed.st_mode & (S_IWUSR | S_IWGRP | S_IWOTH))) {
         editor_set_status_message("File is read-only");
+        return 0;
+    }
+    if (is_blk && !preview && !global_cfg.device_write_confirmed) {
+        editor_set_status_message("Block device editing requires confirmation");
         return 0;
     }
     int fd = open(global_cfg.filename, O_RDWR | O_CLOEXEC);
@@ -121,33 +144,59 @@ static int begin_editing(int preview) {
         editor_set_status_message("Cannot edit file: %s", strerror(errno));
         return 0;
     }
-    if (fstat(fd, &opened) != 0 || !file_same_version(&viewed, &opened)) {
+    size_t opened_size = 0;
+    int opened_is_blk = 0;
+    if (fstat(fd, &opened) != 0 ||
+        !file_fd_size(fd, &opened_size, &opened_is_blk) ||
+        opened_is_blk != viewed_is_blk ||
+        opened_size != viewed_size ||
+        (viewed_is_blk ? !file_same_block_device(&viewed, &opened)
+                       : !file_same_version(&viewed, &opened))) {
         close(fd);
         editor_set_status_message("File changed; reopen before editing");
         return 0;
     }
-    if (!preview && !file_backup_ensure(global_cfg.filename, fd)) {
-        int saved_errno = errno;
-        close(fd);
-        editor_set_status_message("Cannot create safe .backup: %s; editing refused", strerror(saved_errno));
-        return 0;
-    }
-    struct stat after_backup, named;
-    if (fstat(fd, &after_backup) != 0 || stat(global_cfg.filename, &named) != 0 ||
-        !file_same_version(&opened, &after_backup) || !file_same_extent(&after_backup, &named)) {
-        close(fd);
-        editor_set_status_message("File changed during backup; reopen before editing");
-        return 0;
+    if (!is_blk) {
+        if (!preview && !file_backup_ensure(global_cfg.filename, fd)) {
+            int saved_errno = errno;
+            close(fd);
+            editor_set_status_message("Cannot create safe .backup: %s; editing refused",
+                                      strerror(saved_errno));
+            return 0;
+        }
+        struct stat after_backup, named;
+        if (fstat(fd, &after_backup) != 0 || stat(global_cfg.filename, &named) != 0 ||
+            !file_same_version(&opened, &after_backup) ||
+            !file_same_extent(&after_backup, &named)) {
+            close(fd);
+            editor_set_status_message("File changed during backup; reopen before editing");
+            return 0;
+        }
+    } else {
+        struct stat named;
+        if (stat(global_cfg.filename, &named) != 0 ||
+            (viewed_is_blk ? !file_same_block_device(&opened, &named)
+                           : !file_same_extent(&opened, &named))) {
+            close(fd);
+            editor_set_status_message("Device changed; reopen before editing");
+            return 0;
+        }
     }
     /* Read again from here on, so that no byte is older than the baseline. */
     file_refresh();
     edit_fd = fd;
     preview_only = preview;
+    edit_is_block = is_blk;
+    edit_is_real_blk = viewed_is_blk;
+    edit_blk_size = opened_size;
     baseline = opened;
+    last_journal_path[0] = '\0';
     global_cfg.editing = 1;
     global_cfg.edit_ascii = 0;
     global_cfg.edit_nibble = 0;
-    editor_set_status_message("Edit: Tab hex/text, F9 save, Esc exit");
+    editor_set_status_message(is_blk
+        ? "Device edit (journaled): Tab hex/text, F9 save, Esc exit"
+        : "Edit: Tab hex/text, F9 save, Esc exit");
     return 1;
 }
 
@@ -337,12 +386,91 @@ int hex_edit_patch(const hexPatch *patches, size_t count) {
     return 1;
 }
 
+static int write_device_rollback_journal(void) {
+    /* Coalesce pending byte writes into contiguous original-byte spans. */
+    const size_t max_run = 16u * 1024u * 1024u;
+    size_t run_count = 0;
+    for (size_t i = 0; i < change_count; ) {
+        if (changes[i].before == changes[i].after) {
+            i++;
+            continue;
+        }
+        size_t j = i + 1;
+        while (j < change_count &&
+               changes[j].before != changes[j].after &&
+               changes[j].offset == changes[j - 1].offset + 1 &&
+               j - i < max_run) {
+            j++;
+        }
+        run_count++;
+        i = j;
+    }
+    if (!run_count)
+        return 1;
+
+    deviceRollbackJournal journal = {0};
+    journal.device_size = (uint64_t)global_cfg.num_bytes;
+    journal.rdev = edit_is_real_blk ? (uint64_t)baseline.st_rdev : 0;
+    snprintf(journal.device_path, sizeof(journal.device_path), "%s",
+             global_cfg.filename ? global_cfg.filename : "");
+    journal.records = calloc(run_count, sizeof(*journal.records));
+    if (!journal.records) {
+        errno = ENOMEM;
+        return 0;
+    }
+
+    size_t r = 0;
+    for (size_t i = 0; i < change_count; ) {
+        if (changes[i].before == changes[i].after) {
+            i++;
+            continue;
+        }
+        size_t j = i + 1;
+        while (j < change_count &&
+               changes[j].before != changes[j].after &&
+               changes[j].offset == changes[j - 1].offset + 1 &&
+               j - i < max_run) {
+            j++;
+        }
+        size_t len = j - i;
+        uint8_t *orig = malloc(len);
+        if (!orig) {
+            device_journal_free(&journal);
+            errno = ENOMEM;
+            return 0;
+        }
+        for (size_t k = 0; k < len; ++k)
+            orig[k] = changes[i + k].before;
+        journal.records[r++] = (deviceRollbackRecord){
+            .offset = (uint64_t)changes[i].offset,
+            .length = (uint32_t)len,
+            .original_bytes = orig,
+        };
+        journal.record_count = r;
+        i = j;
+    }
+
+    char jpath[DEVICE_JOURNAL_PATH_MAX];
+    int ok = device_journal_default_path(global_cfg.filename, jpath, sizeof(jpath)) &&
+             device_journal_write(jpath, &journal);
+    int err = errno;
+    device_journal_free(&journal);
+    if (!ok) {
+        errno = err;
+        return 0;
+    }
+    snprintf(last_journal_path, sizeof(last_journal_path), "%s", jpath);
+    return 1;
+}
+
 static int save_error(int error) {
     /* Keep each record, including successful writes, until fsync succeeds. Its
        before value now records the bytes our writes actually put on disk, so a
        retry can validate them. Reloading cannot roll back these disk writes. */
     struct stat current;
-    if (fstat(edit_fd, &current) == 0 && file_same_extent(&baseline, &current))
+    if (fstat(edit_fd, &current) == 0 &&
+        (edit_is_real_blk ? file_same_block_device(&baseline, &current)
+                          : file_same_extent(&baseline, &current)))
         baseline = current;
     editor_set_status_message("Save failed: %s; disk may be partly written", strerror(error));
     return 0;
@@ -383,6 +511,11 @@ int hex_edit_save(void) {
     }
     if (!validate_file())
         return 0;
+    if (edit_is_block && !write_device_rollback_journal()) {
+        editor_set_status_message("Cannot write rollback journal: %s; device unchanged",
+                                  strerror(errno));
+        return 0;
+    }
     for (size_t i = 0; i < change_count; ++i) {
         byteChange *change = &changes[i];
         if (change->before == change->after)
@@ -405,7 +538,15 @@ int hex_edit_save(void) {
     struct stat current;
     if (fstat(edit_fd, &current) != 0)
         return save_error(errno);
-    if (!file_same_extent(&baseline, &current)) {
+    if (edit_is_real_blk) {
+        size_t cur_size = 0;
+        if (!file_same_block_device(&baseline, &current) ||
+            !file_fd_size(edit_fd, &cur_size, NULL) ||
+            cur_size != edit_blk_size) {
+            editor_set_status_message("Block device changed during save; pending edits retained");
+            return 0;
+        }
+    } else if (!file_same_extent(&baseline, &current)) {
         editor_set_status_message("File changed during save; pending edits retained");
         return 0;
     }
@@ -418,7 +559,13 @@ int hex_edit_save(void) {
     }
     file_refresh();
     refresh_metadata();
-    editor_set_status_message("Saved %zu byte%s", saved_count, saved_count == 1 ? "" : "s");
+    if (edit_is_block) {
+        editor_set_status_message("Saved %zu byte%s (rollback journal written)",
+                                  saved_count, saved_count == 1 ? "" : "s");
+    } else {
+        editor_set_status_message("Saved %zu byte%s",
+                                  saved_count, saved_count == 1 ? "" : "s");
+    }
     return 1;
 }
 
@@ -431,6 +578,9 @@ void hex_edit_cancel(void) {
     }
     close(edit_fd);
     edit_fd = -1;
+    edit_is_block = 0;
+    edit_is_real_blk = 0;
+    edit_blk_size = 0;
     free(changes);
     changes = NULL;
     change_count = 0;
@@ -446,12 +596,17 @@ void hex_edit_cancel(void) {
     global_cfg.edit_nibble = 0;
     global_cfg.edit_from_disasm = 0;
     global_cfg.asm_prompt = 0;
+    global_cfg.device_write_confirmed = 0;
     refresh_metadata();
     editor_set_status_message("Edit closed; showing current file contents");
 }
 
 size_t hex_edit_dirty_count(void) {
     return change_count;
+}
+
+const char *hex_edit_last_journal_path(void) {
+    return last_journal_path[0] ? last_journal_path : NULL;
 }
 
 static int apply_undo_range(size_t start, size_t end, int is_undo) {

@@ -205,6 +205,11 @@ typedef struct editorConfig {
     char              macro_input[MACRO_INPUT_MAX];
     int               plugin_menu;
     size_t            plugin_choice;
+    int               device_menu;
+    size_t            device_choice;
+    int               is_block_device;
+    int               device_write_prompt;
+    int               device_write_confirmed;
     int               refer_browser;
     size_t            refer_choice;
     size_t            last_break_offset;

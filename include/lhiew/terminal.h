@@ -16,6 +16,7 @@ enum editorKey {
     CTRL_F2,
     ALT_F2,
     F3_KEY,
+    ALT_F3,
     F4_KEY,
     ALT_F4,
     F5_KEY,

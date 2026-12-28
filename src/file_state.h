@@ -12,6 +12,11 @@ static inline int file_same_extent(const struct stat *a, const struct stat *b) {
     return file_same_inode(a, b) && a->st_size == b->st_size && S_ISREG(b->st_mode);
 }
 
+static inline int file_same_block_device(const struct stat *a, const struct stat *b) {
+    return file_same_inode(a, b) && S_ISBLK(a->st_mode) && S_ISBLK(b->st_mode) &&
+           a->st_rdev == b->st_rdev;
+}
+
 static inline int file_same_version(const struct stat *a, const struct stat *b) {
 #ifdef __APPLE__
     const struct timespec am = a->st_mtimespec, bm = b->st_mtimespec;

@@ -12,6 +12,9 @@ void open_file_to_view(const char *filename);
 /* Take the size and contents that the open file has now; keep the old view on error
    and return zero with errno set. Discards architecture data without renewing it. */
 int reload_file_in_editor(void);
+/* Byte extent of an open regular file or Linux block device descriptor.
+   Sets *size and (when non-NULL) *is_block. Other file types fail with EINVAL. */
+int file_fd_size(int fd, size_t *size, int *is_block);
 
 /* Copy bytes of the viewed file with pending edits applied. Only a fixed number of
    small windows stay in memory, whatever the file size. Zero, with zeros in place

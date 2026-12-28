@@ -2,6 +2,7 @@
 #include "lhiew/editor.h"
 #include "lhiew/analysis.h"
 #include "lhiew/color_markers.h"
+#include "lhiew/device.h"
 #include "lhiew/disassembler.h"
 #include "lhiew/executable.h"
 #include "lhiew/macros.h"
@@ -140,6 +141,7 @@ void init_editor(size_t rows, size_t cols) {
     names_clear();
     macros_reset();
     plugin_unload_all();
+    device_menu_close();
     analysis_reset_file_state();
     executable_fixups_clear();
     editor_resize(rows, cols);

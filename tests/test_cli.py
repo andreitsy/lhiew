@@ -1512,6 +1512,39 @@ class PeTablesAndFixupsTests(CliTestCase):
         self.assertTrue(Path(f"{path}.backup").exists())
 
 
+class DeviceTests(CliTestCase):
+    def test_devices_cli_text_json_and_errors(self):
+        res = self.json("devices")
+        self.assertIn("devices", res)
+        self.assertIsInstance(res["devices"], list)
+        text = self.run_cli("devices").stdout
+        lines = text.splitlines()
+        self.assertEqual(len(lines), len(res["devices"]))
+        for entry, line in zip(res["devices"], lines):
+            self.assertTrue(entry["path"].startswith("/dev/"))
+            self.assertEqual(entry["path"], "/dev/" + entry["name"])
+            self.assertEqual(entry["size"], entry["blocks"] * 1024)
+            self.assertIn(entry["type"], ("disk", "partition"))
+            self.assertIsInstance(entry["major"], int)
+            self.assertIsInstance(entry["minor"], int)
+            self.assertIn(entry["path"], line)
+            self.assertIn(entry["human_size"], line)
+        # Reject extra file argument
+        sample = self.file(b"abc")
+        self.assertIn("does not take a FILE", self.error("devices", sample))
+
+    def test_device_menu_alt_f3_interactive(self):
+        path = self.file(b"DEVICE_MENU_TEST")
+        with Viewer(self.binary, path, 80, 24) as viewer:
+            viewer.expect_mode("text", 0, 16)
+            viewer.press(b"\x1b[1;3R")
+            viewer.expect(lambda frame: frame.lines[0].startswith("Devices "),
+                          "Alt-F3 device menu")
+            viewer.press(b"\x1b")
+            viewer.expect_mode("text", 0, 16)
+            viewer.quit()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)

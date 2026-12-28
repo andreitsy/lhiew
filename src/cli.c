@@ -9,6 +9,7 @@
 #include "lhiew/calc.h"
 #include "lhiew/config.h"
 #include "lhiew/crypt.h"
+#include "lhiew/device.h"
 #include "lhiew/disassembler.h"
 #include "lhiew/editor.h"
 #include "lhiew/executable_browser.h"
@@ -1321,6 +1322,38 @@ static int run_disasm_search(const cliOptions *options) {
     return status;
 }
 
+static int run_devices(const cliOptions *options) {
+    (void)options;
+    deviceList list = {0};
+    if (!device_enumerate(&list))
+        return report("not enough memory");
+    if (json) {
+        put_text("{\"devices\":[");
+        for (size_t i = 0; i < list.count && keep_listing(); ++i) {
+            const deviceEntry *e = &list.items[i];
+            put("%s{\"name\":", i ? ",\n" : "\n");
+            put_json_string(e->name, strlen(e->name));
+            put_text(",\"path\":");
+            put_json_string(e->path, strlen(e->path));
+            put(",\"major\":%u,\"minor\":%u,\"blocks\":%" PRIu64 ",\"size\":%" PRIu64
+                ",\"human_size\":",
+                e->dev_major, e->dev_minor, e->blocks_1k, e->size_bytes);
+            put_json_string(e->size_str, strlen(e->size_str));
+            put(",\"type\":\"%s\"}", e->is_partition ? "partition" : "disk");
+        }
+        put_text(list.count ? "\n]}\n" : "]}\n");
+    } else {
+        for (size_t i = 0; i < list.count && keep_listing(); ++i) {
+            const deviceEntry *e = &list.items[i];
+            put("%-20s %10s  %3u:%-3u  %s\n",
+                e->path, e->size_str, e->dev_major, e->dev_minor,
+                e->is_partition ? "part" : "disk");
+        }
+    }
+    device_list_free(&list);
+    return CLI_OK;
+}
+
 /* --- Arguments --- */
 
 #define LISTING (BIT(OPT_OFFSET) | BIT(OPT_COUNT) | BIT(OPT_WIDTH) | BIT(OPT_JSON))
@@ -1390,6 +1423,8 @@ static const cliCommand commands[] = {
     {"plugin", run_plugin, HEX_MODE,
      BIT(OPT_MODULE) | BIT(OPT_OFFSET) | BIT(OPT_DRY_RUN) | BIT(OPT_JSON), 0,
      "Run a shared-object (.so) plugin against FILE"},
+    {"devices", run_devices, HEX_MODE, BIT(OPT_JSON), 0,
+     "List Linux block devices discovered from /proc/partitions"},
 };
 
 static const cliCommand *find_command(const char *name) {
@@ -1551,7 +1586,7 @@ static int open_view(const cliOptions *options, const char *file) {
     global_cfg.intel_syntax = intel_syntax;
     if (!open_file(file)) {
         report("cannot open '%s': %s", file,
-               errno == EINVAL ? "Not a regular file" : strerror(errno));
+               errno == EINVAL ? "Not a regular file or block device" : strerror(errno));
         return 0;
     }
     if (architecture)
@@ -1595,7 +1630,11 @@ static int run_command(int argc, char *argv[]) {
         return CLI_ERROR;
     if (options.values[OPT_HELP])
         return show_help();
-    if (!file) {
+    if (options.command->run == run_devices) {
+        if (file)
+            return report("devices does not take a FILE");
+        init_editor(24, 80);
+    } else if (!file) {
         if (options.command->run != run_calc)
             return report("%s needs a FILE; see 'lhiew help'", name);
         if (options.values[OPT_OFFSET])
