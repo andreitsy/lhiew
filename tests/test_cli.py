@@ -899,6 +899,33 @@ class EditingTests(CliTestCase):
                                                   "--count", "4", "--output", missing_out,
                                                   "--dest-offset", "bad"))
 
+    def test_every_command_that_decodes_takes_a_slice(self):
+        data = bytearray((ARCHITECTURES / "macho_fat.bin").read_bytes())
+        data[0x1104:0x1108] = struct.pack("<I", 0x17ffffff)     # AArch64: b 0x1100
+        data[0x210a:0x210e] = b"\xeb\xf4\x90\x90"               # x86-64: jmp 0x2100; nop; nop
+        fat = self.file(bytes(data), "fat.bin")
+        output = self.directory / "block.txt"
+        for index, entry, branch, offset, nop in ((0, "0x1100", "b *", "0x1104", "1f2003d5"),
+                                                  (1, "0x2100", "jmp *", "0x210a", "90" * 10)):
+            with self.subTest(slice=index):
+                chosen = (fat, "--slice", index, "--offset", "entry")
+                for command in ("hex", "text", "offtbl"):
+                    self.assertEqual(self.json(command, *chosen)["rows"][0]["offset"], entry)
+                rows = self.json("xrefs", *chosen)["rows"]
+                self.assertEqual([(r["offset"], r["kind"]) for r in rows], [(offset, "JMP")])
+                rows = self.json("disasm-search", *chosen, "--pattern", branch)["rows"]
+                self.assertEqual(rows[0]["offset"], offset)
+                self.run_cli("print-block", *chosen, "--count", "4", "--mode", "disasm",
+                             "--output", output)
+                self.assertIn("mov", output.read_text())
+                after = self.json("fill", *chosen, "--nop", "--dry-run")["after"]
+                self.assertEqual((after[0]["offset"], after[0]["bytes"]), (entry, nop))
+        after = self.json("patch", *chosen, "--asm", "ret", "--dry-run")["after"]
+        self.assertEqual((after[0]["offset"], after[0]["bytes"]), ("0x2100", "c3"))
+        # Without a slice, no CPU is known.
+        self.assertIn("no NOP", self.error("fill", fat, "--offset", "0x2100", "--nop"))
+        self.assertEqual(fat.read_bytes(), data)
+
     def test_fill_hex_text_nop_random_and_backup(self):
         data = bytes(range(32))
         path = self.file(data)
@@ -924,6 +951,11 @@ class EditingTests(CliTestCase):
         self.run_cli("fill", path, "--offset", "0x0", "--count", "8",
                      "--nop", "--arch", "aarch64")
         self.assertEqual(path.read_bytes()[:8], b"\x1f\x20\x03\xd5" * 2)
+
+        # --offset can be an address
+        after = self.json("fill", path, "--base", "0x8000", "--offset", ".8004", "--count", "2",
+                          "--hex", "00", "--dry-run")["after"]
+        self.assertEqual(after[0]["offset"], "0x4")
 
         # --nop without --count replaces the one instruction at --offset
         code = self.file(bytes.fromhex("b83c0000000f05"), "code.bin")
@@ -2200,6 +2232,14 @@ class UniversalMachOAndHybridPeTests(CliTestCase):
         self.assertEqual(mz_dis["rows"][0]["offset"], "0x44")
         self.assertEqual(mz_dis["rows"][0]["bytes"], "cd20")
         self.assertIn("int", mz_dis["rows"][0]["text"])
+        block = self.directory / "block.txt"
+        self.run_cli("print-block", le_path, "--mz", "--offset", "entry", "--count", "2",
+                     "--mode", "disasm", "--output", block)
+        self.assertIn("int", block.read_text())
+        for options, offset, size in (((), "0x280", 6), (("--mz",), "0x44", 2)):
+            after = self.json("fill", le_path, *options, "--offset", "entry", "--nop",
+                              "--dry-run")["after"]
+            self.assertEqual((after[0]["offset"], after[0]["bytes"]), (offset, "90" * size))
         self.assertIn("Not a dual-header", self.error("info", ELF, "--mz"))
 
         # Interactive F8 'H' toggles between LE and DOS MZ headers
