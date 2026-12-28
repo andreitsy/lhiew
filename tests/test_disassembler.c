@@ -272,6 +272,67 @@ static void test_disassemble_invalid_and_truncated_bytes(void) {
     teardown();
 }
 
+static int copy_first_row(const disassemblerRow *row, void *context) {
+    *(disassemblerRow *)context = *row;
+    return 0;
+}
+
+/* Per the Intel SDM, only a 16-bit operand size cuts a branch target, to 16 bits.
+   The operand size is 16 bits in 16-bit code, 66h switches it between 16 and 32
+   bits, and 64-bit code always uses 64. The address size, 67h, does not matter. */
+static void test_branch_targets_ignore_the_address_size(void) {
+    static const struct {
+        disassemblerMode mode;
+        size_t offset;
+        uint8_t code[8];
+        size_t size;
+        const char *text;
+    } cases[] = {
+        {MODE_LONG_COMPAT_32, 0x12300, {0x67, 0xe8, 0x10}, 6, "call 0x00012316"},
+        {MODE_LONG_COMPAT_32, 0x12300, {0x67, 0xe9, 0x10}, 6, "jmp 0x00012316"},
+        {MODE_LONG_COMPAT_32, 0x12300, {0x67, 0x0f, 0x85, 0x10}, 7, "jnz 0x00012317"},
+        {MODE_LONG_COMPAT_32, 0x12300, {0x67, 0x75, 0x4a}, 3, "jnz 0x0001234D"},
+        {MODE_LONG_COMPAT_32, 0x12300, {0x67, 0xe2, 0xf0}, 3, "loop 0x000122F3"},
+        {MODE_LONG_COMPAT_32, 0x12300, {0x67, 0xe3, 0x05}, 3, "jcxz 0x00012308"},
+        {MODE_LONG_COMPAT_32, 0x12300, {0xe8, 0x10}, 5, "call 0x00012315"},
+        {MODE_LONG_COMPAT_32, 0x12300, {0x66, 0xe9, 0x10}, 4, "jmp 0x00002314"},
+        {MODE_LONG_COMPAT_32, 0x12300, {0x66, 0x67, 0xe9, 0x10}, 5, "jmp 0x00002315"},
+        /* The 32-bit instruction pointer wraps at 4 GiB. */
+        {MODE_LONG_COMPAT_32, 0x20, {0x67, 0xeb, 0xa0}, 3, "jmp 0xFFFFFFC3"},
+        {MODE_LONG_COMPAT_32, 0x20, {0xeb, 0xa0}, 2, "jmp 0xFFFFFFC2"},
+        {MODE_LONG_COMPAT_64, 0x12300, {0x67, 0xe8, 0x10}, 6, "call 0x0000000000012316"},
+        {MODE_LONG_COMPAT_64, 0x20, {0x67, 0xeb, 0xa0}, 3, "jmp 0xFFFFFFFFFFFFFFC3"},
+        {MODE_LONG_COMPAT_64, 0x20, {0x67, 0xe3, 0xa0}, 3, "jecxz 0xFFFFFFFFFFFFFFC3"},
+        {MODE_LONG_COMPAT_64, 0x20, {0xeb, 0xa0}, 2, "jmp 0xFFFFFFFFFFFFFFC2"},
+        {REAL, 0x12300, {0x66, 0xe8, 0x10}, 6, "call 0x00012316"},
+        {REAL, 0x300, {0x66, 0xe8, 0x10}, 6, "call 0x0316"},
+        {REAL, 0x300, {0xe8, 0x10}, 3, "call 0x0313"},
+        {REAL, 0x300, {0x67, 0xe8, 0x10}, 4, "call 0x0314"},
+        {MODE_LONG_COMPAT_16, 0x12300, {0x66, 0x0f, 0x84, 0x10}, 7, "jz 0x00012317"},
+        {MODE_LONG_COMPAT_16, 0x300, {0x74, 0x10}, 2, "jz 0x0312"},
+        {MODE_LONG_COMPAT_16, 0x20, {0x67, 0xeb, 0xa0}, 3, "jmp 0xFFC3"},
+        /* The exception: no operand size cuts the fallback address of XBEGIN. */
+        {MODE_LONG_COMPAT_16, 0x12300, {0xc7, 0xf8, 0x10}, 4, "xbegin 0x00012314"},
+        {MODE_LONG_COMPAT_16, 0x12300, {0x67, 0xc7, 0xf8, 0x10}, 5, "xbegin 0x00012315"},
+        /* An address in memory does have the address size. */
+        {MODE_LONG_COMPAT_32, 0x12300, {0x67, 0xa1, 0x34, 0x12}, 4, "mov 0x1234, %eax"},
+        {MODE_LONG_COMPAT_32, 0x12300, {0xa1, 0x34, 0x12}, 5, "mov 0x00001234, %eax"},
+    };
+    static uint8_t file[0x12340];
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        memset(file, 0x90, sizeof(file));
+        memcpy(file + cases[i].offset, cases[i].code, cases[i].size);
+        setup_with_bytes(file, sizeof(file));
+        global_cfg.disassembler_mode = cases[i].mode;
+        disassemblerRow row = {0};
+        disassemble_from(cases[i].offset, copy_first_row, &row);
+        ASSERT_EQ(row.start_byte, cases[i].offset);
+        ASSERT_STR_EQ(row.diss_str, cases[i].text);
+        ASSERT_EQ(row.end_byte, cases[i].offset + cases[i].size);
+        teardown();
+    }
+}
+
 static void test_disassemble_tall_window(void) {
     const uint8_t code[] = {0x90, 0xC3};
     setup_with_bytes(code, sizeof(code));
@@ -749,6 +810,7 @@ int main(void) {
     RUN_TEST(test_disassemble_centers_selection_across_redraws_and_resize);
     RUN_TEST(test_disassemble_centers_near_start_and_with_invalid_bytes);
     RUN_TEST(test_disassemble_invalid_and_truncated_bytes);
+    RUN_TEST(test_branch_targets_ignore_the_address_size);
     RUN_TEST(test_disassemble_tall_window);
     RUN_TEST(test_disassemble_empty_or_unreadable_file);
     RUN_TEST(test_disassemble_without_visible_rows_or_buffer);

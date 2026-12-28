@@ -160,6 +160,9 @@ class ViewingTests(CliTestCase):
         raw = self.json("info", FIXTURES / "raw_x86_64.bin")
         self.assertEqual((raw["architecture"], raw["selection"], raw["entry"]),
                          ("x86-32", "auto/raw", None))
+        dos = self.json("info", ARCHITECTURES / "mz_x86_16_relocations.bin")
+        self.assertEqual((dos["detected"], dos["architecture"], dos["entry"]),
+                         ("DOS MZ", "x86-real16", "0x40"))
         unknown = self.json("info", ARCHITECTURES / "elf_unknown.bin")
         self.assertEqual((unknown["detected"], unknown["architecture"]),
                          ("Unsupported header/CPU", "unsupported"))
@@ -174,6 +177,16 @@ class ViewingTests(CliTestCase):
         self.assertEqual(self.json("disasm", ELF, "--offset", "entry"), listing)
         first = self.json("disasm", ELF, "--offset", "0", "--count", 1)
         self.assertEqual(first["rows"][0]["offset"], "0x0")
+
+    def test_branch_operands_are_runtime_addresses(self):
+        for name in ("elf_x86_64_branch.bin", "pe_x86_32_prefixed_branch.bin",
+                     "pe_x86_64_prefixed_branch.bin"):
+            with self.subTest(name=name):
+                branch, following = self.json("disasm", ARCHITECTURES / name, "--count", 2)["rows"]
+                offset, address = int(branch["offset"], 16), int(branch["address"], 16)
+                target = int(branch["text"].removeprefix("call "), 16)
+                self.assertEqual(target, int(following["address"], 16))
+                self.assertEqual(offset + target - address, int(following["offset"], 16))
 
     def test_offsets_name_the_entry_and_the_last_byte(self):
         self.assertEqual(self.json("hex", ELF, "--offset", "entry")["rows"][0]["offset"], "0x78")

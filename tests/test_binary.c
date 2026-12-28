@@ -346,14 +346,68 @@ static void test_mz_and_extended_dos_formats(void) {
         ASSERT_EQ(info.architecture.id, ARCH_UNKNOWN);
         ASSERT(!info.has_entry);
     }
-    put32(data + 60, UINT32_MAX, 0);
-    binary_detect(memory_source(data, sizeof(data)), &info);
-    ASSERT_EQ(info.status, BINARY_MALFORMED);
     put32(data + 60, 0, 0);
     put16(data + 6, 100, 0);
     put16(data + 24, 28, 0);
     binary_detect(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, BINARY_MALFORMED);
+}
+
+/* Only newer formats keep a header pointer at 3Ch. In a DOS program, those bytes
+   belong to whatever its linker put there. */
+static void test_mz_without_a_new_header_pointer(void) {
+    static const struct { uint16_t relocations, table, paragraphs; uint32_t value; } cases[] = {
+        {9, 0x1c, 4, 0x00010010}, /* The ninth relocation. */
+        {1, 0x3e, 8, 0x00010000}, /* Two header bytes, then the first relocation. */
+        {1, 0x1c, 2, 0x90909090}, /* Code, after a header of two paragraphs. */
+        {1, 0x52, 6, 0x74786574}, /* Text, before relocations beyond 40h. */
+        {0, 0x40, 4, UINT32_MAX},
+        {0, 0x40, 4, 256},        /* Just past the end of the file. */
+        {0, 0x40, 4, 255},        /* Room for only half a signature. */
+        {0, 0x40, 4, 128},        /* Inside the file, at no known signature. */
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        uint8_t data[256];
+        binaryInfo info;
+        binaryRegion region;
+        size_t header = (size_t)cases[i].paragraphs * 16;
+        memset(data, 0x90, sizeof(data));
+        memcpy(data, "MZ", 2);
+        put16(data + 2, sizeof(data), 0);
+        put16(data + 4, 1, 0);
+        put16(data + 6, cases[i].relocations, 0);
+        put16(data + 8, cases[i].paragraphs, 0);
+        put16(data + 20, 3, 0);
+        put16(data + 22, 1, 0);
+        put16(data + 24, cases[i].table, 0);
+        put32(data + 60, cases[i].value, 0);
+        binary_detect(memory_source(data, sizeof(data)), &info);
+        ASSERT_EQ(info.status, BINARY_DETECTED);
+        ASSERT_EQ(info.format, BINARY_FORMAT_MZ);
+        ASSERT_EQ(info.architecture.id, ARCH_X86);
+        ASSERT_EQ(info.architecture.x86_mode, REAL);
+        ASSERT_EQ(info.entry_offset, header + 19);
+        ASSERT(binary_region_at(memory_source(data, sizeof(data)), &info, info.entry_offset, &region));
+        ASSERT_EQ(region.offset, header);
+    }
+}
+
+static void test_newer_executable_cut_off_in_its_stub(void) {
+    /* A usual stub: 1168 bytes with its header, and the new header at 80h. */
+    uint8_t data[1024] = {0};
+    binaryInfo info;
+    memcpy(data, "MZ", 2);
+    put16(data + 2, 0x90, 0);
+    put16(data + 4, 3, 0);
+    put16(data + 8, 4, 0);
+    put16(data + 24, 0x40, 0);
+    put32(data + 60, 0x80, 0);
+    memcpy(data + 0x80, "PE\0\0", 4);
+    for (size_t size = 2; size <= 0x84; ++size) {
+        binary_detect(memory_source(data, size), &info);
+        ASSERT_EQ(info.status, BINARY_MALFORMED);
+        ASSERT(!info.has_entry);
+    }
 }
 
 static void make_macho(uint8_t data[512], int wide, int be, uint32_t cpu) {
@@ -1255,6 +1309,8 @@ int main(void) {
     RUN_TEST(test_pe_sections_modes_and_bounds);
     RUN_TEST(test_te_header_adjustment);
     RUN_TEST(test_mz_and_extended_dos_formats);
+    RUN_TEST(test_mz_without_a_new_header_pointer);
+    RUN_TEST(test_newer_executable_cut_off_in_its_stub);
     RUN_TEST(test_macho_endian_sections_and_commands);
     RUN_TEST(test_macho_main_uses_segment_address_and_permissions);
     RUN_TEST(test_nested_sections_limit_segment_mappings);

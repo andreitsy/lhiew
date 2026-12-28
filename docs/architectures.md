@@ -107,7 +107,9 @@ not fully describe CPU variants; the displayed profile makes that choice visible
   Without LC_MAIN, use the first executable region; this is not a full
   LC_UNIXTHREAD entry decoder. See [Apple loader definitions](https://github.com/apple-oss-distributions/xnu/blob/main/EXTERNAL_HEADERS/mach-o/loader.h).
 - **DOS MZ:** use real16, header paragraphs and CS:IP. First check for PE, NE,
-  LE or LX signatures so a newer executable is not mistaken for DOS code.
+  LE or LX signatures so a newer executable is not mistaken for DOS code. The
+  pointer to them, at `0x3C`, counts only if it leads to one: older DOS programs
+  keep relocations, code or text there.
 - **i386 NLM v4:** validate the header and code/data spans, select x86-32, and
   resolve the code-relative entry to a file offset. Runtime load bases are not
   stored here; decoding uses file offsets within separate code/data boundaries.
