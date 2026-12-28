@@ -92,6 +92,7 @@ add_library(lhiew_core STATIC
     src/block.c
     src/color_markers.c
     src/sidecar.c
+    src/text_layout.c
     src/block_ops.c
     src/addressing.c
     src/analysis.c
@@ -148,7 +149,7 @@ function(lhiew_add_test name)
 endfunction()
 
 foreach(module append_buffer types terminal editor bookmarks macros addressing analysis config help file_buffer file_backup device hex_edit
-        block block_ops color_markers render input disassembler assembler binary_fixtures architectures binary archive search strings wildcard calc crypt names plugin xlat
+        block block_ops color_markers render input disassembler assembler binary_fixtures architectures binary archive search strings wildcard calc crypt names plugin xlat text_layout
         executable_pe executable_ne executable_linear executable_nlm executable_elf)
     lhiew_add_test(${module})
 endforeach()

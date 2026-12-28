@@ -103,7 +103,8 @@ when you resize it, preserving the selected byte. The minimum usable size is
 **24 columns by 5 rows**. Smaller windows show a resize message; enlarge the
 window to resume. `Ctrl-q` quits, with an unsaved-changes prompt when needed.
 
-Text wraps to the available width. Hex mode adjusts the number of bytes per
+Text rows fill the available width; [settings](docs/settings.md#text-view) make them end
+at line endings, and turn on UTF-8 and other character tables. Hex mode adjusts the number of bytes per
 row and keeps offsets, hex values, and ASCII aligned. Narrow disassembly views
 prioritize offsets and instructions, adding the raw instruction bytes when
 space permits. Long instructions are marked with `~` when truncated.
@@ -202,7 +203,7 @@ For an automatically detected example, open
 
 **F1** shows help for the current view. This table lists the main keys; the
 [command line reference](docs/cli.md#commands-for-the-viewers-keys) lists the rest
-with the command for each.
+with the command for each. [Settings](docs/settings.md) are read from `lhiew.ini`.
 
 | Key Combination    | Action                                 |
 |--------------------|----------------------------------------|
@@ -227,6 +228,8 @@ with the command for each.
 | `Alt-F6`           | List text strings                      |
 | `F12`, `Shift-F12`, `;` | Browse names, name the cursor, comment |
 | `F11`              | Open the [plugin](docs/cli.md#plugins) menu |
+| `Alt-F8`           | Next character table                   |
+| `Ctrl-Left`, `Ctrl-Right` | Scroll the text view sideways |
 | `Tab`              | Switch hex/ASCII input while editing   |
 | `F9`               | Save changed bytes; remain editing     |
 | `Escape`, `F10`    | Leave editing; prompt if unsaved        |

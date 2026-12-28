@@ -4,10 +4,12 @@
 #include "lhiew/bookmarks.h"
 #include "lhiew/editor.h"
 #include "lhiew/file_buffer.h"
+#include "lhiew/help.h"
 #include "lhiew/input.h"
 #include "lhiew/macros.h"
 #include "lhiew/render.h"
 #include "lhiew/terminal.h"
+#include "lhiew/xlat.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -105,7 +107,26 @@ static int parse_size_base(const char *val, int base, size_t *out) {
     return 1;
 }
 
-static void apply_ini_kv(const char *key, const char *val) {
+/* What went wrong in the last INI file, for a message once the file is open. */
+static char ini_error[200];
+
+/* Paths in an INI file are relative to the folder that holds it. */
+static int path_beside_ini(const char *ini, const char *name, char *out, size_t size) {
+    const char *slash = strrchr(ini, '/');
+    int folder = name[0] == '/' || !slash ? 0 : (int)(slash - ini + 1);
+    int written = snprintf(out, size, "%.*s%s", folder, ini, name);
+    return written > 0 && (size_t)written < size;
+}
+
+static void load_ini_resource(const char *ini, const char *name, const char *what,
+                              int (*load)(const char *path)) {
+    char path[SAV_PATH_MAX];
+    if (!path_beside_ini(ini, name, path, sizeof(path)) || !load(path))
+        set_error(ini_error, sizeof(ini_error), "Cannot load %s from '%.120s'", what, name);
+}
+
+static void apply_ini_kv(const char *ini, const char *key, const char *val,
+                         size_t *xlat_table) {
     int flag = 0;
     if (!strcasecmp(key, "StartMode")) {
         editorMode mode;
@@ -120,6 +141,7 @@ static void apply_ini_kv(const char *key, const char *val) {
                 global_cfg.disassembler_mode = MODE_LONG_COMPAT_32;
             else if (bits == 64)
                 global_cfg.disassembler_mode = MODE_LONG_COMPAT_64;
+            global_cfg.default_x86_mode = global_cfg.disassembler_mode;
         }
     } else if (!strcasecmp(key, "IntelSyntax")) {
         if (parse_bool(val, &flag))
@@ -143,6 +165,29 @@ static void apply_ini_kv(const char *key, const char *val) {
     } else if (!strcasecmp(key, "ClipboardExternal")) {
         if (parse_bool(val, &flag))
             global_cfg.clipboard_external = flag;
+    } else if (!strcasecmp(key, "Wrap")) {
+        if (!strcasecmp(val, "auto"))
+            global_cfg.text_rows = TEXT_ROWS_AUTO;
+        else if (parse_bool(val, &flag))
+            global_cfg.text_rows = flag ? TEXT_ROWS_WRAPPED : TEXT_ROWS_LINES;
+    } else if (!strcasecmp(key, "Tab")) {
+        if (!strcasecmp(val, "auto"))
+            global_cfg.text_tabs = TEXT_TABS_AUTO;
+        else if (parse_bool(val, &flag))
+            global_cfg.text_tabs = flag ? TEXT_TABS_ON : TEXT_TABS_OFF;
+    } else if (!strcasecmp(key, "TabSize")) {
+        size_t size = 0;
+        if (parse_size_base(val, 10, &size) && size >= 1 && size <= TEXT_TAB_SIZE_MAX)
+            global_cfg.text_tab_size = size;
+    } else if (!strcasecmp(key, "Utf8")) {
+        if (parse_bool(val, &flag))
+            global_cfg.text_utf8 = flag;
+    } else if (!strcasecmp(key, "XlatFile")) {
+        load_ini_resource(ini, val, "character tables", xlat_load_file);
+    } else if (!strcasecmp(key, "XlatTableIndex")) {
+        (void)parse_size_base(val, 10, xlat_table);
+    } else if (!strcasecmp(key, "HelpFile")) {
+        load_ini_resource(ini, val, "help", help_load_file);
     }
 }
 
@@ -153,6 +198,8 @@ int config_load_ini(const char *path) {
     if (!fp)
         return 0;
 
+    ini_error[0] = '\0';
+    size_t xlat_table = 0;
     char line[1024];
     while (fgets(line, sizeof(line), fp)) {
         char *s = trim_whitespace(line);
@@ -166,9 +213,15 @@ int config_load_ini(const char *path) {
         char *key = trim_whitespace(s);
         char *val = trim_whitespace(eq + 1);
         if (key[0] && val[0])
-            apply_ini_kv(key, val);
+            apply_ini_kv(path, key, val, &xlat_table);
     }
     fclose(fp);
+    /* The index counts the tables of XlatFile, which may come after it. */
+    if (xlat_table && !xlat_select(xlat_table) && !ini_error[0])
+        set_error(ini_error, sizeof(ini_error), "XlatTableIndex %zu is past the last table, %zu",
+                  xlat_table, xlat_count() - 1);
+    if (ini_error[0])
+        editor_set_status_message("%s", ini_error);
     return 1;
 }
 
@@ -658,6 +711,9 @@ int config_apply_startup(const viewerStartupOptions *opts,
     }
 
     switch_mode();
+    /* Opening the file may have replaced the message. */
+    if (ini_error[0])
+        editor_set_status_message("%s", ini_error);
 
     if (opts->macro_path) {
         if (!macros_load_file(0, opts->macro_path)) {

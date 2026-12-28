@@ -32,6 +32,7 @@
 #define JUMP_STACK_MAX      64
 #define SAV_PATH_MAX        512
 #define TEXT_TAB_SIZE_DEFAULT 8
+#define TEXT_TAB_SIZE_MAX     64
 #define TEXT_HSCROLL_STEP     8
 
 #define EDITOR_VERSION     "0.0.2"
@@ -43,6 +44,21 @@ typedef enum editorMode {
     HEX_MODE,
     DISASSEMBLER_MODE,
 } editorMode;
+
+/* The Wrap setting. Without it every row of Text mode holds the same number of bytes. */
+typedef enum textRowMode {
+    TEXT_ROWS_FIXED = 0,
+    TEXT_ROWS_WRAPPED,           /* On: end rows at line endings and at the screen edge. */
+    TEXT_ROWS_LINES,             /* Off: end rows at line endings only. */
+    TEXT_ROWS_AUTO,              /* Off for a text file, fixed rows for any other. */
+} textRowMode;
+
+/* The Tab setting. Tabs expand only in rows that end at line endings. */
+typedef enum textTabMode {
+    TEXT_TABS_AUTO = 0,          /* On for a text file. */
+    TEXT_TABS_ON,
+    TEXT_TABS_OFF,
+} textTabMode;
 
 typedef enum disassemblerMode {
     REAL = 0,
@@ -244,8 +260,11 @@ typedef struct editorConfig {
     int               disasm_sync_active;
     size_t            disasm_sync_offset;
     int               text_utf8;
-    int               text_wrap;
+    textRowMode       text_rows;
+    textTabMode       text_tabs;
+    int               text_plain;       /* The open file looks like text. */
     size_t            text_tab_size;
+    disassemblerMode  default_x86_mode; /* For files without a known header. */
     int               full_offsets;     /* Print 64-bit offsets in full at any width. */
     size_t            text_col_offset;
     size_t            xlat_table;

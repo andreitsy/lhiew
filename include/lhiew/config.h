@@ -17,6 +17,8 @@ typedef struct viewerStartupOptions {
 } viewerStartupOptions;
 
 /* Parse an INI file ([HiewIni ...] / key = value) into global_cfg.
+   XlatFile and HelpFile are relative to the INI file; if one of them does not load,
+   the status message says so and the other settings still apply.
    Returns 1 on success, 0 if the file could not be opened. */
 int config_load_ini(const char *path);
 

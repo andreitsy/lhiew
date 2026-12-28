@@ -1754,6 +1754,66 @@ class DeviceTests(CliTestCase):
         sample = self.file(b"abc")
         self.assertIn("does not take a FILE", self.error("devices", sample))
 
+    @staticmethod
+    def journal(size, records, version=2):
+        import struct
+        def fnv(data, value=14695981039346656037):
+            for byte in data:
+                value = (value ^ byte) * 1099511628211 % 2**64
+            return value
+        path = b"/dev/sdz"
+        numbers = struct.pack("<QQQ", size, 0x810, len(records))
+        body = struct.pack("<I", len(path)) + path + b"".join(
+            struct.pack("<QI", offset, len(old)) + old + new for offset, old, new in records)
+        checksum = fnv(struct.pack("<I", version) + numbers + body)
+        return (b"LHIEWDEVJRN\0" + struct.pack("<I", version) + numbers +
+                struct.pack("<Q", checksum) + body)
+
+    def test_restore_undoes_one_save_and_nothing_else(self):
+        original = bytes(range(256)) * 4
+        saved = bytearray(original)
+        saved[16:20] = b"\xaa\xbb\xcc\xdd"
+        saved[900] = 0
+        records = [(16, original[16:20], bytes(saved[16:20])), (900, original[900:901], b"\0")]
+        journal = self.file(self.journal(1024, records), "save.jrn")
+        image = self.file(bytes(saved), "disk.img")
+
+        self.run_cli("restore", image, "--journal", journal, "--dry-run")
+        self.assertEqual(image.read_bytes(), bytes(saved))
+        self.assertEqual(self.json("restore", image, "--journal", journal)["changed"], 5)
+        self.assertEqual(image.read_bytes(), original)
+        # Again: nothing is left to change, as after a restore that stopped halfway.
+        self.assertEqual(self.json("restore", image, "--journal", journal)["changed"], 0)
+
+        # Another disk, or a later save over the same bytes, is left alone.
+        for data, problem in ((bytes(saved[:-1]), "1024 bytes, not 1023"),
+                              (bytes(saved[:17]) + b"\x01" + bytes(saved[18:]), "0x11 changed")):
+            other = self.file(data, "other.img")
+            self.assertIn(problem, self.error("restore", other, "--journal", journal))
+            self.assertEqual(other.read_bytes(), data)
+
+        damaged = bytearray(journal.read_bytes())
+        damaged[-1] ^= 1
+        for data in (bytes(damaged), self.journal(1024, records, version=1), b""):
+            bad = self.file(data, "bad.jrn")
+            self.assertIn("damaged or from another version",
+                          self.error("restore", image, "--journal", bad))
+        self.assertIn("needs --journal", self.error("restore", image))
+        self.assertIn("No such file", self.error("restore", image, "--journal", "missing.jrn"))
+        self.assertEqual(image.read_bytes(), original)
+
+    def test_viewer_text_settings(self):
+        text = "Привет, мир!\tтаб\n" + "длинная строка " * 8 + "\nend\n"
+        path = self.file(text.encode(), "text.txt")
+        (self.directory / "lhiew.ini").write_text("Utf8 = On\nWrap = On\nTabSize = 4\n")
+        with Viewer(self.binary, path, 60, 12, cwd=self.directory) as viewer:
+            frame = viewer.expect(lambda frame: "Привет" in frame.lines[0], "UTF-8 rows")
+            shown = [line.rstrip() for line in frame.lines[:5]]
+            self.assertEqual(shown[0], "Привет, мир!    таб")
+            self.assertEqual(shown[1], ("длинная строка " * 4).rstrip())
+            self.assertEqual(shown[2], ("длинная строка " * 4).rstrip())
+            self.assertEqual(shown[3], "end")
+
     def test_device_menu_alt_f3_interactive(self):
         path = self.file(b"DEVICE_MENU_TEST")
         with Viewer(self.binary, path, 80, 24) as viewer:

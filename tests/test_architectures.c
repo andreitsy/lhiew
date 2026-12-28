@@ -385,6 +385,7 @@ static void test_override_and_auto_restore_header(void) {
     ASSERT_EQ(global_cfg.architecture_manual, 0);
 
     open_fixture("raw_m6809.bin");
+    global_cfg.default_x86_mode = MODE_LONG_COMPAT_32;   /* As init_editor() sets it. */
     architecture_select(find_profile(ARCH_M680X, 1, MODE_LONG_COMPAT_32));
     architecture_select(0);
     ASSERT_EQ(global_cfg.architecture, ARCH_X86);

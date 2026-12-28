@@ -23,6 +23,7 @@
 #include "lhiew/search.h"
 #include "lhiew/strings.h"
 #include "lhiew/terminal.h"
+#include "lhiew/text_layout.h"
 #include "lhiew/xlat.h"
 
 #include <errno.h>
@@ -39,21 +40,12 @@ static void append_spaces(append_buffer *ab, size_t count) {
     }
 }
 
-/* Render one terminal cell per byte, regardless of locale or file contents. */
-static char printable_byte(uint8_t byte) {
-    if (byte >= 32 && byte < 127)
-        return (char)byte;
-    if (byte < 32 || byte == 127)
-        return byte <= 26 ? '.' : '@';
-    return '?';
-}
-
 static void append_clipped(append_buffer *ab, const char *text, size_t len,
                            size_t width, int mark_truncation) {
     size_t count = len < width ? len : width;
     for (size_t i = 0; i < count; ++i) {
         char byte = mark_truncation && len > width && i + 1 == width
-            ? '~' : printable_byte((uint8_t)text[i]);
+            ? '~' : xlat_printable_byte((uint8_t)text[i]);
         append_to_buffer(ab, &byte, 1);
     }
 }
@@ -125,38 +117,8 @@ static size_t displayed_row_length(size_t y, size_t *start) {
     return remaining < columns ? remaining : columns;
 }
 
-static size_t format_xlat_cell(uint8_t byte, char out[4]) {
-    if (!global_cfg.xlat_table) {
-        out[0] = printable_byte(byte);
-        return 1;
-    }
-    uint32_t cp = xlat_to_unicode(byte);
-    if (cp >= 32 && cp < 127) {
-        out[0] = (char)cp;
-        return 1;
-    }
-    if (cp >= 0xA0) {
-        size_t len = xlat_encode_utf8(cp, out);
-        if (len)
-            return len;
-    }
-    out[0] = printable_byte(cp < 256 ? (uint8_t)cp : 0xFF);
-    return 1;
-}
-
-static void append_text_cell(append_buffer *ab, const char *cell, size_t cell_len,
-                             size_t *col, size_t col_skip, size_t *emitted,
-                             size_t max_cols) {
-    if (*col >= col_skip && *emitted < max_cols) {
-        append_to_buffer(ab, cell, cell_len);
-        (*emitted)++;
-    }
-    (*col)++;
-}
-
 void draw_text_at(append_buffer *ab, size_t start, size_t length) {
-    if (!global_cfg.xlat_table && !global_cfg.text_utf8 &&
-        !global_cfg.text_col_offset && !global_cfg.text_wrap) {
+    if (!global_cfg.xlat_table && !global_cfg.text_col_offset && !text_rows_vary()) {
         char text[256];
         if (length > global_cfg.screencols)
             length = global_cfg.screencols;
@@ -170,93 +132,7 @@ void draw_text_at(append_buffer *ab, size_t start, size_t length) {
         return;
     }
 
-    size_t max_cols = global_cfg.screencols;
-    size_t col_skip = global_cfg.text_col_offset;
-    size_t tab_size = global_cfg.text_tab_size ? global_cfg.text_tab_size : TEXT_TAB_SIZE_DEFAULT;
-    size_t col = 0;
-    size_t emitted = 0;
-
-    uint8_t buf[256];
-    size_t buf_pos = 0;
-    size_t buf_len = 0;
-    size_t remaining = length;
-
-    while (emitted < max_cols && (buf_pos < buf_len || remaining > 0)) {
-        if (buf_len - buf_pos < 4 && remaining > 0) {
-            size_t unread = buf_len - buf_pos;
-            if (unread && buf_pos)
-                memmove(buf, buf + buf_pos, unread);
-            buf_pos = 0;
-            buf_len = unread;
-            size_t space = sizeof(buf) - buf_len;
-            size_t to_read = remaining < space ? remaining : space;
-            file_read(start, buf + buf_len, to_read);
-            start += to_read;
-            remaining -= to_read;
-            buf_len += to_read;
-        }
-        if (buf_pos >= buf_len)
-            break;
-
-        size_t avail = buf_len - buf_pos;
-        if (global_cfg.text_utf8) {
-            uint32_t cp = 0;
-            size_t seq_len = 0;
-            int valid = xlat_decode_utf8(buf + buf_pos, avail, &cp, &seq_len);
-            if (!seq_len)
-                break;
-            if (valid && cp == '\t' && global_cfg.text_wrap) {
-                size_t spaces = tab_size - (col % tab_size);
-                for (size_t s = 0; s < spaces && emitted < max_cols; ++s)
-                    append_text_cell(ab, " ", 1, &col, col_skip, &emitted, max_cols);
-            } else if (valid && cp >= 0xA0) {
-                append_text_cell(ab, (const char *)(buf + buf_pos), seq_len,
-                                 &col, col_skip, &emitted, max_cols);
-            } else if (valid && cp < 0x80) {
-                char ch = printable_byte((uint8_t)cp);
-                append_text_cell(ab, &ch, 1, &col, col_skip, &emitted, max_cols);
-            } else {
-                append_text_cell(ab, "?", 1, &col, col_skip, &emitted, max_cols);
-            }
-            buf_pos += seq_len;
-        } else {
-            uint8_t byte = buf[buf_pos++];
-            if (byte == '\t' && global_cfg.text_wrap) {
-                size_t spaces = tab_size - (col % tab_size);
-                for (size_t s = 0; s < spaces && emitted < max_cols; ++s)
-                    append_text_cell(ab, " ", 1, &col, col_skip, &emitted, max_cols);
-            } else {
-                char cell[4];
-                size_t cell_len = format_xlat_cell(byte, cell);
-                append_text_cell(ab, cell, cell_len, &col, col_skip, &emitted, max_cols);
-            }
-        }
-    }
-}
-
-/* Column, before horizontal scrolling, where draw_text_at puts the byte at cursor in
-   a row that begins at start. */
-static size_t text_column(size_t start, size_t cursor) {
-    if (!global_cfg.text_utf8 && !global_cfg.text_wrap)
-        return cursor - start;
-    size_t tab_size = global_cfg.text_tab_size ? global_cfg.text_tab_size : TEXT_TAB_SIZE_DEFAULT;
-    size_t column = 0;
-    while (start < cursor) {
-        uint8_t bytes[4];
-        size_t available = global_cfg.num_bytes - start;
-        if (available > sizeof(bytes))
-            available = sizeof(bytes);
-        file_read(start, bytes, available);
-        uint32_t character = bytes[0];
-        size_t length = 1;
-        if (global_cfg.text_utf8)
-            xlat_decode_utf8(bytes, available, &character, &length);
-        if (length > cursor - start)
-            break;
-        column += global_cfg.text_wrap && character == '\t' ? tab_size - column % tab_size : 1;
-        start += length;
-    }
-    return column;
+    text_draw(ab, start, length);
 }
 
 void draw_row_text(size_t y, append_buffer *ab) {
@@ -264,22 +140,28 @@ void draw_row_text(size_t y, append_buffer *ab) {
     size_t len = displayed_row_length(y, &start);
     if (!len)
         return;
-    if (!global_cfg.xlat_table && !global_cfg.text_utf8 &&
-        !global_cfg.text_col_offset && !global_cfg.text_wrap) {
-        draw_text_at(ab, start, len);
-        return;
+    /* Scrolled sideways, a row continues with the bytes after it. */
+    size_t remaining = global_cfg.num_bytes - start - len;
+    len += remaining < global_cfg.text_col_offset ? remaining : global_cfg.text_col_offset;
+    draw_text_at(ab, start, len);
+}
+
+/* Rows of varying length start where the row before them ends. */
+static void draw_varying_rows(append_buffer *ab) {
+    size_t start = global_cfg.rowoff;
+    int more = 1;
+    for (size_t y = 0; y < global_cfg.screenrows; ++y) {
+        append_to_buffer(ab, "\x1b[K", 3);
+        if (more) {
+            size_t next;
+            more = text_next_row(start, &next);
+            text_draw(ab, start, next - start);
+            start = next;
+        } else {
+            append_to_buffer(ab, "~", 1);
+        }
+        append_to_buffer(ab, "\r\n", 2);
     }
-    size_t remaining = global_cfg.num_bytes - start;
-    size_t max_bytes = global_cfg.screencols;
-    if (max_bytes <= SIZE_MAX - global_cfg.text_col_offset)
-        max_bytes += global_cfg.text_col_offset;
-    else
-        max_bytes = SIZE_MAX;
-    if (global_cfg.text_utf8 && max_bytes <= SIZE_MAX / 4)
-        max_bytes *= 4;
-    if (remaining > max_bytes)
-        remaining = max_bytes;
-    draw_text_at(ab, start, remaining);
 }
 
 void draw_hex_at(append_buffer *ab, size_t start, size_t length, size_t cursor) {
@@ -306,7 +188,7 @@ void draw_hex_at(append_buffer *ab, size_t start, size_t length, size_t cursor) 
         char cell[4];
         size_t cell_len = 1;
         if (j < length) {
-            cell_len = format_xlat_cell(file_byte(start + j), cell);
+            cell_len = xlat_format_cell(file_byte(start + j), cell);
         } else {
             cell[0] = ' ';
         }
@@ -434,6 +316,10 @@ void draw_row_disassembler(size_t y, append_buffer *ab) {
 void editor_draw_rows(append_buffer *ab) {
     if (global_cfg.mode == DISASSEMBLER_MODE && global_cfg.disassembler_buffer)
         disassemble_block(global_cfg.cur_byte);
+    if (global_cfg.mode == TEXT_MODE && global_cfg.num_bytes && text_rows_vary()) {
+        draw_varying_rows(ab);
+        return;
+    }
 
     for (size_t y = 0; y < global_cfg.screenrows; ++y) {
         append_to_buffer(ab, "\x1b[K", 3);
@@ -805,9 +691,35 @@ void editor_draw_message_bar(append_buffer *ab) {
     append_clipped(ab, message, strlen(message), global_cfg.screencols, 1);
 }
 
+/* Move the first row as little as needed to show the cursor. */
+static void scroll_varying_rows(void) {
+    size_t rows = global_cfg.screenrows;
+    size_t cursor = text_row_start(global_cfg.cur_byte);
+    size_t top = text_row_start(global_cfg.rowoff);
+    size_t row = top, distance = 0;
+    while (row < cursor && distance < 2 * rows) {
+        text_next_row(row, &row);
+        distance++;
+    }
+    if (row < cursor || cursor < top) {
+        /* Far away: put the cursor in the last row going down, or the first going up. */
+        top = cursor;
+        for (size_t y = 1; row < cursor && y < rows && top; ++y)
+            top = text_row_start(top - 1);
+    } else {
+        for (; distance >= rows; --distance)
+            text_next_row(top, &top);
+    }
+    global_cfg.rowoff = top;
+}
+
 void editor_scroll(void) {
     if (!global_cfg.screenrows || !global_cfg.cur_screencols)
         return;
+    if (global_cfg.mode == TEXT_MODE && text_rows_vary()) {
+        scroll_varying_rows();
+        return;
+    }
     if (global_cfg.cy < global_cfg.rowoff)
         global_cfg.rowoff = global_cfg.cy;
     if (global_cfg.cy - global_cfg.rowoff >= global_cfg.screenrows)
@@ -960,8 +872,17 @@ void editor_draw_screen(append_buffer *ab) {
         !global_cfg.edit_exit_prompt &&
         global_cfg.mode == TEXT_MODE &&
         global_cfg.screenrows && global_cfg.screencols) {
+        size_t start = text_row_start(global_cfg.cur_byte);
         size_t cursor_row = global_cfg.cy - global_cfg.rowoff;
-        size_t cursor_col = text_column(global_cfg.cur_byte - global_cfg.cx, global_cfg.cur_byte);
+        size_t cursor_col = text_column(start, global_cfg.cur_byte);
+        if (text_rows_vary()) {
+            cursor_row = 0;
+            for (size_t row = global_cfg.rowoff; row < start; ++cursor_row)
+                text_next_row(row, &row);
+            /* A line ending after a full row has no column of its own. */
+            if (!text_rows_scroll() && cursor_col >= global_cfg.screencols)
+                cursor_col = global_cfg.screencols - 1;
+        }
         if (cursor_row >= global_cfg.screenrows)
             cursor_row = global_cfg.screenrows - 1;
         /* Leave the cursor hidden while its column is scrolled out of view. */

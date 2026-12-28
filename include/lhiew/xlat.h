@@ -27,7 +27,8 @@ typedef enum xlatBuiltin {
 void xlat_reset(void);
 
 /* Load up to XLAT_MAX_TABLES Hiew 5.40 translation tables from a byteSource
-   or file path. Table 0 remains "As Is"; loaded tables occupy 1..count.
+   or file path. Table 0 remains "As Is"; loaded tables occupy 1..count. Hiew's tables
+   give the character to display in code page 866.
    Returns 1 on success, 0 on invalid/truncated/unreadable input (leaving the
    current tables untouched). */
 int xlat_load_bytes(const uint8_t *data, size_t size);
@@ -53,6 +54,13 @@ uint8_t  xlat_map_out(uint8_t byte);
 uint8_t  xlat_map_in(uint8_t byte);
 uint8_t  xlat_upper(uint8_t byte);
 uint32_t xlat_to_unicode(uint8_t byte);
+
+/* The ASCII character that stands for byte without a table: itself or '.', '@', '?'. */
+char     xlat_printable_byte(uint8_t byte);
+
+/* Write the one-column character for byte in the active table as UTF-8. Returns its
+   length. */
+size_t   xlat_format_cell(uint8_t byte, char out[4]);
 
 /* Decode one UTF-8 sequence (1..4 bytes). Returns 1 on valid scalar value,
    0 on empty, truncated, overlong, surrogate, or > U+10FFFF input (setting

@@ -302,7 +302,11 @@ static int xlat_load_impl(const uint8_t *data, byteSource *source, size_t size) 
         memcpy(dst->table_out, record + XLAT_TITLE_SIZE, 256);
         memcpy(dst->table_in, record + XLAT_TITLE_SIZE + 256, 256);
         memcpy(dst->table_upper, record + XLAT_TITLE_SIZE + 512, 256);
-        dst->has_unicode = 0;
+        for (size_t byte = 0; byte < 256; ++byte) {
+            uint8_t shown = dst->table_out[byte];
+            dst->unicode_map[byte] = shown < 0x80 ? shown : CP866_HIGH[shown - 0x80];
+        }
+        dst->has_unicode = 1;
     }
 
     memcpy(xlat_tables, loaded, (count + 1) * sizeof(xlatTable));
@@ -395,6 +399,29 @@ uint32_t xlat_to_unicode(uint8_t byte) {
     if (table->has_unicode)
         return table->unicode_map[byte];
     return table->table_out[byte];
+}
+
+char xlat_printable_byte(uint8_t byte) {
+    if (byte >= 32 && byte < 127)
+        return (char)byte;
+    if (byte < 32 || byte == 127)
+        return byte <= 26 ? '.' : '@';
+    return '?';
+}
+
+size_t xlat_format_cell(uint8_t byte, char out[4]) {
+    uint32_t cp = byte;
+    if (global_cfg.xlat_table) {
+        cp = xlat_to_unicode(byte);
+        /* Terminals disagree on the width of a soft hyphen. */
+        if (cp >= 0xA0 && cp != 0xAD) {
+            size_t len = xlat_encode_utf8(cp, out);
+            if (len)
+                return len;
+        }
+    }
+    out[0] = xlat_printable_byte(cp < 256 ? (uint8_t)cp : 0xFF);
+    return 1;
 }
 
 int xlat_decode_utf8(const uint8_t *bytes, size_t avail,

@@ -200,6 +200,11 @@ static void test_xlt_file_loader_valid_and_max_tables(void) {
     ASSERT_EQ(xlat_map_in('B'), (uint8_t)('B' ^ 0x01));
     ASSERT_EQ(xlat_upper('z'), (uint8_t)'Z');
 
+    /* A table gives the character to display in code page 866. */
+    ASSERT_EQ(xlat_map_out(0x81), (uint8_t)0x80);
+    ASSERT_EQ(xlat_to_unicode(0x81), 0x0410u);
+    ASSERT_EQ(xlat_to_unicode('A'), (uint32_t)('A' ^ 0x01));
+
     ASSERT(xlat_select(2));
     ASSERT_EQ(xlat_map_out('A'), (uint8_t)('A' ^ 0x20));
 
@@ -396,11 +401,12 @@ static void test_text_mode_utf8_xlat_and_tabs(void) {
     ASSERT(setup_text_file(utf8_data, sizeof(utf8_data), 40));
 
     global_cfg.text_utf8 = 1;
-    global_cfg.text_wrap = 1;
+    global_cfg.text_rows = TEXT_ROWS_WRAPPED;
+    global_cfg.text_tabs = TEXT_TABS_ON;
     global_cfg.text_tab_size = 4;
 
     append_buffer ab = ABUF_INIT;
-    draw_row_text(0, &ab);
+    draw_text_at(&ab, 0, sizeof(utf8_data));
     append_to_buffer(&ab, "", 1);
     /* 'A' (col 0) + 3 spaces (cols 1..3) + "Б" (col 4) + '?' (col 5) + 'Z' (col 6) */
     const uint8_t expected[] = {'A', ' ', ' ', ' ', 0xD0, 0x91, '?', 'Z', '\0'};
@@ -447,8 +453,11 @@ static void test_text_cursor_follows_scrolling_tabs_and_utf8(void) {
     free_append_buffer(&ab);
     /* A, a tab to column 4, one two-byte letter, Z. */
     global_cfg.text_col_offset = 0;
-    global_cfg.text_utf8 = global_cfg.text_wrap = 1;
+    global_cfg.text_utf8 = 1;
+    global_cfg.text_rows = TEXT_ROWS_WRAPPED;
+    global_cfg.text_tabs = TEXT_TABS_ON;
     global_cfg.text_tab_size = 4;
+    switch_mode();
     editor_draw_screen(&ab);
     append_to_buffer(&ab, "", 1);
     ASSERT(strstr(ab.buffer, "\x1b[1;6H\x1b[?25h") != NULL);

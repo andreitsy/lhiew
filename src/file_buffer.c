@@ -10,6 +10,7 @@
 #include "lhiew/executable.h"
 #include "lhiew/hex_edit.h"
 #include "lhiew/names.h"
+#include "lhiew/text_layout.h"
 #include "lhiew/render.h"
 #include "lhiew/terminal.h"
 #include "byte_reader.h"
@@ -290,6 +291,7 @@ int open_file(const char *filename) {
     addressing_reset_file_state();
     analysis_reset_file_state();
     file_refresh();
+    text_layout_detect_file();
     size_t width = global_cfg.cur_screencols ? global_cfg.cur_screencols : 1;
     global_cfg.numrows = size ? size / width + 1 : 0;
     architecture_detect_file();

@@ -334,10 +334,12 @@ static void test_rollback_journal_roundtrip_and_restore(void) {
     memcpy(rec1_bytes, original + 512, sizeof(rec1_bytes));
     memcpy(rec2_bytes, original + 4090, sizeof(rec2_bytes));
 
+    uint8_t dirty[16];
+    memset(dirty, 0xaa, sizeof(dirty));
     deviceRollbackRecord recs[3] = {
-        {0, sizeof(rec0_bytes), rec0_bytes},
-        {512, sizeof(rec1_bytes), rec1_bytes},
-        {4090, sizeof(rec2_bytes), rec2_bytes},
+        {0, sizeof(rec0_bytes), rec0_bytes, dirty},
+        {512, sizeof(rec1_bytes), rec1_bytes, dirty},
+        {4090, sizeof(rec2_bytes), rec2_bytes, dirty},
     };
     deviceRollbackJournal j = {
         .device_size = sizeof(original),
@@ -364,22 +366,26 @@ static void test_rollback_journal_roundtrip_and_restore(void) {
     ASSERT_EQ(loaded.records[2].offset, UINT64_C(4090));
     ASSERT_EQ(loaded.records[2].length, (uint32_t)sizeof(rec2_bytes));
     ASSERT_EQ(memcmp(loaded.records[2].original_bytes, rec2_bytes, sizeof(rec2_bytes)), 0);
+    ASSERT_EQ(memcmp(loaded.records[2].written_bytes, dirty, sizeof(rec2_bytes)), 0);
 
-    /* Mutate the target image, then restore via the deserialized journal. */
+    /* The journal fits a file with the saved bytes, the original ones, or a mix left by
+       a save that stopped halfway. It fits no other file. */
     int fd = open(tmp_file, O_RDWR);
     ASSERT(fd >= 0);
-    uint8_t dirty[16];
-    memset(dirty, 0xaa, sizeof(dirty));
+    init_editor(24, 80);
+    ASSERT(open_file(tmp_file));
+    ASSERT(device_journal_matches_file(&loaded));
     ASSERT_EQ(pwrite(fd, dirty, sizeof(rec0_bytes), 0), (ssize_t)sizeof(rec0_bytes));
-    ASSERT_EQ(pwrite(fd, dirty, sizeof(rec1_bytes), 512), (ssize_t)sizeof(rec1_bytes));
-    ASSERT_EQ(pwrite(fd, dirty, sizeof(rec2_bytes), 4090), (ssize_t)sizeof(rec2_bytes));
-
-    ASSERT(device_journal_restore_fd(fd, &loaded));
-
-    uint8_t after[4096];
-    ASSERT_EQ(pread(fd, after, sizeof(after), 0), (ssize_t)sizeof(after));
-    ASSERT_EQ(memcmp(after, original, sizeof(original)), 0);
-
+    ASSERT_EQ(pwrite(fd, dirty, 2, 512), 2);
+    file_refresh();
+    ASSERT(device_journal_matches_file(&loaded));
+    ASSERT_EQ(pwrite(fd, "\x01", 1, 4095), 1);
+    file_refresh();
+    ASSERT(!device_journal_matches_file(&loaded));
+    ASSERT(strstr(global_cfg.statusmsg, "0xfff changed") != NULL);
+    loaded.device_size++;
+    ASSERT(!device_journal_matches_file(&loaded));
+    ASSERT(strstr(global_cfg.statusmsg, "4097 bytes, not 4096") != NULL);
     close(fd);
     device_journal_free(&loaded);
     cleanup_editor_and_files();
@@ -392,7 +398,7 @@ static void test_rollback_journal_rejects_corruption_and_bounds(void) {
     snprintf(tmp_journal, sizeof(tmp_journal), "%s.jrn", tmp_file);
 
     uint8_t payload[4] = {0x55, 0x55, 0x55, 0x55};
-    deviceRollbackRecord bad_rec = {30, 4, payload};
+    deviceRollbackRecord bad_rec = {30, 4, payload, payload};
     deviceRollbackJournal bad = {
         .device_size = 32,
         .records = &bad_rec,
@@ -403,7 +409,7 @@ static void test_rollback_journal_rejects_corruption_and_bounds(void) {
     ASSERT(!device_journal_write(tmp_journal, &bad));
     ASSERT_EQ(errno, EINVAL);
 
-    deviceRollbackRecord good_rec = {4, 4, payload};
+    deviceRollbackRecord good_rec = {4, 4, payload, payload};
     deviceRollbackJournal good = {
         .device_size = 32,
         .records = &good_rec,
@@ -439,14 +445,6 @@ static void test_rollback_journal_rejects_corruption_and_bounds(void) {
     ASSERT(!device_journal_read(tmp_journal, &loaded));
     ASSERT_EQ(errno, EBADMSG);
     close(jfd);
-
-    /* Restore refuses mismatched target size without modifying target. */
-    ASSERT(create_temp_file(tmp_file2, sizeof(tmp_file2), orig, 16));
-    int tfd = open(tmp_file2, O_RDWR);
-    ASSERT(tfd >= 0);
-    ASSERT(!device_journal_restore_fd(tfd, &good));
-    ASSERT_EQ(errno, EINVAL);
-    close(tfd);
 
     cleanup_editor_and_files();
 }
@@ -538,6 +536,7 @@ static void test_block_device_confirmation_and_journaled_edit(void) {
     ASSERT_EQ(loaded.records[1].offset, UINT64_C(100));
     ASSERT_EQ(loaded.records[1].length, 1u);
     ASSERT_EQ(loaded.records[1].original_bytes[0], 100);
+    ASSERT_EQ(memcmp(loaded.records[0].written_bytes, patch_a, 4), 0);
 
     hex_edit_cancel();
     ASSERT_EQ(global_cfg.device_write_confirmed, 0);
@@ -548,7 +547,20 @@ static void test_block_device_confirmation_and_journaled_edit(void) {
     ASSERT_EQ(pread(fd, check, sizeof(check), 0), (ssize_t)sizeof(check));
     ASSERT_EQ(memcmp(check, patch_a, 4), 0);
     ASSERT_EQ(check[100], 0x77);
-    ASSERT(device_journal_restore_fd(fd, &loaded));
+    /* Restoring is an edit, so it leaves a journal with which to undo it. */
+    ASSERT(device_journal_matches_file(&loaded));
+    global_cfg.is_block_device = 1;
+    global_cfg.device_write_confirmed = 1;
+    ASSERT(hex_edit_begin());
+    hexPatch undo[2];
+    for (size_t i = 0; i < 2; ++i)
+        undo[i] = (hexPatch){(size_t)loaded.records[i].offset, loaded.records[i].original_bytes,
+                             loaded.records[i].length};
+    ASSERT(hex_edit_patch(undo, 2));
+    ASSERT(hex_edit_save());
+    ASSERT(strcmp(hex_edit_last_journal_path(), tmp_journal) != 0);
+    ASSERT_EQ(unlink(hex_edit_last_journal_path()), 0);
+    hex_edit_cancel();
     ASSERT_EQ(pread(fd, check, sizeof(check), 0), (ssize_t)sizeof(check));
     ASSERT_EQ(memcmp(check, original, sizeof(original)), 0);
     close(fd);

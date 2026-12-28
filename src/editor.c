@@ -9,6 +9,7 @@
 #include "lhiew/names.h"
 #include "lhiew/plugin.h"
 #include "lhiew/terminal.h"
+#include "lhiew/text_layout.h"
 
 #include <inttypes.h>
 #include <stdio.h>
@@ -73,6 +74,8 @@ void switch_mode(void) {
         width = width > overhead ? (width - overhead) / 4 : 1;
         if (width >= 4)
             width -= width % 4;
+    } else if (global_cfg.mode == TEXT_MODE && text_rows_vary()) {
+        width = 1;                   /* Rows are then counted in bytes. */
     }
     global_cfg.cur_screencols = width ? width : 1;
     if (global_cfg.cur_byte > global_cfg.num_bytes)
@@ -131,6 +134,7 @@ void init_editor(size_t rows, size_t cols) {
     /* Raw mode was enabled before initialization; retain its restoration data. */
     global_cfg = (editorConfig){
         .disassembler_mode = MODE_LONG_COMPAT_32,
+        .default_x86_mode = MODE_LONG_COMPAT_32,
         .architecture = ARCH_X86,
         .mode = TEXT_MODE,
         .executable_imports = 1,

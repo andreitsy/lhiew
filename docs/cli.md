@@ -71,6 +71,7 @@ same edits.
 | Try an edit, then discard it: `d` | `--dry-run` |
 | Calculator: `Alt-=`, `=` | `calc --expr` |
 | Block device picker: `Alt-F3` | `devices` |
+| Undo a save to a block device | `restore --journal PATH` ([details](hex-editing.md#storage-conflicts-and-limits)) |
 | External `.so` plugins: `F11` (and `hemkeys.ini`) | `plugin --module PATH` |
 
 ## Offsets and long listings
@@ -108,7 +109,7 @@ there may be no further match from `next_offset` on.
 | `exports` | `format`, `status`, `message`; `rows`, each with `offset`, `length`, `kind` (`"export"`), `text`, `rva`, `ordinal`, optional `name` and `undecorated`, `editable` |
 | `resources` | Listing: `format`, `status`, `message`; `rows`, each with `offset`, `length`, `kind` (`"resource"`), `text`, `rva`, `codepage`, `editable`. With `--extract-offset` and `--output`: `offset`, `length`, `output`, `written` |
 | `exceptions` | `format`, `status`, `message`; `rows`, each with `offset`, `length`, `kind` (`"exception"`), `text`, `begin_rva`, `end_rva`, `unwind_rva`, `editable` |
-| `patch`, `edit-import`, `crypt`, `fill` | `before` and `after` rows, `changed` bytes, `saved` |
+| `patch`, `edit-import`, `crypt`, `fill`, `restore` | `before` and `after` rows, `changed` bytes, `saved` |
 | `replace` | `before` and `after` rows, `matches`, `changed` bytes, `saved` |
 | `extract` | `offset`, `count`, `output`, `dest_offset` (`0x...` or `"append"`), `written` |
 | `print-block` | `offset`, `count`, `mode` (`"hex"` or `"disasm"`), `output` |

@@ -12,7 +12,7 @@ the [release VIII feature list](http://www.hiew.ru/) and
 *(6.03)* come from Kris Kaspersky's historical
 [Hiew 6.03 article](http://unicornix.spb.ru/docs/prog/heap/hiew.htm).
 [TODO.md](TODO.md) describes what each missing feature needs.
-Audited against `55083e3` on 2026-12-28.
+Last audited on 2026-12-28.
 
 ## Blocks
 
@@ -35,7 +35,9 @@ Marking, coloring, writing, reading, filling, copying, moving and deleting block
 ## Search
 
 - **Replace, and multi-file scope** — Hiew searches and replaces across several files from the search dialog. LHiew replaces only with `lhiew replace`, in one file.
-- **String encodings** — `Alt-F8` selects the translation table, for example UTF-16; `F6` toggles UTF-16 even/odd offsets. LHiew's search matches bytes and printable ASCII.
+- **String encodings** — `Alt-F8` selects the translation table, for example UTF-16; `F6` toggles UTF-16 even/odd offsets. LHiew's search matches bytes and printable ASCII, and ignores the case of ASCII letters only.
+- **Search for an assembled instruction** — `Ctrl-Enter` in the instruction dialog assembles the line and searches for its bytes. LHiew matches the text of instructions only.
+- **Search step** — `Alt-F9` makes instruction search and cross-references advance by one byte instead of one instruction. LHiew always advances by instructions.
 - **Direction toggle** — `Alt-F7` flips the next direction from the dialog. LHiew takes it from `n` / `N` / `Shift-F7`.
 - **Strings dialog** — Hiew changes the minimum length with `+` / `-`, saves the list with `F10`, and in code view finds references to a string. LHiew's `Alt-F6` takes the length from `MinStringLength` in `lhiew.ini`; `lhiew strings` takes `--min-len` and prints the list.
 
@@ -48,6 +50,7 @@ Marking, coloring, writing, reading, filling, copying, moving and deleting block
 ## Executables
 
 - **Directory and flag editing** — LHiew edits the PE `ImageBase`, `TimeDateStamp` and section address, file pointer and flags. Other header fields, delay imports, exports and bound imports are read-only.
+- **Sorting** — Hiew sorts imports by name, ordinal or library, exports by name, ordinal or offset, and resources by type, offset or size. LHiew keeps the order of the file.
 - **Import table rebuilding** — LHiew edits existing names and ordinals at their current byte width; it never adds or removes entries, and regenerates no checksums or signatures.
 - **VxD/VMM service names from a file** *(6.03)* — `hiew.vmm` names the services behind LE `VMMcall` / `VxDcall`. LHiew names them from a built-in table of common drivers and shows numbers for the rest.
 
@@ -61,15 +64,16 @@ Marking, coloring, writing, reading, filling, copying, moving and deleting block
 - **Multiple files** — `F9` opens another file, `Tab` moves through the file history, `Ctrl-BkSp` lists open files, `Ctrl-F11` / `Ctrl-F12` step through command-line arguments. LHiew opens `argv[1]` and nothing else.
 - **File navigator** *(6.03)* — a directory browser with sorting, filters, hidden files, filename completion and new-file creation. `Ctrl-F1` / `F3` / `F5` / `F7` remember four directories and `Ctrl-F2` / `F4` / `F6` / `F8` return to them. LHiew shows an empty viewer when started without a path.
 - **File history** *(6.03)* — `hiew.sav` also keeps the files opened before. LHiew's `Ctrl-F10` session covers one file, its cursor position and its bookmarks.
-- **Drives** — LHiew views and edits block devices, but has no partition or filesystem browser. It writes a rollback journal before each save to a device and has no command that applies one.
+- **Drives** — LHiew views and edits block devices, but has no partition or filesystem browser.
 - **HEM plugins** — `F11` loads Hiew External Modules. LHiew's `F11` loads its own `.so` plugins and cannot run `.hem` files.
 - **Information panel** — `Ctrl-Alt` shows the full path, file size, free memory and the last error. LHiew has a one-line status bar.
 - **Screenshots and beeps** — `Alt-P` saves a text screenshot to a file or the clipboard; `Alt-B` toggles beeps.
 
 ## Display
 
-- **Unicode/UTF-8** — release VIII advertises Unicode and UTF-8 support. LHiew can draw UTF-8 in text view, but no key or setting turns it on, so each byte takes one cell.
-- **Text-mode preferences** *(6.03)* — `[Wrap]` and `[Tab]` handling (on, off or auto), and translation tables from `hiew.xlt`, with `[XlatTableIndex]` choosing the default. LHiew's `Alt-F8` steps through built-in tables only. Its code also has line wrapping, a tab size and an `.xlt` reader, but no key or setting reaches them.
+- **UTF-16** — release VIII advertises Unicode support. LHiew's text view draws UTF-8, with [`Utf8 = On`](docs/settings.md#text-view), but not UTF-16. The status bar shows file names in ASCII only.
+- **Text view keys** — `F2` wraps lines, `F6` picks the line ending (CR LF, CR, LF or none) and `Ctrl-F6` expands tabs. LHiew takes `Wrap` and `Tab` from [`lhiew.ini`](docs/settings.md#text-view) only, always ends lines at LF, and scrolls sideways by 8 columns, where Hiew has `StepCtrlRight`.
+- **Table menu** — `F8` in text view lists the character tables, and `F9` shows one. LHiew's `Alt-F8` steps to the next table.
 - **Color configuration** — Hiew sets its colors in the INI file, and Hiewix 1.20 adds a general palette and hex-mode byte coloring. LHiew has fixed colors: 16 for marked blocks, and inverse video for the selection.
 
 ## Where the gaps bite first
@@ -80,7 +84,7 @@ The three [workflow scenarios](https://lock.cmpxchg8b.com/hiew.html) show what i
 - **Patching an executable** works, including the assembler and comments. The call has to be found without import names on operands.
 - **Repairing a damaged file** has the pieces it needs: a macro can run `Shift-F2` to delete bytes.
 
-Import names on operands, and settings for UTF-8, wrapping and `.xlt` tables, therefore come first.
+Import names on operands therefore come first.
 
 This is a record of gaps, not a plan to reproduce DOS-era behavior, file
 formats or editing constraints.

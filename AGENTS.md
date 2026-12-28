@@ -74,13 +74,14 @@ below are the contracts the headers do not state.
 - **file_buffer** — reads `global_cfg.fp` with `pread` through a fixed number of windows, so memory does not grow with the file. Use `file_read`, `file_byte` or `file_source`, which include pending edits; `file_read_saved` does not. Nothing may keep the whole file in memory. A failed read gives zeros and is kept for `file_report_error` until the next `file_refresh`; never show such bytes without reporting it. `open_file` reports a failure and keeps the current view; `open_file_to_view` exits instead.
 - **hex_edit** — writable reopen with file identity checks, mandatory backup before edit enable. Pending bytes live in sorted change records, which `hex_edit_apply` lays over what `file_buffer` reads. `hex_edit_patch` validates and reserves an entire group of field changes before staging any bytes. An operation that stages in parts wraps them in `hex_edit_group_begin` and `hex_edit_group_end`, so that they undo as one step and a failure takes them all back. `hex_edit_preview` stages without a backup and refuses to save. Saves verify file identity/version and expected original bytes; failed saves retain pending records. Discard drops the records and reads the originally opened file again. See `docs/hex-editing.md` for limits and failure semantics.
 - **block_ops** — block file I/O, fills and formatted export. Fills and reads stage through `hex_edit_patch`. Insert, delete, copy and move instead rebuild the file through a sibling temporary file and rename it, after `file_backup_ensure`; they refuse to run with pending edits. A rebuild moves every stored file offset through `move_stored_offsets`; add new per-offset state there. Check any output path with `file_is_open_file`.
-- **device** — block-device menu and rollback journals. A device gets a journal instead of a `.backup`, written before each save. Nothing applies a journal yet.
+- **device** — block-device menu and rollback journals. A device gets a journal instead of a `.backup`, written before each save, with the old and the new bytes. `lhiew restore` stages the old ones as an ordinary edit, and only if `device_journal_matches_file` finds the new ones still there. Raise `DEVICE_JOURNAL_VERSION` when the layout changes.
 - **file_backup** — preserves an existing independent regular backup; source changes or backup failures prevent editing. Flushes the copy and parent directory before editing begins.
 - **executable** (plus `executable_{elf,macho,pe,ne,linear,nlm}.c`) — bounded ELF, Mach-O, PE32/PE32+/TE, NE, LE/LX and i386 NLM parsers, independent of editor state. Errors disable all structured edits, except that `problems` holds those of PE export, resource, exception and load configuration tables, which affect only their own tab. Initialize `executableInfo` to zero and release its rows with `executable_free`.
 - **executable_browser** — uses the existing hex edit transaction/save/discard path; paired PE lookup/IAT changes stage together. See `docs/executable-imports.md` for format limits.
 - **editor** — `switch_mode` recomputes `cx`/`cy`/`numrows` from `cur_byte` with overflow-safe row arithmetic.
 - **input** — `editor_process_keypress` dispatches every key, including quit (`Ctrl-Q` or `Ctrl-C`) and suspend (`Ctrl-Z`).
 - **render** — per-mode row drawing, status/message bars, scrolling, `editor_refresh_screen`. `draw_text_at`, `draw_hex_at` and `draw_instruction` draw one row for both the viewer and the command line.
+- **text_layout** — the rows of Text mode when `Wrap` or `Utf8` make them vary in length. A row start must depend only on the file and the width: `tests/test_text_layout.c` compares jumping to a row with walking to it. Ask `text_rows_vary` before doing arithmetic with `cur_screencols`.
 - **binary** — bounded ELF, PE/TE, NE, LE/LX, DOS MZ, Mach-O and i386 NLM parsing. A universal Mach-O file needs a slice choice first. Distinguishes raw, detected, unsupported, malformed and archive files, without heap allocation. NLM uses file offsets because its load base is not encoded.
 - **archive** — `archive_name` recognizes archives and compressed files by signature, with a further check where a signature is short. LHiew only asks to unpack them; it never reads their contents. Add a format as a table row, plus a case in `tests/test_archive.c`.
 - **search** — `search_compile` rejects incomplete hexadecimal pairs and caps patterns at `SEARCH_PATTERN_MAX`; `search_find` scans a `byteSource` in overlapping blocks without changing editor state. The prompt, repeat and status handling live in the same module and move `cur_byte` through `switch_mode()`.
@@ -92,7 +93,7 @@ below are the contracts the headers do not state.
 - **wildcard** — the one matcher for all filters; matching time stays bounded.
 - **names**, **color_markers** — `<filename>.names` and `<filename>.cmarkers`, read by `open_file` once the format is known and saved after each change. Treat both as untrusted input, and never overwrite one that did not load.
 - **sidecar** — names those files and replaces a file through a temporary one, so that a failed write keeps the old contents.
-- **config**, **macros**, **help**, **xlat** — INI and session files, key macros, F1 topics and character tables. A failed load keeps the previous state.
+- **config**, **macros**, **help**, **xlat** — INI and session files, key macros, F1 topics and character tables. A failed load keeps the previous state. Settings use Hiew's names where it has them; list each in `docs/settings.md`.
 - **plugin** — loads native `.so` files. Loading runs their code, so search only directories the user configured, never the current one.
 - **cli** — reads arguments and prints, nothing else. Each command calls the function behind the matching key; put behavior in that shared module. A new viewer operation also needs a command, a row in `docs/cli.md` and a test in `tests/test_cli.py`.
 
@@ -101,7 +102,8 @@ below are the contracts the headers do not state.
 The canonical cursor state is `global_cfg.cur_byte` (an absolute byte offset
 into the file). `cx`/`cy` are derived from it via `cur_screencols`. When adding a
 movement or mode feature, update `cur_byte` and let `switch_mode()` re-derive the
-rest; do not maintain `cx`/`cy` independently. Initialize all new state in
+rest; do not maintain `cx`/`cy` independently. Where text rows vary in length,
+`cur_screencols` is 1, so `cy` and `rowoff` are byte offsets. Initialize all new state in
 `init_editor()`.
 
 `editorMode` (`TEXT_MODE`, `HEX_MODE`, `DISASSEMBLER_MODE`) selects which

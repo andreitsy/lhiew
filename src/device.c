@@ -346,6 +346,8 @@ static uint64_t journal_checksum(const deviceRollbackJournal *journal) {
         hash = fnv1a_update(hash, rhdr, sizeof(rhdr));
         hash = fnv1a_update(hash, journal->records[i].original_bytes,
                             journal->records[i].length);
+        hash = fnv1a_update(hash, journal->records[i].written_bytes,
+                            journal->records[i].length);
     }
     return hash;
 }
@@ -517,7 +519,8 @@ int device_journal_write(const char *path, const deviceRollbackJournal *journal)
     }
     for (size_t i = 0; i < journal->record_count; ++i) {
         const deviceRollbackRecord *rec = &journal->records[i];
-        if (!rec->length || rec->length > JOURNAL_RECORD_MAX_LEN || !rec->original_bytes) {
+        if (!rec->length || rec->length > JOURNAL_RECORD_MAX_LEN ||
+            !rec->original_bytes || !rec->written_bytes) {
             errno = EINVAL;
             return 0;
         }
@@ -576,7 +579,8 @@ int device_journal_write(const char *path, const deviceRollbackJournal *journal)
         write_le64(rhdr, journal->records[i].offset);
         write_le32(rhdr + 8, journal->records[i].length);
         ok = write_all_fd(fd, rhdr, sizeof(rhdr)) &&
-             write_all_fd(fd, journal->records[i].original_bytes, journal->records[i].length);
+             write_all_fd(fd, journal->records[i].original_bytes, journal->records[i].length) &&
+             write_all_fd(fd, journal->records[i].written_bytes, journal->records[i].length);
     }
 
     if (ok) {
@@ -613,8 +617,10 @@ int device_journal_write(const char *path, const deviceRollbackJournal *journal)
 void device_journal_free(deviceRollbackJournal *journal) {
     if (!journal)
         return;
-    for (size_t i = 0; i < journal->record_count; ++i)
+    for (size_t i = 0; i < journal->record_count; ++i) {
         free(journal->records[i].original_bytes);
+        free(journal->records[i].written_bytes);
+    }
     free(journal->records);
     memset(journal, 0, sizeof(*journal));
 }
@@ -718,23 +724,20 @@ int device_journal_read(const char *path, deviceRollbackJournal *out) {
             errno = EBADMSG;
             return 0;
         }
-        uint8_t *bytes = malloc(len);
-        if (!bytes) {
-            close(fd);
-            device_journal_free(out);
+        deviceRollbackRecord *record = &out->records[i];
+        *record = (deviceRollbackRecord){off, len, malloc(len), malloc(len)};
+        out->record_count = i + 1;
+        int ok = record->original_bytes && record->written_bytes;
+        if (!ok)
             errno = ENOMEM;
-            return 0;
-        }
-        if (!read_exact_fd(fd, bytes, len)) {
+        if (!ok || !read_exact_fd(fd, record->original_bytes, len) ||
+            !read_exact_fd(fd, record->written_bytes, len)) {
             int err = errno;
-            free(bytes);
             close(fd);
             device_journal_free(out);
             errno = err;
             return 0;
         }
-        out->records[i] = (deviceRollbackRecord){off, len, bytes};
-        out->record_count = i + 1;
     }
 
     /* Reject trailing bytes after the declared records. */
@@ -758,46 +761,34 @@ int device_journal_read(const char *path, deviceRollbackJournal *out) {
     return 1;
 }
 
-int device_journal_restore_fd(int fd, const deviceRollbackJournal *journal) {
-    if (fd < 0 || !journal) {
-        errno = EINVAL;
-        return 0;
-    }
-    size_t target_size = 0;
-    if (!file_fd_size(fd, &target_size, NULL))
-        return 0;
-    if ((uint64_t)target_size != journal->device_size) {
-        errno = EINVAL;
+int device_journal_matches_file(const deviceRollbackJournal *journal) {
+    if (journal->device_size != (uint64_t)global_cfg.num_bytes) {
+        editor_set_status_message("The journal is for a device of %" PRIu64 " bytes, not %zu",
+                                  journal->device_size, global_cfg.num_bytes);
         return 0;
     }
     for (size_t i = 0; i < journal->record_count; ++i) {
-        const deviceRollbackRecord *rec = &journal->records[i];
-        if (!rec->length || !rec->original_bytes ||
-            rec->offset > journal->device_size ||
-            (uint64_t)rec->length > journal->device_size - rec->offset ||
-            rec->offset > (uint64_t)INT64_MAX) {
-            errno = EINVAL;
-            return 0;
-        }
-        size_t done = 0;
-        while (done < rec->length) {
-            ssize_t n = pwrite(fd, rec->original_bytes + done, rec->length - done,
-                               (off_t)(rec->offset + done));
-            if (n < 0 && errno == EINTR)
-                continue;
-            if (n <= 0) {
-                if (!n)
-                    errno = EIO;
+        const deviceRollbackRecord *record = &journal->records[i];
+        uint8_t bytes[4096];
+        for (uint32_t done = 0, count; done < record->length; done += count) {
+            uint32_t left = record->length - done;
+            count = left < sizeof(bytes) ? left : (uint32_t)sizeof(bytes);
+            size_t offset = (size_t)record->offset + done;
+            if (!file_read(offset, bytes, count)) {
+                file_report_error();
                 return 0;
             }
-            done += (size_t)n;
+            for (uint32_t k = 0; k < count; ++k) {
+                if (bytes[k] == record->written_bytes[done + k] ||
+                    bytes[k] == record->original_bytes[done + k])
+                    continue;
+                editor_set_status_message("Offset 0x%zx changed since this save; restore any "
+                                          "newer journal first", offset + k);
+                return 0;
+            }
         }
     }
-    int rc;
-    do {
-        rc = fsync(fd);
-    } while (rc < 0 && errno == EINTR);
-    return rc == 0;
+    return 1;
 }
 
 /* --- Interactive Alt-F3 Device Menu --- */

@@ -17,6 +17,7 @@
 #include "lhiew/input.h"
 #include "lhiew/names.h"
 #include "lhiew/render.h"
+#include "lhiew/text_layout.h"
 #include "lhiew/terminal.h"
 
 #include <ctype.h>
@@ -595,6 +596,8 @@ int block_ops_export_formatted(size_t start, size_t end, editorMode mode,
     file_refresh();
     size_t saved_cols = global_cfg.screencols;
     size_t saved_cur_cols = global_cfg.cur_screencols;
+    size_t saved_col_offset = global_cfg.text_col_offset;
+    global_cfg.text_col_offset = 0;
     int ok = 1;
     int io_error = 0;
 
@@ -652,11 +655,19 @@ int block_ops_export_formatted(size_t start, size_t end, editorMode mode,
         if (!global_cfg.screencols)
             global_cfg.screencols = 80;
         size_t cols = global_cfg.screencols;
+        int varying = text_rows_vary();
+        if (varying && text_rows_scroll())
+            global_cfg.screencols = SIZE_MAX;   /* Print long lines in full. */
         append_buffer ab = ABUF_INIT;
         size_t pos = start;
         size_t remaining = end - start + 1;
         while (remaining > 0) {
-            size_t take = remaining < cols ? remaining : cols;
+            size_t row = cols;
+            if (varying) {
+                text_next_row(pos, &row);
+                row -= pos;
+            }
+            size_t take = remaining < row ? remaining : row;
             draw_text_at(&ab, pos, take);
             append_to_buffer(&ab, "\n", 1);
             pos += take;
@@ -679,6 +690,7 @@ int block_ops_export_formatted(size_t start, size_t end, editorMode mode,
 
     global_cfg.screencols = saved_cols;
     global_cfg.cur_screencols = saved_cur_cols;
+    global_cfg.text_col_offset = saved_col_offset;
 
     if (close(fd) != 0 && ok) {
         io_error = errno;

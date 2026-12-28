@@ -624,13 +624,22 @@ static void test_help_external_file_parser(void) {
         "Missing header\n[A]\nhello\n",
         "[HiewMacro 1.0]\n[A]\nhello\n",
         "[HiewHelp 7.00]\n[End]\n",
-        "[HiewHelp 7.00]\nOrphan line before section\n[A]\nhi\n",
     };
     for (size_t i = 0; i < sizeof(bad_files) / sizeof(bad_files[0]); ++i) {
         ASSERT(!help_load_buffer(bad_files[i], strlen(bad_files[i])));
         ASSERT_EQ(help_section_count(), 2u);
         ASSERT_STR_EQ(help_section(0)->name, "Intro");
     }
+    const char hiew_file[] =
+        "                [HiewHelp 7.00]\r\n\r\n * To activate:   press F1\r\n;\r\n"
+        "[StringEdit]\r\n Enter             - enter string\r\n[FindEdit]\r\n+[StringEdit]\r\n"
+        "[End]              *** End of helpfile ***\r\n[Not read]\r\n";
+    ASSERT(help_load_buffer(hiew_file, sizeof(hiew_file) - 1));
+    ASSERT_EQ(help_section_count(), 2u);
+    ASSERT_STR_EQ(help_section(0)->name, "StringEdit");
+    ASSERT_EQ(help_section(0)->line_count, 1u);
+    ASSERT_EQ(help_section(1)->link_count, 1u);
+
     /* Embedded NUL is rejected. */
     const char nul_hlp[] = "[HiewHelp 7.00]\n[A]\nhi\0there\n[End]\n";
     ASSERT(!help_load_buffer(nul_hlp, sizeof(nul_hlp) - 1));

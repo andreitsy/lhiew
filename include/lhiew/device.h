@@ -10,7 +10,7 @@
 #define DEVICE_SIZE_STR_MAX    32
 #define DEVICE_JOURNAL_PATH_MAX 512
 #define DEVICE_JOURNAL_MAGIC   "LHIEWDEVJRN"
-#define DEVICE_JOURNAL_VERSION 1u
+#define DEVICE_JOURNAL_VERSION 2u
 
 typedef struct deviceEntry {
     unsigned int dev_major;
@@ -32,7 +32,8 @@ typedef struct deviceList {
 typedef struct deviceRollbackRecord {
     uint64_t offset;
     uint32_t length;
-    uint8_t *original_bytes;
+    uint8_t *original_bytes;     /* What the save replaced. */
+    uint8_t *written_bytes;      /* What it put there. */
 } deviceRollbackRecord;
 
 typedef struct deviceRollbackJournal {
@@ -60,7 +61,11 @@ void device_list_free(deviceList *list);
 int  device_journal_default_path(const char *device_path, char *out, size_t out_size);
 int  device_journal_write(const char *path, const deviceRollbackJournal *journal);
 int  device_journal_read(const char *path, deviceRollbackJournal *out);
-int  device_journal_restore_fd(int fd, const deviceRollbackJournal *journal);
+/* Check that the open file is the one the journal describes: it has the same size, and
+   each byte is still the one saved, or the original where the save or an earlier
+   restore stopped halfway. Reports any difference in the status message. Restoring
+   means staging original_bytes, which makes a restore an ordinary edit. */
+int  device_journal_matches_file(const deviceRollbackJournal *journal);
 void device_journal_free(deviceRollbackJournal *journal);
 
 /* Interactive Alt-F3 Device menu hooks. */

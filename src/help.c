@@ -73,7 +73,8 @@ static const char *const BUILTIN_HELP_PARTS[] = {
     "  Alt-1..Alt-8   Restore bookmark slot 1..8 for current mode\n"
     "  Alt-- / Alt-0  Delete active bookmark / clear mode bookmarks\n"
     "  Ctrl-Left/Rt   Horizontal scroll in Text mode (step 8)\n"
-    "  Alt-F8         Cycle character translation table (XLT)\n"
+    "                 Wrap, Tab, TabSize, Utf8 in lhiew.ini shape its rows\n"
+    "  Alt-F8         Cycle character translation table (XLT; XlatFile in ini)\n"
     "  $              Copy current offset (or .VA if mapped/rebased)\n"
     "\n"
     "See also: +[General]  +[Disassembler]  +[Blocks]\n"
@@ -335,12 +336,15 @@ static int parse_help_doc(const char *text, size_t length, helpDoc *out) {
         if (line_len > 0 && line[0] == ';')
             continue;
 
-        /* Section headers and [End] start with '[' at column 0 and end with ']'. */
+        /* Hiew's own file has a remark after [End]. */
+        if (line_len >= 5 && strncasecmp(line, "[End]", 5) == 0 &&
+            (line_len == 5 || line[5] == ' ' || line[5] == '\t'))
+            break;
+
+        /* Section headers start with '[' at column 0 and end with ']'. */
         if (trimmed_end >= 3 && line[0] == '[' && line[trimmed_end - 1] == ']') {
             size_t name_len = trimmed_end - 2;
             const char *name = line + 1;
-            if (name_len == 3 && strncasecmp(name, "End", 3) == 0)
-                break;
             if (!append_section(out, name, name_len)) {
                 free_doc(out);
                 return 0;
@@ -348,13 +352,9 @@ static int parse_help_doc(const char *text, size_t length, helpDoc *out) {
             continue;
         }
 
-        if (!out->count) {
-            /* Before the first section, allow only blank lines. */
-            if (trimmed_end == 0)
-                continue;
-            free_doc(out);
-            return 0;
-        }
+        /* What precedes the first section describes the file. */
+        if (!out->count)
+            continue;
 
         if (!append_section_line(&out->sections[out->count - 1], line, line_len)) {
             free_doc(out);

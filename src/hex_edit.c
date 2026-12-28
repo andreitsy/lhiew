@@ -453,18 +453,23 @@ static int write_device_rollback_journal(void) {
             j++;
         }
         size_t len = j - i;
-        uint8_t *orig = malloc(len);
-        if (!orig) {
+        uint8_t *orig = malloc(len), *written = malloc(len);
+        if (!orig || !written) {
+            free(orig);
+            free(written);
             device_journal_free(&journal);
             errno = ENOMEM;
             return 0;
         }
-        for (size_t k = 0; k < len; ++k)
+        for (size_t k = 0; k < len; ++k) {
             orig[k] = changes[i + k].before;
+            written[k] = changes[i + k].after;
+        }
         journal.records[r++] = (deviceRollbackRecord){
             .offset = (uint64_t)changes[i].offset,
             .length = (uint32_t)len,
             .original_bytes = orig,
+            .written_bytes = written,
         };
         journal.record_count = r;
         i = j;

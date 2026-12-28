@@ -144,8 +144,19 @@ later saves atomic.
 Block devices, such as `/dev/sdb`, get no `.backup`. After a confirmation, each save
 first writes the original bytes to a rollback journal in `$LHIEW_JOURNAL_DIR` or
 `$XDG_STATE_HOME/lhiew` (`~/.local/state/lhiew` by default), and the message line then
-names the journal file. **LHiew cannot apply that
-journal yet**, so make your own copy of anything you cannot afford to lose.
+names the journal file. To undo that save, run:
+
+```sh
+lhiew restore /dev/sdb --journal PATH --dry-run   # Show what would change
+lhiew restore /dev/sdb --journal PATH
+```
+
+It asks nothing further. It writes only if the device has the size in the journal and
+still holds the bytes of that save, so another disk under the same name is left alone.
+After several saves over the same bytes, restore the newest journal first. A restore is a
+save too and leaves its own journal. FILE can also be an image of the device; that gets a
+`.backup` instead. A journal covers one save, not the whole device, so make your own copy
+of anything you cannot afford to lose.
 
 The viewer reads a file through 16 windows of 64 KiB, and a search through blocks of
 at most 256 KiB, so memory use does not grow with the file. Pending changes are kept

@@ -1,5 +1,7 @@
 #include "lhiew/types.h"
 #include "test_harness.h"
+#include "lhiew/xlat.h"
+#include "lhiew/help.h"
 #include "lhiew/architecture.h"
 #include "lhiew/bookmarks.h"
 #include "lhiew/config.h"
@@ -120,6 +122,13 @@ static void test_ini_parsing_valid_options(void) {
                           ini2, strlen(ini2)));
     ASSERT(config_load_ini(tmp_ini));
     ASSERT_EQ(global_cfg.mode, DISASSEMBLER_MODE);
+    ASSERT_EQ(global_cfg.disassembler_mode, MODE_LONG_COMPAT_16);
+    /* Going back to Auto after another CPU keeps the setting. */
+    size_t last = architecture_profile_count() - 1;
+    ASSERT(architecture_profile(last)->spec.id != ARCH_X86);
+    architecture_select(last);
+    architecture_select(0);
+    ASSERT_EQ(global_cfg.architecture, ARCH_X86);
     ASSERT_EQ(global_cfg.disassembler_mode, MODE_LONG_COMPAT_16);
     ASSERT_EQ(global_cfg.intel_syntax, 0);
     ASSERT_EQ(global_cfg.pack_nops, 0);
@@ -445,6 +454,68 @@ static void test_undo_redo_save_edit_undo_policy(void) {
     cleanup_paths();
 }
 
+static void test_ini_text_and_help_settings(void) {
+    setup_editor_clean();
+    char folder[] = "/tmp/lhiew-ini-dir-XXXXXX", ini[64], xlt[64], hlp[64], text[64];
+    ASSERT(mkdtemp(folder) != NULL);
+    snprintf(ini, sizeof(ini), "%s/lhiew.ini", folder);
+    snprintf(xlt, sizeof(xlt), "%s/my.xlt", folder);
+    snprintf(hlp, sizeof(hlp), "%s/my.hlp", folder);
+    snprintf(text, sizeof(text), "%s/file.txt", folder);
+
+    uint8_t tables[16 + 784] = "HiewXlat";
+    tables[14] = 5;
+    tables[15] = 0x40;
+    strcpy((char *)tables + 16, "Mine");
+    FILE *file = fopen(xlt, "wb");
+    ASSERT(file && fwrite(tables, 1, sizeof(tables), file) == sizeof(tables) && !fclose(file));
+    file = fopen(hlp, "w");
+    ASSERT(file && fputs("[HiewHelp 7.00]\n[My topic]\nhello\n[End]\n", file) >= 0 && !fclose(file));
+    file = fopen(text, "w");
+    ASSERT(file && fputs("one\ntwo\n", file) >= 0 && !fclose(file));
+
+    /* Paths are relative to the INI file, and the index may come before its tables. */
+    file = fopen(ini, "w");
+    ASSERT(file && fputs("Wrap = Auto\nTab = Off\nTabSize = 4\nUtf8 = On\nXlatTableIndex = 1\n"
+                         "XlatFile = my.xlt\nHelpFile = my.hlp\n", file) >= 0 && !fclose(file));
+    char program[] = "lhiew", option[] = "--ini";
+    char *arguments[] = {program, option, ini, text};
+    viewerStartupOptions options;
+    char error[128];
+    ASSERT(config_parse_viewer_args(4, arguments, &options, error, sizeof(error)));
+    ASSERT(config_apply_startup(&options, error, sizeof(error)));
+    ASSERT_EQ(global_cfg.text_rows, TEXT_ROWS_AUTO);
+    ASSERT_EQ(global_cfg.text_tabs, TEXT_TABS_OFF);
+    ASSERT_EQ(global_cfg.text_tab_size, 4u);
+    ASSERT_EQ(global_cfg.text_utf8, 1);
+    ASSERT_STR_EQ(xlat_current_name(), "Mine");
+    ASSERT(help_find_section("My topic", NULL));
+    ASSERT_EQ(global_cfg.cur_screencols, 1u);
+
+    /* A file that does not load is reported, also after the viewed file is open. */
+    file = fopen(ini, "w");
+    ASSERT(file && fputs("Wrap = On\nTabSize = 0\nXlatFile = none.xlt\n", file) >= 0 &&
+           !fclose(file));
+    ASSERT(config_apply_startup(&options, error, sizeof(error)));
+    ASSERT_EQ(global_cfg.text_rows, TEXT_ROWS_WRAPPED);
+    ASSERT_EQ(global_cfg.text_tab_size, 4u);
+    ASSERT_STR_EQ(global_cfg.statusmsg, "Cannot load character tables from 'none.xlt'");
+    file = fopen(ini, "w");
+    ASSERT(file && fputs("Wrap = Off\nXlatTableIndex = 9\n", file) >= 0 && !fclose(file));
+    ASSERT(config_load_ini(ini));
+    ASSERT_EQ(global_cfg.text_rows, TEXT_ROWS_LINES);
+    ASSERT(strstr(global_cfg.statusmsg, "past the last table, 1") != NULL);
+
+    xlat_reset();
+    help_reset_builtin();
+    unlink(ini);
+    unlink(xlt);
+    unlink(hlp);
+    unlink(text);
+    ASSERT_EQ(rmdir(folder), 0);
+    cleanup_paths();
+}
+
 int main(void) {
     RUN_TEST(test_ini_parsing_valid_options);
     RUN_TEST(test_ini_comments_and_invalid_values);
@@ -453,5 +524,6 @@ int main(void) {
     RUN_TEST(test_undo_redo_single_byte_edits);
     RUN_TEST(test_undo_redo_atomic_patch_group);
     RUN_TEST(test_undo_redo_save_edit_undo_policy);
+    RUN_TEST(test_ini_text_and_help_settings);
     TEST_REPORT();
 }

@@ -25,6 +25,7 @@
 #include "lhiew/search.h"
 #include "lhiew/strings.h"
 #include "lhiew/terminal.h"
+#include "lhiew/text_layout.h"
 #include "lhiew/xlat.h"
 
 #include <stdlib.h>
@@ -198,6 +199,37 @@ static size_t disassembler_page_position(size_t position, int key) {
     }
 }
 
+/* Move the cursor where rows vary in length. Up and Down keep its column. */
+static size_t move_in_varying_rows(size_t position, int key) {
+    size_t start = text_row_start(position), row = start;
+    size_t steps = key == PAGE_UP || key == PAGE_DOWN ? global_cfg.screenrows : 1;
+    switch (key) {
+        case HOME_KEY:
+            return start;
+        case END_KEY:
+            return text_offset_at(start, SIZE_MAX);
+        case ARROW_UP:
+        case 'k':
+        case PAGE_UP:
+            while (steps-- && row)
+                row = text_row_start(row - 1);
+            break;
+        case ARROW_DOWN:
+        case 'j':
+        case PAGE_DOWN: {
+            size_t next;
+            while (steps-- && text_next_row(row, &next))
+                row = next;
+            if (row == start)
+                return global_cfg.num_bytes;
+            break;
+        }
+        default:
+            return position;
+    }
+    return row == start ? position : text_offset_at(row, text_column(start, position));
+}
+
 void editor_move_cursor(int key) {
     if (global_cfg.window_too_small || !global_cfg.num_bytes)
         return;
@@ -207,8 +239,14 @@ void editor_move_cursor(int key) {
     global_cfg.edit_nibble = 0;
     if (key == ARROW_LEFT || key == 'h') {
         if (position) position--;
+        if (global_cfg.mode == TEXT_MODE)
+            position = text_character_start(position);
     } else if (key == ARROW_RIGHT || key == 'l') {
-        if (position < global_cfg.num_bytes) position++;
+        size_t character = position;
+        do {
+            if (position < global_cfg.num_bytes) position++;
+        } while (global_cfg.mode == TEXT_MODE && position < global_cfg.num_bytes &&
+                 text_character_start(position) <= character);
     } else if (key == CTRL_HOME || key == CTRL_END) {
         position = key == CTRL_HOME ? 0 : global_cfg.num_bytes - 1;
     } else if (global_cfg.mode == DISASSEMBLER_MODE) {
@@ -249,6 +287,8 @@ void editor_move_cursor(int key) {
                 }
                 break;
         }
+    } else if (global_cfg.mode == TEXT_MODE && text_rows_vary()) {
+        position = move_in_varying_rows(position, key);
     } else {
         switch (key) {
             case HOME_KEY:
@@ -345,6 +385,17 @@ static void handle_view_mouse(void) {
         return;
     size_t y = row - 1;
     size_t x = col - 1;
+
+    if (global_cfg.mode == TEXT_MODE && text_rows_vary()) {
+        size_t start = global_cfg.rowoff;
+        while (y--)
+            if (!text_next_row(start, &start))
+                return;
+        global_cfg.cur_byte = text_offset_at(start, x + global_cfg.text_col_offset);
+        global_cfg.edit_nibble = 0;
+        switch_mode();
+        return;
+    }
 
     if (global_cfg.mode == TEXT_MODE) {
         size_t columns = global_cfg.cur_screencols ? global_cfg.cur_screencols : 1;
@@ -962,7 +1013,9 @@ static void dispatch_key_internal(int c, int from_macro) {
             }
             break;
         case CTRL_RIGHT:
-            if (global_cfg.mode == TEXT_MODE &&
+            if (global_cfg.mode == TEXT_MODE && !text_rows_scroll())
+                editor_set_status_message("Rows already fit the screen");
+            else if (global_cfg.mode == TEXT_MODE &&
                 global_cfg.text_col_offset <= SIZE_MAX - TEXT_HSCROLL_STEP) {
                 global_cfg.text_col_offset += TEXT_HSCROLL_STEP;
             }

@@ -50,7 +50,7 @@ typedef enum cliArgument {
     OPT_ASM, OPT_REPLACE_HEX, OPT_REPLACE_TEXT, OPT_IGNORE_CASE,
     OPT_BACKWARD, OPT_NAME, OPT_ORDINAL, OPT_EXPR, OPT_PROGRAM, OPT_SCRIPT, OPT_XOR,
     OPT_OUTPUT, OPT_DEST_OFFSET, OPT_EXTRACT_OFFSET, OPT_MODE, OPT_INSERT, OPT_NOP, OPT_RANDOM,
-    OPT_MIN_LEN, OPT_FILTER, OPT_UTF16, OPT_MODULE, OPT_PATTERN,
+    OPT_MIN_LEN, OPT_FILTER, OPT_UTF16, OPT_MODULE, OPT_PATTERN, OPT_JOURNAL,
     OPT_DRY_RUN, OPT_JSON, OPT_HELP, OPT_LIMIT,
     ARG_FILE, ARG_END, ARG_INVALID
 } cliArgument;
@@ -96,6 +96,7 @@ static const cliOption option_table[OPT_LIMIT] = {
     [OPT_UTF16] = {"--utf16", NULL, "Extract UTF-16LE strings instead of ASCII"},
     [OPT_MODULE] = {"--module", "PATH", "Path to a shared-object (.so) plugin"},
     [OPT_PATTERN] = {"--pattern", "PATTERN", "Instruction wildcard sequence (use / between instructions)"},
+    [OPT_JOURNAL] = {"--journal", "PATH", "Rollback journal that a save to a block device left"},
     [OPT_DRY_RUN] = {"--dry-run", NULL, "Show the change without writing FILE or a backup"},
     [OPT_JSON] = {"--json", NULL, "Print one JSON object"},
     [OPT_HELP] = {"--help", NULL, "Show this help"},
@@ -1609,6 +1610,36 @@ static int run_devices(const cliOptions *options) {
     return CLI_OK;
 }
 
+/* Undo one save to a block device. Naming the device and the journal is the
+   confirmation that the viewer asks for. The restore is saved like any other edit, so
+   it leaves a journal of its own. */
+static int run_restore(const cliOptions *options) {
+    const char *path = options->values[OPT_JOURNAL];
+    if (!path)
+        return report("restore needs --journal");
+    deviceRollbackJournal journal;
+    if (!device_journal_read(path, &journal))
+        return report("cannot read journal '%s': %s", path, errno == EBADMSG
+                      ? "it is damaged or from another version of LHiew" : strerror(errno));
+    int status = CLI_ERROR;
+    hexPatch *patches = calloc(journal.record_count ? journal.record_count : 1, sizeof(*patches));
+    if (!patches) {
+        report("not enough memory");
+    } else if (!device_journal_matches_file(&journal)) {
+        report_status();
+    } else {
+        for (size_t i = 0; i < journal.record_count; ++i)
+            patches[i] = (hexPatch){(size_t)journal.records[i].offset,
+                                    journal.records[i].original_bytes,
+                                    journal.records[i].length};
+        global_cfg.device_write_confirmed = 1;
+        status = apply_patches(options, patches, journal.record_count);
+    }
+    free(patches);
+    device_journal_free(&journal);
+    return status;
+}
+
 /* --- Arguments --- */
 
 #define LISTING (BIT(OPT_OFFSET) | BIT(OPT_COUNT) | BIT(OPT_WIDTH) | BIT(OPT_JSON))
@@ -1696,6 +1727,8 @@ static const cliCommand commands[] = {
      "Run a shared-object (.so) plugin against FILE"},
     {"devices", run_devices, HEX_MODE, BIT(OPT_JSON), 0,
      "List Linux block devices discovered from /proc/partitions"},
+    {"restore", run_restore, HEX_MODE, BIT(OPT_JOURNAL) | BIT(OPT_DRY_RUN) | BIT(OPT_JSON), 0,
+     "Undo a save to a block device, or to its image, from the journal it left"},
 };
 
 static const cliCommand *find_command(const char *name) {

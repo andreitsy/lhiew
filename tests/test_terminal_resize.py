@@ -34,7 +34,7 @@ class Screen:
         self.x = self.y = 0
         self.wrap_pending = False
         self.errors = []
-        self.parse(data.decode("ascii", errors="replace"))
+        self.parse(data.decode("utf-8", errors="replace"))
 
     @property
     def lines(self):
@@ -107,7 +107,7 @@ class Screen:
 
 
 class Viewer:
-    def __init__(self, binary, filename, columns, rows, own_process_group=False):
+    def __init__(self, binary, filename, columns, rows, own_process_group=False, cwd=None):
         self.columns, self.rows = columns, rows
         self.buffer = b""
         self.latest = None
@@ -120,7 +120,7 @@ class Viewer:
         try:
             self.process = subprocess.Popen(
                 command, stdin=slave, stdout=slave, stderr=slave,
-                env=dict(os.environ, TERM="xterm-256color"), close_fds=True, **group,
+                env=dict(os.environ, TERM="xterm-256color"), close_fds=True, cwd=cwd, **group,
             )
         finally:
             os.close(slave)

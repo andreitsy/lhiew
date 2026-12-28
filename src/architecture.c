@@ -229,7 +229,7 @@ void architecture_select(size_t index) {
         return;
     if (!index) {
         /* Re-detect even if a raw file was previously forced to another CPU. */
-        global_cfg.disassembler_mode = MODE_LONG_COMPAT_32;
+        global_cfg.disassembler_mode = global_cfg.default_x86_mode;
         architecture_detect_file();
     } else {
         apply_spec(profile->spec);
