@@ -739,11 +739,34 @@ void disassemble_scan(size_t start, int (*visit)(const disassemblerRow *row, voi
     list_from(start, 0, visit, context);
 }
 
+int disassembler_instruction_at(size_t offset, size_t *start, size_t *end) {
+    if (offset >= global_cfg.num_bytes || !global_cfg.disassembler_buffer)
+        return 0;
+    disassemble_block(offset);
+    for (size_t i = 0; i < global_cfg.screenrows; ++i) {
+        const disassemblerRow *row = &global_cfg.disassembler_buffer[i];
+        if (row->start_byte <= offset && offset < row->end_byte) {
+            *start = row->start_byte;
+            *end = row->end_byte;
+            return 1;
+        }
+    }
+    return 0;
+}
+
 void disassembler_clear_cache(void) {
     if (global_cfg.disassembler_buffer && global_cfg.screenrows) {
         memset(global_cfg.disassembler_buffer, 0,
                global_cfg.screenrows * sizeof(disassemblerRow));
     }
+}
+
+void disassembler_bytes_changed(size_t offset) {
+    if (!global_cfg.disassembler_buffer)
+        return;
+    for (size_t i = 0; i < global_cfg.screenrows; ++i)
+        if (global_cfg.disassembler_buffer[i].start_byte > offset)
+            global_cfg.disassembler_buffer[i] = (disassemblerRow){0};
 }
 
 void disassembler_toggle_syntax(void) {

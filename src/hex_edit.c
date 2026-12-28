@@ -3,6 +3,7 @@
 #include "lhiew/hex_edit.h"
 #include "lhiew/architecture.h"
 #include "lhiew/device.h"
+#include "lhiew/disassembler.h"
 #include "lhiew/editor.h"
 #include "lhiew/executable.h"
 #include "lhiew/file_buffer.h"
@@ -313,6 +314,7 @@ static void stage_entries(const undoEntry *entries, const uint8_t *saved, size_t
     change_count = to + (end - from);
     /* The entries may rename an import or a symbol. */
     executable_symbols_clear();
+    disassembler_bytes_changed(entries[0].offset);
 }
 
 int hex_edit_set_byte(size_t offset, uint8_t value) {

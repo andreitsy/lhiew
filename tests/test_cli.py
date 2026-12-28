@@ -853,6 +853,16 @@ class EditingTests(CliTestCase):
                      "--nop", "--arch", "aarch64")
         self.assertEqual(path.read_bytes()[:8], b"\x1f\x20\x03\xd5" * 2)
 
+        # --nop without --count replaces the one instruction at --offset
+        code = self.file(bytes.fromhex("b83c0000000f05"), "code.bin")
+        saved = self.json("fill", code, "--offset", "0", "--nop")
+        self.assertEqual((saved["changed"], saved["saved"]), (5, True))
+        self.assertEqual(code.read_bytes(), b"\x90" * 5 + b"\x0f\x05")
+        code = self.file(bytes.fromhex("0545130505004145"), "riscv.bin")
+        for offset in ("0", "0x2"):
+            self.run_cli("fill", code, "--offset", offset, "--nop", "--arch", "riscv64")
+        self.assertEqual(code.read_bytes(), bytes.fromhex("0100130000004145"))
+
         # --random fill modifies bytes
         zeros = self.file(bytes(64), "zeros.bin")
         self.run_cli("fill", zeros, "--offset", "0", "--count", "64", "--random")
@@ -864,6 +874,8 @@ class EditingTests(CliTestCase):
         cases = ((("--offset", "0", "--count", "4"), "exactly one of --hex, --text, --nop or --random"),
                  (("--offset", "0", "--count", "4", "--nop", "--random"), "exactly one of"),
                  (("--offset", "0", "--count", "4", "--hex", "abc"), "complete byte pairs"),
+                 (("--offset", "0", "--hex", "90"), "except with --nop, --count"),
+                 (("--offset", "0xe", "--nop", "--arch", "aarch64"), "a NOP takes 4 bytes"),
                  (("--offset", "0", "--count", "4", "--text", ""), "is empty"),
                  (("--offset", "0xe", "--count", "4", "--nop"), "past the end"))
         for arguments, message in cases:

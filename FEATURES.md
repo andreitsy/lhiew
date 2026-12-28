@@ -24,7 +24,6 @@ Marking, coloring, writing, reading, filling, copying, moving and deleting block
 
 ## Editing
 
-- **NOP without marking** — while editing code, `Alt-F2` replaces the current instruction. LHiew's `Alt-F2` fills with NOPs too, but needs a marked block.
 - **Timestamp control** — `Esc` leaves without updating the file timestamp, `F10` updates it. LHiew does not manage timestamps.
 
 ## Search
