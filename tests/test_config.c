@@ -515,6 +515,17 @@ static void test_ini_text_and_help_settings(void) {
     ASSERT(help_find_section("My topic", NULL));
     ASSERT_EQ(global_cfg.cur_screencols, 1u);
 
+    static const struct { const char *value; textLineEnding ending; } endings[] = {
+        {"CRLF", TEXT_ENDING_CRLF}, {"cr", TEXT_ENDING_CR}, {"LF ; as in Hiew", TEXT_ENDING_LF},
+        {"none", TEXT_ENDING_NONE}, {"vt", TEXT_ENDING_NONE}, {"Auto", TEXT_ENDING_AUTO},
+    };
+    for (size_t i = 0; i < sizeof(endings) / sizeof(endings[0]); ++i) {
+        file = fopen(ini, "w");
+        ASSERT(file && fprintf(file, "LineFeed = %s\n", endings[i].value) > 0 && !fclose(file));
+        ASSERT(config_load_ini(ini));
+        ASSERT_EQ(global_cfg.text_ending, endings[i].ending);
+    }
+
     /* A file that does not load is reported, also after the viewed file is open. */
     file = fopen(ini, "w");
     ASSERT(file && fputs("Wrap = On\nTabSize = 0\nXlatFile = none.xlt\n", file) >= 0 &&

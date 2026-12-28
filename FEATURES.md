@@ -64,7 +64,7 @@ Marking, coloring, writing, reading, filling, copying, moving and deleting block
 ## Display
 
 - **UTF-16** — release VIII advertises Unicode support. LHiew's text view draws UTF-8, with [`Utf8 = On`](docs/settings.md#text-view), but not UTF-16. The status bar shows file names in ASCII only.
-- **Text view keys** — `F2` wraps lines, `F6` picks the line ending (CR LF, CR, LF or none) and `Ctrl-F6` expands tabs. LHiew takes `Wrap` and `Tab` from [`lhiew.ini`](docs/settings.md#text-view) only, always ends lines at LF, and scrolls sideways by 8 columns, where Hiew has `StepCtrlRight`.
+- **Scrolling step** — `StepCtrlRight` sets how far `Ctrl-Left` and `Ctrl-Right` scroll the text view. LHiew always scrolls by 8 columns.
 - **Table menu** — `F8` in text view lists the character tables, and `F9` shows one. LHiew's `Alt-F8` steps to the next table.
 - **Color configuration** — Hiew sets its colors in the INI file, and Hiewix 1.20 adds a general palette and hex-mode byte coloring. LHiew has fixed colors: 16 for marked blocks, and inverse video for the selection.
 
@@ -76,7 +76,7 @@ The three [workflow scenarios](https://lock.cmpxchg8b.com/hiew.html) show what i
 - **Patching an executable** works, including the assembler, comments, import/export/symbol names on call and jump operands, and one-touch jump labels on indirect calls and jumps through mapped pointers.
 - **Repairing a damaged file** has the pieces it needs: a macro can run `Shift-F2` to delete bytes.
 
-Text view keys and searches in other encodings therefore come next.
+Searches in other encodings therefore come next.
 
 This is a record of gaps, not a plan to reproduce DOS-era behavior, file
 formats or editing constraints.

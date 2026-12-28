@@ -335,6 +335,78 @@ class ViewingTests(CliTestCase):
         found = self.json("search", path, "--text", "END!", "--backward", "--count", 1)
         self.assertEqual(found["rows"][0]["offset"], "0x100000010")
 
+    def test_text_rows_match_the_viewer_keys(self):
+        text = b"one\ttab\r\nlone\rCR\n" + b"0123456789" * 9 + b"\nend\r\n"
+        path = self.file(text, "endings.txt")
+        f2, f6, ctrl_f6 = b"\x1bOQ", b"\x1b[17~", b"\x1b[17;5~"
+        cases = (("Wrap: on", f2, ("--wrap", "on")),
+                 ("Tabs: one column", ctrl_f6, ("--wrap", "on", "--tabs", "off")),
+                 ("Line ending: CR LF", f6, ("--eol", "crlf", "--tabs", "off")),
+                 ("Line ending: LF", f6, ("--eol", "lf", "--tabs", "off")),
+                 ("Line ending: CR", f6, ("--eol", "cr", "--tabs", "off")),
+                 ("Line ending: none", f6, ("--eol", "none")),
+                 ("Line ending: auto", f6, ("--wrap", "on", "--tabs", "off")))
+        with Viewer(self.binary, path, 60, 24) as viewer:
+            viewer.expect_mode("text", 0, len(text))
+            for message, key, arguments in cases:
+                with self.subTest(message=message):
+                    viewer.press(key)
+                    frame = viewer.expect(lambda frame: frame.lines[-1].startswith(message), message)
+                    rows = self.lines("text", path, "--width", 60, *arguments)
+                    shown = [line.rstrip() for line in frame.lines[:len(rows) + 1]]
+                    # The line ending of the last line leaves an empty row in the viewer.
+                    self.assertEqual(shown[:len(rows)], [row.rstrip() for row in rows])
+                    self.assertIn(shown[len(rows)], ("", "~"))
+            viewer.quit()
+
+    def test_text_layout_options(self):
+        path = self.file(b"a\tb\n" + b"x" * 100 + b"\nend\n", "rows.txt")
+        rows = self.lines("text", path, "--wrap", "off", "--tab-size", 4)
+        self.assertEqual(rows, ["a   b", "x" * 100, "end"])       # In full, wider than 80.
+        self.assertEqual(self.lines("text", path, "--wrap", "auto", "--tab-size", 4), rows)
+        # Listing on from next_offset repeats and skips nothing.
+        listed, offset = b"", "0"
+        while offset:
+            page = self.json("text", path, "--eol", "lf", "--offset", offset, "--count", 7)
+            listed += b"".join(bytes.fromhex(row["bytes"]) for row in page["rows"])
+            offset = page["next_offset"]
+        self.assertEqual(listed, path.read_bytes())
+        for arguments, message in ((("--wrap", "maybe"), "--wrap 'maybe' is not on, off or auto"),
+                                   (("--eol", "vt"), "--eol 'vt' is not auto, crlf, lf, cr or none"),
+                                   (("--wrap", "on", "--tab-size", "65"), "from 1 to 64"),
+                                   (("--tabs", "on"), "add --wrap"),
+                                   (("--eol", "auto", "--tabs", "on"), "add --wrap"),
+                                   (("--eol", "none", "--tab-size", "4"), "--eol none has none"),
+                                   (("--wrap", "on", "--eol", "none", "--tabs", "on"), "--eol none has none")):
+            with self.subTest(arguments=arguments):
+                self.assertIn(message, self.error("text", path, *arguments))
+        self.assertIn("--wrap", self.error("hex", path, "--wrap", "on"))
+
+    def test_text_pages_add_no_empty_rows(self):
+        # Wherever --count cuts it, also inside a CR LF, no line is empty in this text.
+        path = self.file(b"ab\r\nc\td\r\n", "pages.txt")
+        size = path.stat().st_size
+        for layout in (("--wrap", "off"), ("--wrap", "on"), ("--eol", "crlf"), ("--eol", "lf"),
+                       ("--eol", "cr", "--tabs", "off")):
+            whole = "".join(self.lines("text", path, *layout)).replace(" ", "")
+            for count in range(1, size + 1):
+                with self.subTest(layout=layout, count=count):
+                    rows, listed, offset = [], b"", "0"
+                    while offset:
+                        page = (*layout, "--offset", offset, "--count", count)
+                        rows += self.lines("text", path, *page)
+                        data = self.json("text", path, *page)
+                        listed += b"".join(bytes.fromhex(row["bytes"]) for row in data["rows"])
+                        offset = data["next_offset"]
+                    self.assertNotIn("", rows)
+                    self.assertEqual("".join(rows).replace(" ", ""), whole)
+                    self.assertEqual(listed, path.read_bytes())
+        # Lines that are empty in the file still show.
+        path = self.file(b"a\n\n\nb\n", "empty.txt")
+        self.assertEqual(self.lines("text", path, "--eol", "lf"), ["a", "", "", "b"])
+        self.assertEqual(self.lines("text", path, "--eol", "lf", "--offset", "0x2"), ["", "", "b"])
+        self.assertEqual(self.lines("text", path, "--eol", "lf", "--offset", "0x1"), ["", "", "b"])
+
 
 class SearchTests(CliTestCase):
     def offsets(self, *arguments):

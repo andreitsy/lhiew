@@ -640,10 +640,8 @@ static int export_text_rows(exportOutput *out, size_t pos, size_t end) {
         global_cfg.screencols = SIZE_MAX;   /* Print long lines in full. */
     for (size_t remaining = end - pos + 1; remaining;) {
         size_t row = cols;
-        if (varying) {
-            text_next_row(pos, &row);
-            row -= pos;
-        }
+        if (varying)
+            row = text_row_end(pos, end + 1) - pos;
         size_t take = remaining < row ? remaining : row;
         draw_text_at(&out->ab, pos, take);
         append_to_buffer(&out->ab, "\n", 1);

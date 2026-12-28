@@ -139,6 +139,8 @@ void init_editor(size_t rows, size_t cols) {
         .mode = TEXT_MODE,
         .executable_imports = 1,
         .strings_min_length = STRINGS_MIN_LENGTH_DEFAULT,
+        .text_ending = TEXT_ENDING_AUTO,
+        .text_unwrapped_rows = TEXT_ROWS_FIXED,
         .text_tab_size = TEXT_TAB_SIZE_DEFAULT,
         .cur_screencols = 1,
         .orig_termios = global_cfg.orig_termios,

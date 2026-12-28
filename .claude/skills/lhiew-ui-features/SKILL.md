@@ -73,7 +73,9 @@ Mach-O slice is chosen in the F8 browser.
 
 ## Paging
 
-Page Up/Down moves by `screenrows` instructions in disassembly, preserving the byte offset within the destination instruction where it fits. Text and hex paging moves by `screenrows * cur_screencols` bytes. With the `Wrap` or `Utf8` setting, text rows vary in length: `cur_screencols` is 1, `rowoff` is the byte offset of the first row, and `text_layout.c` finds rows, columns and clicks. Up, Down and paging then keep the column, and Left and Right step over whole UTF-8 characters. All modes clamp paging at file boundaries.
+Page Up/Down moves by `screenrows` instructions in disassembly, preserving the byte offset within the destination instruction where it fits. Text and hex paging moves by `screenrows * cur_screencols` bytes. With the `Wrap`, `LineFeed` or `Utf8` setting, text rows vary in length: `cur_screencols` is 1, `rowoff` is the byte offset of the first row, and `text_layout.c` finds rows, columns and clicks. Up, Down and paging then keep the column, and Left and Right step over whole UTF-8 characters. All modes clamp paging at file boundaries.
+
+While viewing text, F2 wraps lines, F6 steps through the line endings and Ctrl-F6 expands tabs (`text_toggle_wrap`, `text_next_ending`, `text_toggle_tabs`). The other views, and editing, use these keys for blocks and references.
 
 ## Hex editing (F3)
 

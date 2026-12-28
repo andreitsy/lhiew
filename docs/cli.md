@@ -40,6 +40,9 @@ same edits.
 | First and last byte: `Ctrl-Home`, `Ctrl-End` | `--offset 0`, `--offset end` |
 | Arrows, `PgUp`, `PgDn`, `Home`, `End` | `--offset` and `--count`; `disasm --around` also shows the instructions before an offset |
 | Terminal width | `--width` |
+| Wrap lines: `F2` in the text view | `text --wrap` |
+| Line ending: `F6` in the text view | `text --eol` |
+| Expand tabs: `Ctrl-F6` in the text view | `text --tabs`, `text --tab-size` |
 | Architecture: `Shift-F1`, `a`, `o` | `disasm --arch ID` |
 | x86 syntax toggle: `i` (in Disassembler mode) | `disasm --syntax intel` or `--syntax att` |
 | Search: `F7`, `s`, `Tab` text, `F4` scope, `F6`/`Alt-I` case, `Alt-?` `??`, `Alt-S`/`Shift-Alt-S` yank | `search --hex`, `search --text`, `--ignore-case` |
@@ -95,6 +98,26 @@ JSON field `next_offset`, or a note on stderr with text output, says where the
 next one starts; `null` means that nothing is left. Listing from there repeats
 and skips nothing. `search` stops reading at the last match it was asked for, so
 there may be no further match from `next_offset` on.
+
+### Rows of the text view
+
+`text` puts as many bytes in a row as fit in `--width`, like the viewer before a key
+changes it. These options are the [settings of the text view](settings.md#text-view):
+
+| Option | Values |
+|---|---|
+| `--wrap` | `on`: rows end at line endings and at the width; `off`: at line endings only, printed in full; `auto`: `off` for a text file |
+| `--eol` | `auto`, `crlf`, `lf`, `cr` or `none`. One of `crlf`, `lf` and `cr` also turns on wrapping without `--wrap` |
+| `--tabs`, `--tab-size` | `on`, `off` or `auto`; 1 to 64 columns. They need rows that start at line endings: `--wrap`, or `--eol` with `crlf`, `lf` or `cr` |
+
+```sh
+lhiew text notes.txt --wrap off --tab-size 4
+lhiew text old-mac.txt --eol cr --count 4096
+```
+
+The `bytes` of a JSON row include its line ending. If `--count` stops right before a line
+ending or inside a CR LF, the next listing starts with the rest of it. With text output that
+does not make an empty row.
 
 ## JSON
 

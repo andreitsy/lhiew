@@ -2,7 +2,8 @@
 
 The viewer reads `lhiew.ini` from the current folder or, if there is none, from
 `$XDG_CONFIG_HOME/lhiew` (`~/.config/lhiew` by default). `lhiew --ini PATH FILE` reads
-another file instead. Commands such as `lhiew hex` read no settings.
+another file instead. Commands such as `lhiew hex` read no settings; `lhiew text` has
+options for [its rows](cli.md#rows-of-the-text-view).
 
 ```ini
 ; Comments start with ; or #
@@ -19,15 +20,21 @@ ignores names it does not know and values it cannot use.
 | Setting | Values | Meaning |
 |---|---|---|
 | `Wrap` | `On`, `Off`, `Auto` | `On` starts a new row at each line ending and at the edge of the screen. `Off` does so at line endings only; `Ctrl-Left` and `Ctrl-Right` scroll long lines. `Auto` is `Off` for a text file. |
+| `LineFeed` | `Auto`, `CRLF`, `LF`, `CR`, `None` | What ends a line. `Auto`, the default, takes LF and CR LF, or CR in a text file without LF. `CRLF` takes only the pair, and `LF` shows a CR before it as a character. |
 | `Tab` | `On`, `Off`, `Auto` | Expand tabs in such rows. `Auto`, the default, does so in a text file. |
 | `TabSize` | 1 to 64 | Columns between tab stops; 8 by default |
 | `Utf8` | `On`, `Off` | Read the file as UTF-8. The arrow keys then move by character. |
 | `XlatFile` | path | Character tables in the format of `hiew.xlt`, in place of the built-in ones |
 | `XlatTableIndex` | number | The table to start with; `Alt-F8` selects the next one |
 
+In the text view, `F2` changes `Wrap`, `F6` goes to the next `LineFeed` and `Ctrl-F6`
+changes `Tab`, until LHiew closes. `F2` goes back to `Off`, or to the rows that were there
+before if the file is not text.
+
 Without `Wrap`, each row of the text view holds as many characters as fit, whatever the
-file contains, and line endings show as `.`. A file counts as text if its first 4 KiB
-have a line ending and no zero byte. Lines end with LF or CR LF.
+file contains, and line endings show as `.`. A `LineFeed` other than `Auto` then starts
+rows at those line endings too, as with `Wrap = On`; `None` never does. A file counts as
+text if its first 4 KiB have a line ending and no zero byte.
 
 With `Utf8`, characters without a width of their own show as `?`: accents that join the
 letter before them, marks that change the writing direction, and damaged sequences. `Utf8`

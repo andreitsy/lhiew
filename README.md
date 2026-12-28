@@ -276,6 +276,7 @@ for each. Letters and symbols work while viewing; in the editor they are input.
 | `+`, `Alt-1` to `Alt-8` | Save a bookmark, return to it |
 | `Ctrl-Left`, `Ctrl-Right` | Scroll the text view sideways |
 | `Alt-F8` | Next character table |
+| `F2`, `F6`, `Ctrl-F6` | In the text view: wrap lines, choose the line ending, expand tabs |
 | **Editing** | |
 | `F3` | Edit from any view |
 | `Tab` | Switch between hex and ASCII, or hex and assembler |

@@ -339,6 +339,23 @@ void editor_change_mode(editorMode mode) {
     switch_mode();
 }
 
+/* F2, F6 and Ctrl-F6, which work on blocks and references in the other views. */
+static void text_view_keypress(int key) {
+    char message[sizeof(global_cfg.statusmsg)];
+    if (key == F2_KEY) {
+        text_toggle_wrap();
+        text_describe_wrap(message, sizeof(message));
+    } else if (key == F6_KEY) {
+        text_next_ending();
+        text_describe_ending(message, sizeof(message));
+    } else {
+        text_toggle_tabs();
+        text_describe_tabs(message, sizeof(message));
+    }
+    switch_mode();
+    editor_set_status_message("%s", message);
+}
+
 static void architecture_menu_keypress(int key) {
     global_cfg.architecture_choice = editor_menu_choice(global_cfg.architecture_choice,
                                                        architecture_profile_count(), key);
@@ -988,7 +1005,10 @@ static void dispatch_key_internal(int c, int from_macro) {
             config_save_session(NULL);
             break;
         case F2_KEY:
-            block_ops_open_put();
+            if (global_cfg.mode == TEXT_MODE)
+                text_view_keypress(c);
+            else
+                block_ops_open_put();
             break;
         case SHIFT_F2:
             block_ops_open_delete();
@@ -1082,10 +1102,16 @@ static void dispatch_key_internal(int c, int from_macro) {
             open_rebase_prompt();
             break;
         case F6_KEY:
-            analysis_refer_open();
+            if (global_cfg.mode == TEXT_MODE)
+                text_view_keypress(c);
+            else
+                analysis_refer_open();
             break;
         case CTRL_F6:
-            analysis_refer_next();
+            if (global_cfg.mode == TEXT_MODE)
+                text_view_keypress(c);
+            else
+                analysis_refer_next();
             break;
         case CTRL_KEY('g'):
             analysis_go_cursor();

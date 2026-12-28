@@ -58,6 +58,15 @@ typedef enum textRowMode {
     TEXT_ROWS_AUTO,              /* Off for a text file, fixed rows for any other. */
 } textRowMode;
 
+/* The LineFeed setting, in the order in which F6 goes through it. */
+typedef enum textLineEnding {
+    TEXT_ENDING_AUTO = 0,        /* LF and CR LF, or CR in a text file without LF. */
+    TEXT_ENDING_CRLF,            /* The pair only. */
+    TEXT_ENDING_LF,              /* A CR before it is an ordinary character. */
+    TEXT_ENDING_CR,
+    TEXT_ENDING_NONE,
+} textLineEnding;
+
 /* The Tab setting. Tabs expand only in rows that end at line endings. */
 typedef enum textTabMode {
     TEXT_TABS_AUTO = 0,          /* On for a text file. */
@@ -271,8 +280,11 @@ typedef struct editorConfig {
     size_t            disasm_sync_offset;
     int               text_utf8;
     textRowMode       text_rows;
+    textRowMode       text_unwrapped_rows; /* What unwrapping goes back to. */
+    textLineEnding    text_ending;
     textTabMode       text_tabs;
     int               text_plain;       /* The open file looks like text. */
+    int               text_plain_cr;    /* Its lines end with CR alone. */
     size_t            text_tab_size;
     disassemblerMode  default_x86_mode; /* For files without a known header. */
     int               full_offsets;     /* Print 64-bit offsets in full at any width. */

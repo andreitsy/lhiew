@@ -93,14 +93,12 @@ the user's side. For what LHiew already does, see [README.md](README.md),
 
 - [ ] **UTF-16.** Draw UTF-16LE and UTF-16BE text. `text_layout` reads one character at a
   time, so it needs another decoder and rows that start on even offsets.
-- [ ] **Text settings on keys.** `F2` wraps, `F6` picks the line ending and `Ctrl-F6` expands
-  tabs. LHiew reads these from the INI file only, and knows only LF and CR LF.
 - [ ] **Table menu.** List the character tables and show the selected one; `Alt-F8` only steps
   to the next.
 - [ ] **UTF-8 in file names.** The status bar shows other characters than ASCII as `?`.
 
 ## Suggested order
 
-1. Text settings on keys and searches in other encodings.
+1. Searches in other encodings.
 2. Replace and Crypt in the viewer, which only need prompts.
 3. Several open files, which the navigator, file history and multi-file search wait for.
