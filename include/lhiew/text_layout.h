@@ -39,6 +39,14 @@ size_t text_row_start(size_t offset);
    row, maybe an empty one, starts there. */
 int text_next_row(size_t start, size_t *next);
 
+/* Where the row from start ends, or limit if that comes first. Reads nothing after limit,
+   except to see whether it cuts a CR LF or a character. */
+size_t text_row_end(size_t start, size_t limit);
+
+/* How many bytes at offset are the ending of a line that starts before it, so that nothing
+   but the ending is left of the line. */
+size_t text_ending_at(size_t offset);
+
 /* The first byte of the character that offset is in. */
 size_t text_character_start(size_t offset);
 

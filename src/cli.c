@@ -334,20 +334,27 @@ static int run_info(const cliOptions *options) {
 }
 
 static int run_bytes(const cliOptions *options) {
-    /* What detection could not read is no error for rows of bytes. */
+    int varying = global_cfg.mode == TEXT_MODE && text_rows_vary();
+    size_t left = options->count;
+    if (varying && !json) {
+        /* The listing that stopped here has shown this line, and no row is left of it. */
+        size_t ending = text_ending_at(global_cfg.cur_byte);
+        if (ending > left)
+            ending = left;
+        global_cfg.cur_byte += ending;
+        left -= ending;
+    }
+    /* What could not be read so far is no error for rows of bytes. */
     file_refresh();
     begin_rows("{\"rows\":");
-    int varying = global_cfg.mode == TEXT_MODE && text_rows_vary();
     if (varying && text_rows_scroll())
         global_cfg.screencols = SIZE_MAX;    /* Print long lines in full. */
     size_t length;
-    for (size_t left = options->count; keep_listing(); left -= length) {
+    for (; left && keep_listing(); left -= length) {
         if (varying) {
-            size_t next;
-            text_next_row(global_cfg.cur_byte, &next);
-            length = next - global_cfg.cur_byte;
-            if (length > left)
-                length = left;
+            size_t rest = global_cfg.num_bytes - global_cfg.cur_byte;
+            length = text_row_end(global_cfg.cur_byte, global_cfg.cur_byte +
+                                  (left < rest ? left : rest)) - global_cfg.cur_byte;
         } else {
             length = row_length(left);
         }
@@ -1922,10 +1929,15 @@ static int set_text_options(const cliOptions *options) {
             return 0;
         }
     }
-    if ((options->values[OPT_TABS] || options->values[OPT_TAB_SIZE]) &&
-        !options->values[OPT_WRAP] && !options->values[OPT_EOL]) {
-        report("tabs expand only in rows that start at line endings: add --wrap or --eol");
-        return 0;
+    if (options->values[OPT_TABS] || options->values[OPT_TAB_SIZE]) {
+        const char *reason = global_cfg.text_ending == TEXT_ENDING_NONE
+            ? "--eol none has none"
+            : global_cfg.text_ending == TEXT_ENDING_AUTO && global_cfg.text_rows == TEXT_ROWS_FIXED
+            ? "add --wrap, or --eol with crlf, lf or cr" : NULL;
+        if (reason) {
+            report("tabs expand only in rows that start at line endings: %s", reason);
+            return 0;
+        }
     }
     return 1;
 }

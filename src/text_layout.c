@@ -18,6 +18,7 @@ typedef struct textReader {
     uint8_t bytes[256];
     size_t start;
     size_t count;
+    size_t end;                  /* No need to read ahead beyond it. */
 } textReader;
 
 typedef struct textCell {
@@ -144,14 +145,20 @@ void text_describe_tabs(char *out, size_t size) {
 
 /* --- Characters --- */
 
-/* Point *bytes at offset. Returns how many follow: four, unless the file ends first. */
-static size_t peek(textReader *reader, size_t offset, const uint8_t **bytes) {
+/* Point *bytes at offset. Returns how many follow: at least wanted, unless the file ends
+   first. */
+static size_t peek(textReader *reader, size_t offset, size_t wanted, const uint8_t **bytes) {
     size_t left = global_cfg.num_bytes - offset;
-    size_t needed = left < UTF8_LENGTH_MAX ? left : UTF8_LENGTH_MAX;
+    size_t needed = left < wanted ? left : wanted;
     if (offset < reader->start || offset - reader->start > reader->count ||
         reader->count - (offset - reader->start) < needed) {
+        size_t ahead = reader->end > offset ? reader->end - offset : 0;
+        if (ahead > left)
+            ahead = left;
+        if (ahead > sizeof(reader->bytes))
+            ahead = sizeof(reader->bytes);
         reader->start = offset;
-        reader->count = left < sizeof(reader->bytes) ? left : sizeof(reader->bytes);
+        reader->count = ahead > needed ? ahead : needed;
         file_read(offset, reader->bytes, reader->count);
     }
     *bytes = reader->bytes + (offset - reader->start);
@@ -204,15 +211,20 @@ static int byte_before(const textReader *reader, size_t offset) {
 
 static void read_cell(textReader *reader, size_t offset, size_t column, textCell *cell) {
     const uint8_t *bytes;
-    size_t available = peek(reader, offset, &bytes);
+    size_t available = peek(reader, offset, 1, &bytes);
     *cell = (textCell){.length = 1, .columns = 1, .glyph_length = 1};
     if (breaks_at_line_endings()) {
         textLineEnding ending = line_ending();
-        cell->ends_line = ends_line(ending, bytes[0], byte_before(reader, offset));
+        int previous = ending == TEXT_ENDING_CRLF && bytes[0] == '\n'
+            ? byte_before(reader, offset) : -1;
+        cell->ends_line = ends_line(ending, bytes[0], previous);
         /* The CR of a pair is not drawn either, unless only LF or CR ends lines. */
-        if (cell->ends_line ||
-            (bytes[0] == '\r' && available > 1 && bytes[1] == '\n' &&
-             (ending == TEXT_ENDING_AUTO || ending == TEXT_ENDING_CRLF))) {
+        int in_pair = 0;
+        if (bytes[0] == '\r' && (ending == TEXT_ENDING_AUTO || ending == TEXT_ENDING_CRLF)) {
+            available = peek(reader, offset, 2, &bytes);
+            in_pair = available > 1 && bytes[1] == '\n';
+        }
+        if (cell->ends_line || in_pair) {
             cell->columns = 0;
             return;
         }
@@ -234,6 +246,7 @@ static void read_cell(textReader *reader, size_t offset, size_t column, textCell
         cell->glyph[0] = xlat_printable_byte(bytes[0]);
         return;
     }
+    available = peek(reader, offset, UTF8_LENGTH_MAX, &bytes);
     uint32_t character = 0;
     size_t columns = xlat_decode_utf8(bytes, available, &character, &cell->length)
         ? character_columns(character) : 0;
@@ -299,7 +312,7 @@ static size_t block_row_start(size_t boundary) {
     size_t start = text_character_start(boundary);
     if (start == boundary)
         return boundary;
-    textReader reader = {.count = 0};
+    textReader reader = {.end = global_cfg.num_bytes};
     textCell cell;
     read_cell(&reader, start, 0, &cell);
     return start + cell.length;
@@ -327,7 +340,7 @@ static size_t known_row_start(size_t offset) {
 }
 
 /* scan_row() for rows that only line endings end, without decoding characters. */
-static int scan_line(size_t start, size_t *next) {
+static int scan_line(size_t start, size_t end, size_t *next) {
     size_t offset = start, boundary = start - start % TEXT_BLOCK + TEXT_BLOCK;
     textLineEnding ending = line_ending();
     int breaks = breaks_at_line_endings();
@@ -339,12 +352,12 @@ static int scan_line(size_t start, size_t *next) {
             }
             boundary += TEXT_BLOCK;
         }
-        if (offset >= global_cfg.num_bytes) {
-            *next = global_cfg.num_bytes;
+        if (offset >= end) {
+            *next = end;
             return 0;
         }
         uint8_t bytes[TEXT_CHUNK];
-        size_t limit = boundary < global_cfg.num_bytes ? boundary : global_cfg.num_bytes;
+        size_t limit = boundary < end ? boundary : end;
         size_t count = limit - offset < sizeof(bytes) ? limit - offset : sizeof(bytes);
         file_read(offset, bytes, count);
         for (const uint8_t *last = bytes; breaks && last < bytes + count; ++last) {
@@ -353,7 +366,9 @@ static int scan_line(size_t start, size_t *next) {
             if (!last)
                 break;
             size_t at = offset + (size_t)(last - bytes);
-            if (ends_line(ending, *last, last > bytes ? last[-1] : at ? file_byte(at - 1) : -1)) {
+            int previous = last > bytes ? last[-1]
+                : ending == TEXT_ENDING_CRLF && at ? file_byte(at - 1) : -1;
+            if (ends_line(ending, *last, previous)) {
                 *next = at + 1;
                 return 1;
             }
@@ -362,9 +377,10 @@ static int scan_line(size_t start, size_t *next) {
     }
 }
 
+/* Scan up to the end that the reader was given, which cuts a longer row. */
 static int scan_row(textReader *reader, size_t start, size_t *next) {
     if (!breaks_at_width())
-        return scan_line(start, next);
+        return scan_line(start, reader->end, next);
     size_t width = global_cfg.screencols, column = 0, offset = start;
     size_t boundary = start - start % TEXT_BLOCK + TEXT_BLOCK;
     for (;;) {
@@ -373,7 +389,7 @@ static int scan_row(textReader *reader, size_t start, size_t *next) {
                 break;
             boundary += TEXT_BLOCK;
         }
-        if (offset >= global_cfg.num_bytes) {
+        if (offset >= reader->end) {
             *next = offset;
             return offset > start && column >= width;
         }
@@ -392,8 +408,15 @@ static int scan_row(textReader *reader, size_t start, size_t *next) {
 }
 
 int text_next_row(size_t start, size_t *next) {
-    textReader reader = {.count = 0};
+    textReader reader = {.end = global_cfg.num_bytes};
     return scan_row(&reader, start, next);
+}
+
+size_t text_row_end(size_t start, size_t limit) {
+    textReader reader = {.end = limit < global_cfg.num_bytes ? limit : global_cfg.num_bytes};
+    size_t next;
+    scan_row(&reader, start, &next);
+    return next < reader.end ? next : reader.end;
 }
 
 size_t text_row_start(size_t offset) {
@@ -401,17 +424,33 @@ size_t text_row_start(size_t offset) {
         offset = global_cfg.num_bytes;
     if (!text_rows_vary())
         return offset - offset % (global_cfg.cur_screencols ? global_cfg.cur_screencols : 1);
-    textReader reader = {.count = 0};
+    textReader reader = {.end = global_cfg.num_bytes};
     size_t start = known_row_start(offset), next;
     while (scan_row(&reader, start, &next) && next <= offset)
         start = next;
     return start;
 }
 
+size_t text_ending_at(size_t offset) {
+    if (!breaks_at_line_endings())
+        return 0;
+    textReader reader = {.end = offset};
+    for (size_t at = offset; at < global_cfg.num_bytes;) {
+        textCell cell;
+        read_cell(&reader, at, 0, &cell);
+        if (cell.columns)
+            return 0;
+        at += cell.length;
+        if (cell.ends_line)
+            return text_row_start(offset) < offset ? at - offset : 0;
+    }
+    return 0;
+}
+
 size_t text_column(size_t start, size_t offset) {
     if (!text_rows_vary())
         return offset - start;
-    textReader reader = {.count = 0};
+    textReader reader = {.end = global_cfg.num_bytes};
     size_t column = 0;
     while (start < offset) {
         textCell cell;
@@ -425,7 +464,7 @@ size_t text_column(size_t start, size_t offset) {
 }
 
 size_t text_offset_at(size_t start, size_t column) {
-    textReader reader = {.count = 0};
+    textReader reader = {.end = global_cfg.num_bytes};
     size_t end, position = 0, last = start;
     scan_row(&reader, start, &end);
     while (start < end) {
@@ -446,7 +485,7 @@ static void append_blanks(append_buffer *ab, size_t count) {
 }
 
 void text_draw(append_buffer *ab, size_t start, size_t length) {
-    textReader reader = {.count = 0};
+    textReader reader = {.end = start + length};
     size_t first = global_cfg.text_col_offset, column = 0, end = start + length;
     while (start < end) {
         textCell cell;

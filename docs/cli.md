@@ -106,14 +106,16 @@ changes it. These options are the [settings of the text view](settings.md#text-v
 |---|---|
 | `--wrap` | `on`: rows end at line endings and at the width; `off`: at line endings only, printed in full; `auto`: `off` for a text file |
 | `--eol` | `auto`, `crlf`, `lf`, `cr` or `none`. One of `crlf`, `lf` and `cr` also turns on wrapping without `--wrap` |
-| `--tabs`, `--tab-size` | `on`, `off` or `auto`; 1 to 64 columns. They need `--wrap` or `--eol` |
+| `--tabs`, `--tab-size` | `on`, `off` or `auto`; 1 to 64 columns. They need rows that start at line endings: `--wrap`, or `--eol` with `crlf`, `lf` or `cr` |
 
 ```sh
 lhiew text notes.txt --wrap off --tab-size 4
 lhiew text old-mac.txt --eol cr --count 4096
 ```
 
-The `bytes` of a JSON row include its line ending.
+The `bytes` of a JSON row include its line ending. If `--count` stops right before a line
+ending or inside a CR LF, the next listing starts with the rest of it. With text output that
+does not make an empty row.
 
 ## JSON
 

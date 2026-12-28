@@ -1,7 +1,9 @@
 #include "lhiew/types.h"
 #include "test_harness.h"
 #include "test_bytes.h"
+#include "lhiew/append_buffer.h"
 #include "lhiew/executable.h"
+#include "lhiew/text_layout.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -399,6 +401,36 @@ static void test_unreadable_symbols_are_no_error_of_the_view(void) {
     ASSERT(strstr(global_cfg.statusmsg, strerror(EIO)) != NULL);
 }
 
+/* Listing the text next to an unreadable sector, on either side, does not read it. */
+static void test_text_rows_are_read_up_to_their_limit(void) {
+    static char text[3 * 64 * 1024];
+    memset(text, 'x', sizeof(text));
+    text[10] = '\n';
+    ASSERT(open_bytes(text, sizeof(text), 80));
+    global_cfg.screencols = 80;
+    size_t bad = 2 * SECTOR, after = bad + SECTOR;
+    static const textLineEnding endings[] = {TEXT_ENDING_AUTO, TEXT_ENDING_CRLF, TEXT_ENDING_LF};
+    for (size_t i = 0; i < 2 * sizeof(endings) / sizeof(endings[0]); ++i) {
+        global_cfg.text_rows = i % 2 ? TEXT_ROWS_WRAPPED : TEXT_ROWS_LINES;
+        global_cfg.text_ending = endings[i / 2];
+        bad_offset = bad;
+        file_refresh();
+        append_buffer ab = ABUF_INIT;
+        ASSERT_EQ(text_row_end(bad - 20, bad), bad);
+        text_draw(&ab, bad - 20, 20);
+        ASSERT_EQ(text_row_end(after, after + 20), after + 20);
+        text_draw(&ab, after, 20);
+        ASSERT_EQ(ab.len, (size_t)40);
+        free_append_buffer(&ab);
+        ASSERT(!file_report_error());
+        /* The whole row goes on in that sector. */
+        size_t next;
+        text_next_row(bad - 20, &next);
+        ASSERT(next > bad);
+        ASSERT(file_report_error());
+    }
+}
+
 int main(void) {
     printf("test_file_buffer:\n");
     RUN_TEST(test_open_file);
@@ -415,6 +447,7 @@ int main(void) {
     RUN_TEST(test_unreadable_sector_hides_only_itself);
     RUN_TEST(test_symbols_are_read_when_a_name_is_needed);
     RUN_TEST(test_unreadable_symbols_are_no_error_of_the_view);
+    RUN_TEST(test_text_rows_are_read_up_to_their_limit);
     RUN_TEST(test_interrupted_and_short_reads_continue);
     RUN_TEST(test_truncated_file_keeps_readable_bytes);
     RUN_TEST(test_file_larger_than_memory_and_address_space);

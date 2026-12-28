@@ -251,6 +251,30 @@ static void test_line_ending_rules(void) {
     close_text();
 }
 
+/* What is left of a row is only its ending exactly where no column of it is left. */
+static void test_endings_that_a_cut_leaves(void) {
+    static const char text[] = "ab\r\n\r\n\nc\rd\n012345678901234567890123\r\n\n\r\r\nend";
+    size_t size = sizeof(text) - 1, found = 0;
+    ASSERT(open_text(text, size, 8, 24));
+    for (int ending = TEXT_ENDING_AUTO; ending <= TEXT_ENDING_NONE; ++ending) {
+        for (int wrapped = 0; wrapped < 2; ++wrapped) {
+            global_cfg.text_ending = (textLineEnding)ending;
+            global_cfg.text_rows = wrapped ? TEXT_ROWS_WRAPPED : TEXT_ROWS_LINES;
+            for (size_t offset = 0; offset < size; ++offset) {
+                size_t start = text_row_start(offset), next;
+                text_next_row(start, &next);
+                int left = offset > start && strchr("\r\n", text[offset]) &&
+                           ending != TEXT_ENDING_NONE &&
+                           text_column(start, offset) == text_column(start, next);
+                ASSERT_EQ(text_ending_at(offset), left ? next - offset : 0);
+                found += left != 0;
+            }
+        }
+    }
+    ASSERT(found > 40);
+    close_text();
+}
+
 static void test_text_view_keys(void) {
     const char text[] = "a\tb\r\n" "0123456789012345678901234567890123\n" "last";
     const char fixed[] = "a.b..0123456789012345678\n901234567890123.last\n~\n~\n";
@@ -510,6 +534,7 @@ int main(void) {
     RUN_TEST(test_rows_do_not_depend_on_how_they_are_reached);
     RUN_TEST(test_line_endings_across_blocks);
     RUN_TEST(test_line_ending_rules);
+    RUN_TEST(test_endings_that_a_cut_leaves);
     RUN_TEST(test_text_view_keys);
     RUN_TEST(test_wrap_settings_shape_the_rows);
     RUN_TEST(test_utf8_rows_show_each_character_once);
