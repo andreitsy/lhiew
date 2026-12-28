@@ -355,6 +355,8 @@ void editor_draw_rows(append_buffer *ab) {
 /* Draw a menu that editor_menu_choice() moves through. A star marks the current item. */
 static void draw_choices(append_buffer *ab, const char *title, size_t count, size_t choice,
                          size_t current, const char *(*name)(size_t index)) {
+    if (count && choice >= count)
+        choice = count - 1;
     size_t visible = global_cfg.screenrows > 1 ? global_cfg.screenrows - 1 : 1;
     size_t first = choice / visible * visible;
     for (size_t y = 0; y < global_cfg.screenrows; ++y) {
@@ -386,10 +388,9 @@ static const char *architecture_choice_name(size_t index) {
 static void draw_architecture_menu(append_buffer *ab) {
     size_t count = architecture_profile_count();
     size_t choice = global_cfg.architecture_choice;
-    if (count && choice >= count)
-        choice = count - 1;
     char title[160];
-    snprintf(title, sizeof(title), "Architecture %zu/%zu%s%s", choice + 1, count,
+    snprintf(title, sizeof(title), "Architecture %zu/%zu%s%s",
+             choice < count ? choice + 1 : count, count,
              global_cfg.screencols >= 64 ? " | " : "",
              global_cfg.screencols >= 64 ? architecture_detection_label() : "");
     draw_choices(ab, title, count, choice, architecture_current_profile(),
