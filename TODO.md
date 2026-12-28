@@ -21,8 +21,6 @@ the user's side. For what LHiew already does, see [README.md](README.md),
 
 ## Blocks
 
-- [ ] **Print to the clipboard.** Let the `Shift-F4` prompt send the rows of
-  `block_ops_export_formatted` to `clipboard_copy`, up to a size limit.
 - [ ] **Insert while reading and moving.** `Ins` sets `insert_mode`, but only copying a
   block uses it. Reading a file into the block has to rebuild the file, as
   `block_ops_insert_zeros` does, instead of staging an overwrite.

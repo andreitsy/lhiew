@@ -62,6 +62,7 @@ same edits.
 | Inline x86/AVX assembler: `A` or `F3`, `Tab` in Disassembler mode (`F4` variants) | `patch --asm` (with `--arch`, `--base`) |
 | Block PutBlk: `F2` | `extract --offset --count --output` |
 | Formatted block print/export: `Shift-F4` | `print-block --offset --count --output [--mode hex\|disasm]` |
+| Block to the clipboard: `*` as the path in `Shift-F4` | *(interactive only)*; pipe `hex` or `disasm` to `wl-copy` or `xclip` |
 | Block fill: `Alt-F2` | `fill --hex`, `fill --text`, `fill --nop`, `fill --random` |
 | Insert NUL bytes: `Shift-F3` | `insert --offset --count` |
 | Delete block & truncate: `Shift-F2` | `delete --offset --count` |
