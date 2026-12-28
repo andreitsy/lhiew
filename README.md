@@ -260,6 +260,7 @@ for each. Letters and symbols work while viewing; in the editor they are input.
 | `F1` | Help |
 | `m` | Next view |
 | `Ctrl-M`, `Enter` | Previous view |
+| `F4` | Choose a view from a menu |
 | `Ctrl-Q`, `Ctrl-C` | Quit; prompt if edits are unsaved |
 | `Ctrl-Z` | Suspend to the shell; `fg` resumes |
 | `Ctrl-F10` | Save the session |

@@ -45,6 +45,8 @@ typedef enum editorMode {
     DISASSEMBLER_MODE,
 } editorMode;
 
+#define EDITOR_MODE_COUNT 3
+
 /* The Wrap setting. Without it every row of Text mode holds the same number of bytes. */
 typedef enum textRowMode {
     TEXT_ROWS_FIXED = 0,
@@ -154,6 +156,8 @@ typedef struct editorConfig {
     int               architecture_manual;
     int               architecture_menu;
     size_t            architecture_choice;
+    int               view_menu;
+    size_t            view_choice;      /* An editorMode. */
     int               binary_detected;
     size_t            macho_slice;
     int               macho_slice_selected;

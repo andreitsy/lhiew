@@ -37,7 +37,6 @@ the user's side. For what LHiew already does, see [README.md](README.md),
 
 ## Navigation
 
-- [ ] **View-mode menu.** `F4` picks the view from a list.
 - [ ] **32-bit builds.** Offsets are `size_t`, so a 32-bit build refuses files of 4 GiB and
   more. Using `uint64_t` for file offsets would lift that.
 

@@ -27,10 +27,6 @@ Marking, coloring, writing, reading, filling, copying, moving and deleting block
 - **NOP without marking** — while editing code, `Alt-F2` replaces the current instruction. LHiew's `Alt-F2` fills with NOPs too, but needs a marked block.
 - **Timestamp control** — `Esc` leaves without updating the file timestamp, `F10` updates it. LHiew does not manage timestamps.
 
-## Navigation
-
-- **View-mode menu** — `F4` picks hex, code or text from a menu. LHiew only cycles with `m` / `Ctrl-M`.
-
 ## Search
 
 - **Replace, and multi-file scope** — Hiew searches and replaces across several files from the search dialog. LHiew replaces only with `lhiew replace`, in one file.
