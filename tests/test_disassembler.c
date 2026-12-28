@@ -608,6 +608,7 @@ static void test_jump_table_sets_the_keys(void) {
 
     ASSERT(!disassembler_set_jump_table("112"));
     ASSERT(!disassembler_set_jump_table(""));
+    ASSERT(!disassembler_set_jump_table(NULL));
     ASSERT(disassembler_set_jump_table("Z2nA"));
     disassemble_block(0);
     memset(labels, 0, sizeof(labels));

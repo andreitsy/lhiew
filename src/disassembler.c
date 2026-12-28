@@ -706,7 +706,7 @@ static const char *jump_table(void) {
 
 int disassembler_set_jump_table(const char *keys) {
     char table[JUMP_TABLE_MAX + 1] = {0};
-    size_t length = strlen(keys);
+    size_t length = keys ? strlen(keys) : 0;
     if (!length || length > JUMP_TABLE_MAX)
         return 0;
     for (size_t i = 0; i < length; ++i) {
