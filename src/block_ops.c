@@ -715,8 +715,10 @@ int block_ops_copy_formatted(size_t start, size_t end, editorMode mode) {
         return 0;
     file_refresh();
     exportOutput out = {.fd = -1, .ab = ABUF_INIT};
-    int ok = export_rows(&out, start, end, mode) && !file_report_error();
-    if (out.too_long) {
+    int ok = export_rows(&out, start, end, mode);
+    if (file_report_error()) {
+        ok = 0;
+    } else if (out.too_long) {
         editor_set_status_message("Block too long for the clipboard: over %d KiB of text",
                                   CLIPBOARD_MAX_BYTES / 1024);
     } else if (ok && !clipboard_copy(out.ab.buffer, out.ab.len)) {
