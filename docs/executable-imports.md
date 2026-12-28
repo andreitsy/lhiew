@@ -6,16 +6,17 @@ load or execute the inspected program or its dependencies.
 
 Names retain their exact byte length, ordinal fields retain their width, and
 the file keeps its original size. Adding/removing imports, moving tables,
-converting name imports to ordinal imports, exports, and general structured
-header editing are not implemented.
+converting name imports to ordinal imports, and editing exports or headers other
+than the PE fields listed below are not implemented.
 
 ## Reachable workflow
 
 1. Open an existing executable with `./build/lhiew /path/to/file`.
 2. Press **F8**, or **`b`** while viewing, to open **Imports**.
 3. Use arrows, **`j`/`k`**, **Page Up/Down**, or **Home/End** to select a row.
-   **Tab** switches between **Imports** and **Headers/regions**. Offsets in the
-   browser are hexadecimal file offsets.
+   **Tab** moves between **Imports**, **Headers/regions** and, where the format has
+   them, **Exports**, **Resources** and **Exceptions**. Offsets in the browser are
+   hexadecimal file offsets.
 4. **Enter** opens the selected record or region in hex view. Use F8 to reopen
    the browser. Region rows represent the underlying file data or table record;
    they do not uniformly represent runtime addresses.

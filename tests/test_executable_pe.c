@@ -433,6 +433,31 @@ static void test_pe_delay_import_directory_is_explicit(void) {
     executable_free(&info);
 }
 
+/* Linkers let the declared import directory cover its lookup tables and names. */
+static void test_pe_import_directory_size_may_cover_its_names(void) {
+    for (int wide = 0; wide <= 1; ++wide) {
+        uint8_t data[2048];
+        make_pe(data, wide);
+        put32(data + directories_offset(wide) + 12, 0x400);
+        executableInfo info = {0};
+        executable_parse(memory_source(data, sizeof(data)), &info);
+        ASSERT_EQ(info.status, EXE_OK);
+        executableRow *module = find_row(&info, EXE_MODULE, 0);
+        executableRow *named = find_row(&info, EXE_IMPORT, 0);
+        executableRow *ordinal = find_row(&info, EXE_IMPORT, 1);
+        ASSERT(module && named && ordinal);
+        ASSERT(module->editable && named->editable && ordinal->editable);
+        ASSERT_STR_EQ(named->label, "KERNEL32.dll!ExitProcess");
+
+        /* A name inside a descriptor stays protected. */
+        put32(data + RAW + 12, 0x100c);
+        executable_parse(memory_source(data, sizeof(data)), &info);
+        module = find_row(&info, EXE_MODULE, 0);
+        ASSERT(module && !module->editable);
+        executable_free(&info);
+    }
+}
+
 static void test_pe_metadata_aliases_are_read_only(void) {
     /* Readable names may still occupy structural bytes. */
     const uint32_t aliases[] = {0, HEADER, 0x178, 0x100c, 0x1041, 0x1081};
@@ -1178,6 +1203,7 @@ int main(void) {
     RUN_TEST(test_pe_unsorted_adjacent_and_empty_sections);
     RUN_TEST(test_pe_rva_end_at_uint32_limit);
     RUN_TEST(test_pe_delay_import_directory_is_explicit);
+    RUN_TEST(test_pe_import_directory_size_may_cover_its_names);
     RUN_TEST(test_pe_metadata_aliases_are_read_only);
     RUN_TEST(test_pe_rejects_invalid_auxiliary_directories);
     RUN_TEST(test_pe_shared_bound_fields_stay_read_only);

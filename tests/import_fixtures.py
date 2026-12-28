@@ -78,7 +78,7 @@ def pe_fixture(wide=False):
     u32(data, optional + 60, 0x200)
     u32(data, optional + fixed - 4, 16)
     u32(data, optional + fixed + 8, 0x1000)
-    u32(data, optional + fixed + 12, 40)
+    u32(data, optional + fixed + 12, 0x110)  # Up to the last name, as linkers declare it
     section = optional + optional_size
     data[section:section + 8] = b".idata\0\0"
     for offset, value in ((8, 0x400), (12, 0x1000), (16, 0x400),

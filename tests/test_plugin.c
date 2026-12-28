@@ -469,6 +469,7 @@ static void test_f11_menu_interaction_and_rendering(void) {
     plain = plain_output(&ab);
     ASSERT(strstr(plain, "Plugins 0") != NULL);
     ASSERT(strstr(plain, "No plugins loaded") != NULL);
+    ASSERT(strstr(plain, "use ~/.config/lhiew/plugins or LHIEW_PLUGIN_DIR") != NULL);
     free(plain);
     free_append_buffer(&ab);
     plugin_menu_keypress('\x1b');

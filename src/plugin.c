@@ -930,7 +930,7 @@ void plugin_menu_draw(append_buffer *ab) {
             append_sanitized(ab, title, global_cfg.screencols);
         } else if (!count && y == 1) {
             append_sanitized(ab,
-                             "  No plugins loaded (set LHIEW_PLUGIN_DIR or ./plugins)",
+                             "  No plugins loaded (use ~/.config/lhiew/plugins or LHIEW_PLUGIN_DIR)",
                              global_cfg.screencols);
         } else if (first + y - 1 < count) {
             size_t idx = first + y - 1;
