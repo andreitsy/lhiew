@@ -2382,6 +2382,28 @@ class OperandNameTests(CliTestCase):
         rows = self.json("disasm", self.file(coff), "--offset", "0x100", "--count", 2)["rows"]
         self.assertEqual([row.get("target_address") for row in rows], [None, "0x200"])
 
+    def test_object_file_placeholders_refer_to_nothing(self):
+        # call *pointer(%rip); mov local(%rip), %rax; mov pointer(%rip), %rax; ret
+        code = bytearray(0x28)
+        code[0:6] = b"\xff\x15" + bytes(4)
+        code[6:13] = b"\x48\x8b\x05" + struct.pack("<i", 0x20 - 13)
+        code[13:21] = b"\x48\x8b\x05" + bytes(4) + b"\xc3"
+        relocations = [(2, 1, 9, -4), (16, 1, 9, -4)]             # R_X86_64_GOTPCREL
+        elf = symbol_elf(62, code, [("pointer", GLOBAL, 0)], relocations)
+        self.assertEqual(self.names(elf), ["pointer"])
+        self.assertEqual(self.references(elf, CODE + 6), [])
+        self.assertEqual(self.references(elf, CODE + 20), [])
+        # The assembler knows how far a place in the same section is.
+        self.assertEqual(self.references(elf, CODE + 0x20), [(hex(CODE + 6), "PTR")])
+
+        coff = bytearray(0x200)
+        struct.pack_into("<HHIIIHH", coff, 0, 0x8664, 1, 0, 0, 0, 0, 0)
+        coff[0x100:0x106] = b"\xff\x15" + bytes(4)
+        arch = ("--arch", "x86-64")
+        self.assertEqual(self.references(coff, 0x106, *arch), [])
+        coff[0] = 0                                             # No object file any more.
+        self.assertEqual(self.references(coff, 0x106, *arch), [("0x100", "CALL")])
+
     def test_references_through_gs(self):
         # mov %gs:0x78(%rip), %rax and call *%gs:0x69(%rip), as for Linux per-CPU data.
         code = bytearray(0x90)

@@ -7,6 +7,10 @@ int  disassemble_block(size_t cur_byte);
    row and returns zero to stop; the listing also stops at the end of the file. */
 void disassemble_from(size_t start, int (*visit)(const disassemblerRow *row, void *context),
                       void *context);
+/* The same for a search through a file, which is faster: a branch through a pointer gets no
+   target, because the pointer is not read. */
+void disassemble_scan(size_t start, int (*visit)(const disassemblerRow *row, void *context),
+                      void *context);
 void disassembler_clear_cache(void);
 void disassembler_toggle_syntax(void);
 void disassembler_force_resync(size_t offset);

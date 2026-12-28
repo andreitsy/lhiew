@@ -1639,6 +1639,7 @@ static void test_indirect_branch_raw_file_and_pie_null_slot(void) {
     ASSERT_EQ(disassemble_block(0x100), EXIT_SUCCESS);
     ASSERT(!global_cfg.disassembler_buffer[0].has_branch_target);
     ASSERT(!global_cfg.disassembler_buffer[0].branch_is_indirect);
+    ASSERT(!global_cfg.disassembler_buffer[0].has_mem_target);
     teardown();
 }
 
