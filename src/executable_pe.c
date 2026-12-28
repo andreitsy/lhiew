@@ -261,11 +261,14 @@ static int pe_import_rows(const peView *pe, uint32_t rva, uint32_t length,
     size_t directory, end;
     if (!rva || length < 20 || !pe_rva(pe, rva, length, &directory, &end))
         return exe_error(info, EXE_MALFORMED, "Invalid PE import directory span");
-    if (!pe_guard_both(guards, dir_guards, info, directory, length, PE_NAME | PE_ORDINAL)) return 0;
     end = directory + length;
     for (size_t descriptor = directory; byte_span(end, descriptor, 20); descriptor += 20) {
         uint8_t record[20];
         if (!source_read(pe->file, descriptor, record, sizeof(record))) return 0;
+        /* Guard the descriptors, not the declared length: linkers often make that cover
+           the lookup tables and names too, which are what an edit changes. */
+        if (!pe_guard_both(guards, dir_guards, info, descriptor, sizeof(record),
+                           PE_NAME | PE_ORDINAL)) return 0;
         uint32_t lookup = read_le32(record), stamp = read_le32(record + 4);
         uint32_t name_rva = read_le32(record + 12), iat = read_le32(record + 16);
         if (!lookup && !stamp && !read_le32(record + 8) && !name_rva && !iat)

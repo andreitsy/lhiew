@@ -35,7 +35,7 @@
 #define TEXT_TAB_SIZE_MAX     64
 #define TEXT_HSCROLL_STEP     8
 
-#define EDITOR_VERSION     "0.0.2"
+#define EDITOR_VERSION     "0.1.0"
 #define TEXT_MODE_STR      "Text Mode"
 #define HEX_MODE_STR       "Hex Mode"
 
