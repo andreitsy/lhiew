@@ -1704,17 +1704,19 @@ static int run_restore(const cliOptions *options) {
 
 #define LISTING (BIT(OPT_OFFSET) | BIT(OPT_COUNT) | BIT(OPT_WIDTH) | BIT(OPT_JSON))
 #define EDITING (BIT(OPT_OFFSET) | BIT(OPT_DRY_RUN) | BIT(OPT_JSON))
+#define PROGRAM (BIT(OPT_MZ) | BIT(OPT_SLICE))    /* Which one, in a file that holds several. */
+#define DECODING (PROGRAM | BIT(OPT_ARCH) | BIT(OPT_BASE))
 
 static const cliCommand commands[] = {
-    {"info", run_info, HEX_MODE, BIT(OPT_MZ) | BIT(OPT_SLICE) | BIT(OPT_JSON), 0,
+    {"info", run_info, HEX_MODE, PROGRAM | BIT(OPT_JSON), 0,
      "Show the size, detected format, architecture and entry point"},
-    {"hex", run_bytes, HEX_MODE, LISTING | BIT(OPT_MZ), 256,
+    {"hex", run_bytes, HEX_MODE, LISTING | PROGRAM, 256,
      "Show bytes in hexadecimal and as text"},
     {"text", run_bytes, TEXT_MODE,
-     LISTING | BIT(OPT_MZ) | BIT(OPT_WRAP) | BIT(OPT_EOL) | BIT(OPT_TABS) | BIT(OPT_TAB_SIZE), 1024,
+     LISTING | PROGRAM | BIT(OPT_WRAP) | BIT(OPT_EOL) | BIT(OPT_TABS) | BIT(OPT_TAB_SIZE), 1024,
      "Show bytes as text"},
     {"disasm", run_disasm, DISASSEMBLER_MODE,
-     LISTING | BIT(OPT_AROUND) | BIT(OPT_ARCH) | BIT(OPT_MZ) | BIT(OPT_BASE) | BIT(OPT_SYNTAX) | BIT(OPT_SLICE), 32,
+     LISTING | DECODING | BIT(OPT_AROUND) | BIT(OPT_SYNTAX), 32,
      "Show instructions, by default from the entry point"},
     {"search", run_search, HEX_MODE,
      LISTING | BIT(OPT_HEX) | BIT(OPT_TEXT) | BIT(OPT_BACKWARD) | BIT(OPT_IGNORE_CASE), 100,
@@ -1728,19 +1730,18 @@ static const cliCommand commands[] = {
          BIT(OPT_UTF16) | BIT(OPT_JSON),
      100, "Extract printable ASCII or UTF-16LE strings"},
     {"xrefs", run_xrefs, DISASSEMBLER_MODE,
-     BIT(OPT_OFFSET) | BIT(OPT_COUNT) | BIT(OPT_ARCH) | BIT(OPT_MZ) | BIT(OPT_BASE) |
-         BIT(OPT_SYNTAX) | BIT(OPT_JSON),
+     DECODING | BIT(OPT_OFFSET) | BIT(OPT_COUNT) | BIT(OPT_SYNTAX) | BIT(OPT_JSON),
      100, "Find calls, jumps and pointer references to --offset"},
     {"offtbl", run_offtbl, HEX_MODE,
-     BIT(OPT_OFFSET) | BIT(OPT_COUNT) | BIT(OPT_MZ) | BIT(OPT_BASE) | BIT(OPT_JSON),
+     PROGRAM | BIT(OPT_OFFSET) | BIT(OPT_COUNT) | BIT(OPT_BASE) | BIT(OPT_JSON),
      16, "Inspect consecutive 32/64-bit pointer slots starting at --offset"},
     {"disasm-search", run_disasm_search, DISASSEMBLER_MODE,
-     BIT(OPT_PATTERN) | BIT(OPT_OFFSET) | BIT(OPT_COUNT) | BIT(OPT_ARCH) | BIT(OPT_MZ) |
-         BIT(OPT_BASE) | BIT(OPT_SYNTAX) | BIT(OPT_JSON),
+     DECODING | BIT(OPT_PATTERN) | BIT(OPT_OFFSET) | BIT(OPT_COUNT) | BIT(OPT_SYNTAX) |
+         BIT(OPT_JSON),
      100, "Search instructions for a / wildcard sequence (1..16 instructions)"},
-    {"imports", run_imports, HEX_MODE, BIT(OPT_MZ) | BIT(OPT_FILTER) | BIT(OPT_SLICE) | BIT(OPT_JSON), 0,
+    {"imports", run_imports, HEX_MODE, PROGRAM | BIT(OPT_FILTER) | BIT(OPT_JSON), 0,
      "List imported modules and symbols (ELF, PE, TE, Mach-O, NE, LE, LX, MZ, NLM)"},
-    {"headers", run_headers, HEX_MODE, BIT(OPT_MZ) | BIT(OPT_FILTER) | BIT(OPT_SLICE) | BIT(OPT_JSON), 0,
+    {"headers", run_headers, HEX_MODE, PROGRAM | BIT(OPT_FILTER) | BIT(OPT_JSON), 0,
      "List headers, sections and segments (ELF, PE, TE, Mach-O, NE, LE, LX, MZ, NLM)"},
     {"exports", run_exports, HEX_MODE, BIT(OPT_MZ) | BIT(OPT_FILTER) | BIT(OPT_JSON), 0,
      "List exported symbols (PE, NE, LE, LX)"},
@@ -1750,7 +1751,7 @@ static const cliCommand commands[] = {
     {"exceptions", run_exceptions, HEX_MODE, BIT(OPT_MZ) | BIT(OPT_FILTER) | BIT(OPT_JSON), 0,
      "List PE exception handler records (.pdata RUNTIME_FUNCTION)"},
     {"patch", run_patch, HEX_MODE,
-     EDITING | BIT(OPT_HEX) | BIT(OPT_TEXT) | BIT(OPT_ASM) | BIT(OPT_ARCH) | BIT(OPT_MZ) | BIT(OPT_BASE), 0,
+     EDITING | DECODING | BIT(OPT_HEX) | BIT(OPT_TEXT) | BIT(OPT_ASM), 0,
      "Overwrite bytes; repeat --offset, --hex, --text and --asm to write more"},
     {"edit-import", run_edit_import, HEX_MODE, EDITING | BIT(OPT_NAME) | BIT(OPT_ORDINAL), 0,
      "Rename or renumber the import that 'imports' lists at --offset"},
@@ -1764,8 +1765,7 @@ static const cliCommand commands[] = {
      BIT(OPT_XOR) | BIT(OPT_JSON), 0,
      "Write a byte range to an output file, with optional offset, append or XOR"},
     {"print-block", run_print_block, HEX_MODE,
-     BIT(OPT_OFFSET) | BIT(OPT_COUNT) | BIT(OPT_OUTPUT) | BIT(OPT_MODE) |
-     BIT(OPT_ARCH) | BIT(OPT_BASE) | BIT(OPT_SYNTAX) | BIT(OPT_WIDTH) | BIT(OPT_JSON), 0,
+     LISTING | DECODING | BIT(OPT_OUTPUT) | BIT(OPT_MODE) | BIT(OPT_SYNTAX), 0,
      "Export a byte range as formatted hex or disassembly text"},
     {"insert", run_insert, HEX_MODE,
      EDITING | BIT(OPT_COUNT), 0,
@@ -1780,8 +1780,8 @@ static const cliCommand commands[] = {
      EDITING | BIT(OPT_COUNT) | BIT(OPT_DEST_OFFSET), 0,
      "Move a byte range within FILE preserving file size (with FILE.backup)"},
     {"fill", run_fill, HEX_MODE,
-     EDITING | BIT(OPT_COUNT) | BIT(OPT_HEX) | BIT(OPT_TEXT) | BIT(OPT_NOP) |
-     BIT(OPT_RANDOM) | BIT(OPT_ARCH), 0,
+     EDITING | DECODING | BIT(OPT_COUNT) | BIT(OPT_HEX) | BIT(OPT_TEXT) | BIT(OPT_NOP) |
+     BIT(OPT_RANDOM), 0,
      "Fill a byte range with a hex/text pattern, architecture NOPs or random bytes"},
     {"plugin", run_plugin, HEX_MODE,
      BIT(OPT_MODULE) | BIT(OPT_OFFSET) | BIT(OPT_DRY_RUN) | BIT(OPT_JSON), 0,
