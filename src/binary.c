@@ -145,6 +145,7 @@ static int detect_elf(byteSource *file, binaryInfo *info) {
     if (size < header || read_u32(data + 20, be) != 1 ||
         read_u16(data + (wide ? 52 : 40), be) < header ||
         read_u16(data + (wide ? 52 : 40), be) > size) return 0;
+    info->is_object = read_u16(data + 16, be) == 1;
     uint64_t entry = wide ? read_u64(data + 24, be) : read_u32(data + 24, be);
     uint64_t phoff = wide ? read_u64(data + 32, be) : read_u32(data + 28, be);
     uint64_t shoff = wide ? read_u64(data + 40, be) : read_u32(data + 32, be);
@@ -899,6 +900,7 @@ static int detect_macho_at(byteSource *file, size_t base_offset, size_t slice_si
         !source_read(file, base_offset, data, header)) return 0;
     info->container_big_endian = be;
     info->container_64 = wide;
+    info->is_object = read_u32(data + 12, be) == 1;
     info->table_offset = base_offset + header;
     info->table_count = read_u32(data + 16, be);
     info->data_size = read_u32(data + 20, be);

@@ -62,8 +62,6 @@ the user's side. For what LHiew already does, see [README.md](README.md),
 
 ## Code view
 
-- [ ] **Indirect branches.** Read the pointer behind `call [address]`, and label the branch
-  if the pointer maps into the file. The disassembler needs reads through `file_source`.
 - [ ] **Virtual-address display.** Let `Alt-F1` switch the gutter between file offsets and
   `addressing_offset_to_local`. AGENTS.md now says that the gutter stays a file offset.
 - [ ] **Jump labels.** Read `JumpTable` from the INI file instead of using fixed labels.
@@ -109,7 +107,6 @@ the user's side. For what LHiew already does, see [README.md](README.md),
 
 ## Suggested order
 
-1. Indirect branches: the most missed when patching a program.
-2. Text settings on keys and searches in other encodings.
-3. Replace and Crypt in the viewer, which only need prompts.
-4. Several open files, which the navigator, file history and multi-file search wait for.
+1. Text settings on keys and searches in other encodings.
+2. Replace and Crypt in the viewer, which only need prompts.
+3. Several open files, which the navigator, file history and multi-file search wait for.

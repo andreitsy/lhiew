@@ -420,13 +420,13 @@ static int xref_visit_row(const disassemblerRow *row, void *ctx) {
     int matched = 0;
     xrefKind kind = XREF_JMP;
 
-    if (row->has_branch_target) {
+    if (row->has_branch_target && !row->branch_is_indirect) {
         if (s->has_target_offset ? row->branch_target == s->target_offset
                                  : row->branch_target_addr == s->target_addr) {
             matched = 1;
             kind = row->branch_is_call ? XREF_CALL : XREF_JMP;
         }
-    } else if (!s->has_target_offset && s->target_addr != 0 &&
+    } else if (!row->branch_is_indirect && !s->has_target_offset && s->target_addr != 0 &&
                row->branch_target_addr == s->target_addr) {
         matched = 1;
         kind = row->branch_is_call ? XREF_CALL : XREF_JMP;

@@ -2,6 +2,7 @@
 #include "test_harness.h"
 #include "test_bytes.h"
 #include "lhiew/executable.h"
+#include "lhiew/disassembler.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -399,6 +400,31 @@ static void test_unreadable_symbols_are_no_error_of_the_view(void) {
     ASSERT(strstr(global_cfg.statusmsg, strerror(EIO)) != NULL);
 }
 
+static int keep_one_row(const disassemblerRow *row, void *ctx) {
+    *(disassemblerRow *)ctx = *row;
+    return 0;
+}
+
+static void test_unreadable_indirect_pointer_is_no_error_of_the_view(void) {
+    static uint8_t raw[3 * 64 * 1024];
+    memset(raw, 0x90, sizeof(raw));
+    /* x86-32 at offset 0: call dword ptr [0x20000] where 0x20000 is in a bad sector. */
+    const uint8_t call_insn[] = { 0xff, 0x15, 0x00, 0x00, 0x02, 0x00 };
+    memcpy(raw, call_insn, sizeof(call_insn));
+    put32_le(raw + 2 * WINDOW, 0x100);
+    ASSERT(open_bytes(raw, sizeof(raw), 16));
+    global_cfg.disassembler_mode = MODE_LONG_COMPAT_32;
+    bad_offset = 2 * WINDOW;
+    file_refresh();
+
+    disassemblerRow row = {0};
+    disassemble_from(0, keep_one_row, &row);
+    ASSERT(row.has_mem_target && row.mem_is_call);
+    ASSERT(!row.has_branch_target);
+    ASSERT(!row.branch_is_indirect);
+    ASSERT(!file_report_error());
+}
+
 int main(void) {
     printf("test_file_buffer:\n");
     RUN_TEST(test_open_file);
@@ -415,6 +441,7 @@ int main(void) {
     RUN_TEST(test_unreadable_sector_hides_only_itself);
     RUN_TEST(test_symbols_are_read_when_a_name_is_needed);
     RUN_TEST(test_unreadable_symbols_are_no_error_of_the_view);
+    RUN_TEST(test_unreadable_indirect_pointer_is_no_error_of_the_view);
     RUN_TEST(test_interrupted_and_short_reads_continue);
     RUN_TEST(test_truncated_file_keeps_readable_bytes);
     RUN_TEST(test_file_larger_than_memory_and_address_space);

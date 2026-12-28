@@ -8,6 +8,7 @@
 #include "lhiew/names.h"
 #include "lhiew/render.h"
 #include "lhiew/terminal.h"
+#include "byte_reader.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -475,6 +476,7 @@ static size_t decode_instruction(instructionDecoder *decoder, size_t offset,
     char *text = row->diss_str;
     row->has_branch_target = 0;
     row->has_branch_addr = 0;
+    row->branch_is_indirect = 0;
     row->branch_is_call = 0;
     row->branch_target = 0;
     row->branch_target_addr = 0;
@@ -573,6 +575,10 @@ static size_t decode_instruction(instructionDecoder *decoder, size_t offset,
         for (ZyanU8 op_i = 0; op_i < instruction.operand_count_visible; ++op_i) {
             if (operands[op_i].type != ZYDIS_OPERAND_TYPE_MEMORY)
                 continue;
+            /* Nothing says where FS and GS segments start. */
+            if (operands[op_i].mem.segment == ZYDIS_REGISTER_FS ||
+                operands[op_i].mem.segment == ZYDIS_REGISTER_GS)
+                continue;
             ZyanU64 mem_addr = 0;
             int has_addr = 0, mapped = 1;
             if (operands[op_i].mem.base == ZYDIS_REGISTER_RIP ||
@@ -580,12 +586,10 @@ static size_t decode_instruction(instructionDecoder *decoder, size_t offset,
                 has_addr = ZYAN_SUCCESS(ZydisCalcAbsoluteAddress(&instruction, &operands[op_i],
                                                                  row->address, &mem_addr));
             } else if (is_ctrl_xfer && instruction.stack_width != 16 &&
-                       operands[op_i].mem.segment != ZYDIS_REGISTER_FS &&
-                       operands[op_i].mem.segment != ZYDIS_REGISTER_GS &&
                        operands[op_i].mem.base == ZYDIS_REGISTER_NONE &&
                        operands[op_i].mem.index == ZYDIS_REGISTER_NONE &&
                        operands[op_i].mem.disp.size > 0) {
-                /* Nothing says where FS, GS and the segments of 16-bit code start. */
+                /* Nothing says where the segments of 16-bit code start. */
                 uint64_t raw = (uint64_t)operands[op_i].mem.disp.value;
                 if (instruction.address_width == 16)
                     raw &= UINT16_MAX;
@@ -605,6 +609,33 @@ static size_t decode_instruction(instructionDecoder *decoder, size_t offset,
                 row->mem_target_addr = (uint64_t)mem_addr;
                 if (mapped && resolve_disasm_target((uint64_t)mem_addr, offset, &mem_off))
                     row->mem_target_offset = mem_off;
+                if ((row->mem_is_call || row->mem_is_jump) &&
+                    !row->has_branch_target &&
+                    row->mem_target_offset != SIZE_MAX &&
+                    !architecture_is_object_file() &&
+                    !(info && info->is_object) &&
+                    instruction.meta.branch_type == ZYDIS_BRANCH_TYPE_NEAR &&
+                    (operands[op_i].size == 32 || operands[op_i].size == 64)) {
+                    size_t ptr_size = (size_t)operands[op_i].size / 8;
+                    byteSource src = file_source_optional();
+                    uint8_t ptr_bytes[8] = {0};
+                    if (source_read(&src, row->mem_target_offset, ptr_bytes, ptr_size)) {
+                        uint64_t stored = ptr_size == 8
+                            ? read_le64(ptr_bytes) : (uint64_t)read_le32(ptr_bytes);
+                        if (stored != 0) {
+                            uint64_t local_target = addressing_stored_to_local(stored);
+                            size_t target_offset = 0;
+                            if (resolve_disasm_target(local_target, offset, &target_offset)) {
+                                row->has_branch_target = 1;
+                                row->has_branch_addr = 1;
+                                row->branch_is_indirect = 1;
+                                row->branch_is_call = row->mem_is_call;
+                                row->branch_target = target_offset;
+                                row->branch_target_addr = local_target;
+                            }
+                        }
+                    }
+                }
                 break;
             }
         }
@@ -736,9 +767,37 @@ int disassembler_jump_back(void) {
     return 1;
 }
 
+static const char *lookup_target_name(size_t offset, uint64_t address, int object) {
+    const char *name;
+    if (offset != SIZE_MAX && (name = names_get_symbol(offset)))
+        return name;
+    if (object)
+        return offset != SIZE_MAX ? executable_symbol_at((uint64_t)offset) : NULL;
+    if (global_cfg.has_rebase)
+        address -= (uint64_t)global_cfg.rebase_delta;
+    return executable_symbol_at(address);
+}
+
+const char *disassembler_indirect_target_name(const disassemblerRow *row) {
+    if (!row || !row->branch_is_indirect || !row->has_branch_target)
+        return NULL;
+    return lookup_target_name(row->branch_target, row->branch_target_addr,
+                              architecture_is_object_file());
+}
+
 const char *disassembler_operand_name(const disassemblerRow *row) {
     if (!row)
         return NULL;
+    int object = architecture_is_object_file();
+    const char *name;
+    if (row->branch_is_indirect) {
+        if (object && executable_relocation_name(row->start_byte, row->end_byte, &name))
+            return name;
+        name = lookup_target_name(row->mem_target_offset, row->mem_target_addr, object);
+        if (name)
+            return name;
+        return disassembler_indirect_target_name(row);
+    }
     size_t offset = SIZE_MAX;
     uint64_t address;
     if (row->has_branch_target || row->has_branch_addr) {
@@ -751,17 +810,9 @@ const char *disassembler_operand_name(const disassemblerRow *row) {
     } else {
         return NULL;
     }
-    int object = architecture_is_object_file();
-    const char *name;
     if (object && executable_relocation_name(row->start_byte, row->end_byte, &name))
         return name;
-    if (offset != SIZE_MAX && (name = names_get_symbol(offset)))
-        return name;
-    if (object)
-        return offset != SIZE_MAX ? executable_symbol_at((uint64_t)offset) : NULL;
-    if (global_cfg.has_rebase)
-        address -= (uint64_t)global_cfg.rebase_delta;
-    return executable_symbol_at(address);
+    return lookup_target_name(offset, address, object);
 }
 
 void free_disassembler_buffer(void) {

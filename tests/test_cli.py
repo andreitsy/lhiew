@@ -2310,6 +2310,53 @@ class OperandNameTests(CliTestCase):
         self.assertEqual(found["status"], "limit")
         self.assertIn("symbol inspection limit", found["message"])
 
+    def test_disasm_indirect_branches(self):
+        # ELF64:
+        #   0x401000 (off 0x100): call [rip+0x7a] -> slot 0x401080 (unnamed) -> 0x401040 (target_fn)
+        #   0x401006 (off 0x106): call [rip+0x7c] -> slot 0x401088 (slot_var) -> 0x401040 (target_fn)
+        #   0x40100c (off 0x10c): call [rip+0x7e] -> slot 0x401090 (NULL -> no indirect target)
+        code = bytearray(0xa0)
+        code[0x00:0x06] = b"\xff\x15\x7a\x00\x00\x00"
+        code[0x06:0x0c] = b"\xff\x15\x7c\x00\x00\x00"
+        code[0x0c:0x12] = b"\xff\x15\x7e\x00\x00\x00"
+        code[0x40] = 0xc3
+        struct.pack_into("<QQQ", code, 0x80, 0x401040, 0x401040, 0)
+        elf = symbol_elf(62, code, [
+            ("target_fn", GLOBAL | FUNC, 0x401040),
+            ("slot_var", GLOBAL | 1, 0x401088),
+        ])
+        path = self.file(elf, "indirect.elf")
+
+        lines = self.lines("disasm", path, "--count", "3")
+        self.assertIn("-> 0x401040 <target_fn>", lines[0])
+        self.assertIn("<slot_var> -> 0x401040 <target_fn>", lines[1])
+        self.assertNotIn("->", lines[2])
+
+        rows = self.json("disasm", path, "--count", "3")["rows"]
+        self.assertEqual(rows[0]["target_address"], "0x401040")
+        self.assertEqual(rows[0]["target_offset"], hex(CODE + 0x40))
+        self.assertEqual(rows[0]["target_name"], "target_fn")
+        self.assertEqual(rows[1]["target_address"], "0x401040")
+        self.assertEqual(rows[1]["target_offset"], hex(CODE + 0x40))
+        self.assertEqual(rows[1]["target_name"], "slot_var")
+        self.assertNotIn("target_address", rows[2])
+        self.assertNotIn("target_offset", rows[2])
+        self.assertNotIn("target_name", rows[2])
+
+        # Interactive viewer: jump key '1' follows the indirect call and '0' returns.
+        with Viewer(self.binary, path, 110, 24) as viewer:
+            viewer.expect_mode("text", 0, len(elf))
+            viewer.press(b"mm")
+            viewer.expect(lambda f: any("-> 0x401040 <target_fn> [1]" in line for line in f.lines),
+                          "indirect branch labeled with jump key [1]")
+            viewer.press(b"1")
+            viewer.expect(lambda f: "Jumped [1] to 140" in f.lines[-1],
+                          "jump key [1] followed indirect branch to 0x140")
+            viewer.press(b"0")
+            viewer.expect(lambda f: "Returned to 100" in f.lines[-1],
+                          "0 returned to indirect caller at 0x100")
+            viewer.quit()
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

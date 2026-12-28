@@ -213,6 +213,10 @@ static void put_row(size_t start, size_t length, const disassemblerRow *instruct
     put_text("\",\"text\":");
     if (instruction) {
         put_json_string(instruction->diss_str, strlen(instruction->diss_str));
+        if (instruction->has_branch_target && instruction->branch_is_indirect) {
+            put(",\"target_address\":\"0x%" PRIx64 "\",\"target_offset\":\"0x%zx\"",
+                instruction->branch_target_addr, instruction->branch_target);
+        }
         const char *target = disassembler_operand_name(instruction);
         if (target) {
             put_text(",\"target_name\":");

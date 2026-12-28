@@ -13,4 +13,6 @@ void disassembler_force_resync(size_t offset);
 int  disassembler_jump_follow(char key);
 int  disassembler_jump_back(void);
 const char *disassembler_operand_name(const disassemblerRow *row);
+/* Name of the dereferenced target of an indirect branch, or NULL if absent. */
+const char *disassembler_indirect_target_name(const disassemblerRow *row);
 void free_disassembler_buffer(void);

@@ -102,7 +102,7 @@ there may be no further match from `next_offset` on.
 | Command | Fields |
 |---|---|
 | `info` | `size`, `detected`, `architecture`, `selection`, `entry` or `null`; plus `slices` array (and selected `slice`) for universal Mach-O |
-| `text`, `hex`, `disasm`, `search` | `rows`, each with `offset`, `bytes`, `text` and, for `disasm`, `address` (plus `target_name` when a call/jump target has a resolved import, export or symbol name); `next_offset` |
+| `text`, `hex`, `disasm`, `search` | `rows`, each with `offset`, `bytes`, `text` and, for `disasm`, `address` (plus `target_address` and `target_offset` when an indirect branch pointer maps into the file, and `target_name` when a call/jump target has a resolved import, export or symbol name); `next_offset` |
 | `strings` | `rows`, each with `offset`, `length`, `byte_length`, `encoding` (`ascii` or `utf16le`), `text`; `next_offset` |
 | `xrefs` | `target_offset`, `target_address`, `rows` (`offset`, `address`, `kind` `CALL`/`JMP`/`PTR`, `text`), `truncated` |
 | `offtbl` | `offset`, `pointer_size`, `rows` (`offset`, `value`, `mapped`, `target_offset` or `null`, `kind`, `label`), `next_offset` |
@@ -133,7 +133,10 @@ there may be no further match from `next_offset` on.
   `import`, for headers `header` or `region`, or `export`, `resource` or `exception`.
 - `address` is the runtime address of the instruction. Branch operands show the
   target's runtime address, or on RISC-V its distance from `address`. A target in
-  the same section is at file offset `offset + target - address`.
+  the same section is at file offset `offset + target - address`. For an x86 near
+  indirect `call` or `jmp` through a mapped pointer slot (`[rip+disp]` or `[addr]`,
+  outside `fs`, `gs`, 16-bit code and object files), `target_address` and
+  `target_offset` give the dereferenced non-null target when it maps into the file.
 - `target_name` in an ELF object file is the symbol that the linker will put into the
   operand. It is missing if the operand refers to a place near a symbol, or if the
   relocations could not all be read. In a Mach-O object file, only names that you add

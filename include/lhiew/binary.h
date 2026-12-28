@@ -58,6 +58,7 @@ typedef struct binaryInfo {
     int has_entry;
     size_t entry_offset;
     int is_dual_header;          /* Nonzero for MZ + PE/NE/LE/LX dual-header files. */
+    int is_object;               /* Nonzero for relocatable object files (ET_REL / MH_OBJECT). */
     /* Validated container metadata; instruction byte order can differ. */
     int container_big_endian;
     int container_64;
