@@ -431,6 +431,30 @@ int block_ops_fill_nop(size_t offset, size_t length,
     return block_ops_fill_pattern(offset, length, nop, nop_len, errbuf, errbuf_size);
 }
 
+size_t block_ops_instruction_nop(size_t length, uint8_t out[BLOCK_OPS_NOP_MAX],
+                                 char *errbuf, size_t errbuf_size) {
+    static const uint8_t compressed_nop[] = {0x01, 0x00};
+    if ((global_cfg.architecture == ARCH_RISCV32 || global_cfg.architecture == ARCH_RISCV64) &&
+        length == sizeof(compressed_nop))
+        return copy_nop(out, BLOCK_OPS_NOP_MAX, compressed_nop, sizeof(compressed_nop));
+    size_t size = block_ops_nop_bytes(global_cfg.architecture, global_cfg.big_endian,
+                                      out, BLOCK_OPS_NOP_MAX);
+    if (!size) {
+        set_error(errbuf, errbuf_size, "no NOP encoding for current architecture");
+    } else if (length % size) {
+        set_error(errbuf, errbuf_size, "a NOP takes %zu bytes, but %zu are here", size, length);
+        return 0;
+    }
+    return size;
+}
+
+int block_ops_nop_instruction(size_t offset, size_t length,
+                              char *errbuf, size_t errbuf_size) {
+    uint8_t nop[BLOCK_OPS_NOP_MAX];
+    size_t size = block_ops_instruction_nop(length, nop, errbuf, errbuf_size);
+    return size && block_ops_fill_pattern(offset, length, nop, size, errbuf, errbuf_size);
+}
+
 static uint64_t splitmix64_next(uint64_t *state) {
     uint64_t z = (*state += 0x9e3779b97f4a7c15ULL);
     z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
@@ -1331,13 +1355,34 @@ void block_ops_open_get(void) {
     open_prompt(BLOCK_OPS_PROMPT_GET);
 }
 
+/* The cursor stays, as in Hiew, so that Ctrl-U shows what it brings back. */
+static void nop_current_instruction(void) {
+    size_t start, end;
+    char errbuf[128] = {0};
+    if (!disassembler_instruction_at(global_cfg.cur_byte, &start, &end)) {
+        editor_set_status_message("No instruction at the cursor");
+        return;
+    }
+    size_t length = end - start;
+    if (!block_ops_nop_instruction(start, length, errbuf, sizeof(errbuf))) {
+        editor_set_status_message("Cannot NOP: %s", errbuf);
+        return;
+    }
+    global_cfg.edit_nibble = 0;
+    editor_set_status_message("NOP: %zu byte%s at %zx (F9 save, Ctrl-U undo)",
+                              length, length == 1 ? "" : "s", start);
+}
+
 void block_ops_open_fill(void) {
     if (global_cfg.mode != HEX_MODE && global_cfg.mode != DISASSEMBLER_MODE) {
         editor_set_status_message("Block fill is available in Hex or Disassembler mode");
         return;
     }
     if (!block_has_selection()) {
-        editor_set_status_message("No block marked");
+        if (global_cfg.mode == DISASSEMBLER_MODE || global_cfg.edit_from_disasm)
+            nop_current_instruction();
+        else
+            editor_set_status_message("No block marked");
         return;
     }
     open_prompt(BLOCK_OPS_PROMPT_FILL);

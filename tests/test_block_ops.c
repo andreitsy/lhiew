@@ -419,6 +419,80 @@ static void test_interactive_prompts_put_get_fill(void) {
     cleanup_files();
 }
 
+static void test_nop_current_instruction_without_block(void) {
+    /* x86-64: mov eax, 0x3c; mov edi, 0x2a; syscall */
+    const uint8_t code[12] = {
+        0xb8, 0x3c, 0x00, 0x00, 0x00,
+        0xbf, 0x2a, 0x00, 0x00, 0x00,
+        0x0f, 0x05,
+    };
+    uint8_t shown[sizeof(code)];
+
+    /* Hex view: nothing says where an instruction starts. */
+    open_active(code, sizeof(code));
+    global_cfg.disassembler_mode = MODE_LONG_COMPAT_64;
+    editor_dispatch_key(ALT_F2);
+    ASSERT(!global_cfg.editing);
+    ASSERT_STR_EQ(global_cfg.statusmsg, "No block marked");
+
+    /* Code view, with the cursor inside the second instruction. */
+    editor_change_mode(DISASSEMBLER_MODE);
+    global_cfg.cur_byte = 7;
+    switch_mode();
+    editor_dispatch_key(ALT_F2);
+    ASSERT(global_cfg.editing);
+    ASSERT_EQ(global_cfg.block_ops_prompt, (int)BLOCK_OPS_PROMPT_NONE);
+    ASSERT_EQ(global_cfg.cur_byte, 7u);
+    ASSERT(file_read(0, shown, sizeof(shown)));
+    ASSERT(!memcmp(shown, "\xb8\x3c\0\0\0\x90\x90\x90\x90\x90\x0f\x05", sizeof(shown)));
+
+    /* One undo step, and nothing reaches the file before a save. */
+    hex_edit_undo();
+    ASSERT(file_read(0, shown, sizeof(shown)));
+    ASSERT(!memcmp(shown, code, sizeof(shown)));
+    ASSERT_EQ(hex_edit_dirty_count(), 0u);
+    ASSERT(file_read_saved(5, shown, 1) && shown[0] == 0xbf);
+
+    /* An edit that F3 started from the code view shows bytes. */
+    open_active(code, sizeof(code));
+    global_cfg.disassembler_mode = MODE_LONG_COMPAT_64;
+    editor_change_mode(DISASSEMBLER_MODE);
+    global_cfg.cur_byte = 5;
+    switch_mode();
+    editor_dispatch_key(F3_KEY);
+    ASSERT_EQ(global_cfg.mode, HEX_MODE);
+    global_cfg.cur_byte = 11;
+    switch_mode();
+    editor_dispatch_key(ALT_F2);
+    ASSERT(file_read(0, shown, sizeof(shown)));
+    ASSERT(!memcmp(shown, code, 10) && shown[10] == 0x90 && shown[11] == 0x90);
+
+    /* A marked block still opens the prompt. */
+    ASSERT(block_select_all());
+    editor_dispatch_key(ALT_F2);
+    ASSERT_EQ(global_cfg.block_ops_prompt, (int)BLOCK_OPS_PROMPT_FILL);
+    cleanup_files();
+}
+
+static void test_nop_instruction_lengths(void) {
+    /* c.li a0, 1; addi a0, a0, 0; and one byte that is no instruction */
+    const uint8_t code[7] = {0x05, 0x45, 0x13, 0x05, 0x05, 0x00, 0xff};
+    uint8_t shown[sizeof(code)];
+    char err[128] = {0};
+    open_active(code, sizeof(code));
+    global_cfg.architecture = ARCH_RISCV64;
+    ASSERT(block_ops_nop_instruction(0, 2, err, sizeof(err)));
+    ASSERT(block_ops_nop_instruction(2, 4, err, sizeof(err)));
+    ASSERT(file_read(0, shown, sizeof(shown)));
+    ASSERT(!memcmp(shown, "\x01\x00\x13\x00\x00\x00\xff", sizeof(shown)));
+    ASSERT(!block_ops_nop_instruction(6, 1, err, sizeof(err)));
+    ASSERT_STR_EQ(err, "a NOP takes 4 bytes, but 1 are here");
+    global_cfg.architecture = ARCH_UNKNOWN;
+    ASSERT(!block_ops_nop_instruction(6, 1, err, sizeof(err)));
+    ASSERT_STR_EQ(err, "no NOP encoding for current architecture");
+    cleanup_files();
+}
+
 static void test_export_formatted_hex_and_disasm_with_names(void) {
     /* x86-64: mov eax, 0x3c; mov edi, 0x2a; syscall */
     const uint8_t code[12] = {
@@ -1016,6 +1090,8 @@ int main(void) {
     RUN_TEST(test_get_overwrite_offset_xor_bounds_and_backup);
     RUN_TEST(test_fill_pattern_nop_and_random);
     RUN_TEST(test_interactive_prompts_put_get_fill);
+    RUN_TEST(test_nop_current_instruction_without_block);
+    RUN_TEST(test_nop_instruction_lengths);
     RUN_TEST(test_export_formatted_hex_and_disasm_with_names);
     RUN_TEST(test_insert_zeros_and_delete_truncate);
     RUN_TEST(test_copy_range_overwrite_and_insert_overlapping);

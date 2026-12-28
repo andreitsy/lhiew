@@ -7,6 +7,9 @@ int  disassemble_block(size_t cur_byte);
    row and returns zero to stop; the listing also stops at the end of the file. */
 void disassemble_from(size_t start, int (*visit)(const disassemblerRow *row, void *context),
                       void *context);
+/* Bounds of the instruction that the code view shows at offset, end exclusive. Returns
+   zero past the end of the file. */
+int  disassembler_instruction_at(size_t offset, size_t *start, size_t *end);
 void disassembler_clear_cache(void);
 void disassembler_toggle_syntax(void);
 void disassembler_force_resync(size_t offset);

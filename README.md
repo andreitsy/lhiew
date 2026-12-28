@@ -284,6 +284,7 @@ for each. Letters and symbols work while viewing; in the editor they are input.
 | **Blocks** | |
 | `*` | Mark a block: start, end, clear |
 | `F2`, `Ctrl-F2`, `Alt-F2` | Write to a file, read from a file, fill |
+| `Alt-F2` without a block | Replace the instruction under the cursor with NOPs (assembly view) |
 | `Shift-F2`, `Shift-F3` | Delete the block, insert zero bytes |
 | `Shift-F5`, `Shift-F6` | Copy or move the block to the cursor |
 | `Shift-F4` | Save the block as a listing |

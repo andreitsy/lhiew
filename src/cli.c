@@ -89,7 +89,7 @@ static const cliOption option_table[OPT_LIMIT] = {
     [OPT_EXTRACT_OFFSET] = {"--extract-offset", "OFFSET", "Resource file offset to extract to --output"},
     [OPT_MODE] = {"--mode", "MODE", "Formatted export mode for print-block: hex (default) or disasm"},
     [OPT_INSERT] = {"--insert", NULL, "Insert copied bytes instead of overwriting in copy-block"},
-    [OPT_NOP] = {"--nop", NULL, "Fill with architecture-appropriate NOP bytes"},
+    [OPT_NOP] = {"--nop", NULL, "Fill with NOPs; without --count, the instruction at --offset"},
     [OPT_RANDOM] = {"--random", NULL, "Fill with random bytes"},
     [OPT_MIN_LEN] = {"--min-len", "N", "Minimum string length (default 4, minimum 4)"},
     [OPT_FILTER] = {"--filter", "PATTERN", "Hiew wildcard filter (*, ?, {a-z}, !negate)"},
@@ -1137,9 +1137,16 @@ static void put_range(size_t offset, size_t count, char sign) {
     }
 }
 
+static int measure_instruction(const disassemblerRow *row, void *context) {
+    size_t *length = context;
+    *length = row->end_byte - row->start_byte;
+    return 0;
+}
+
 static int run_fill(const cliOptions *options) {
-    if (!options->values[OPT_OFFSET] || !options->values[OPT_COUNT])
-        return report("fill needs --offset and --count");
+    int one_instruction = options->values[OPT_NOP] && !options->values[OPT_COUNT];
+    if (!options->values[OPT_OFFSET] || (!options->values[OPT_COUNT] && !one_instruction))
+        return report("fill needs --offset and, except with --nop, --count");
     const char *hex_str = options->values[OPT_HEX];
     const char *text_str = options->values[OPT_TEXT];
     int use_nop = options->values[OPT_NOP] != NULL;
@@ -1149,7 +1156,16 @@ static int run_fill(const cliOptions *options) {
         return report("fill needs exactly one of --hex, --text, --nop or --random");
 
     size_t offset = global_cfg.cur_byte;
-    size_t count = options->count;
+    size_t count = one_instruction ? 0 : options->count;
+    if (one_instruction) {
+        disassemble_from(offset, measure_instruction, &count);
+        if (!count)
+            return report("no instruction at 0x%zx, the end of the file", offset);
+        uint8_t nop[BLOCK_OPS_NOP_MAX];
+        char error[128];
+        if (!block_ops_instruction_nop(count, nop, error, sizeof(error)))
+            return report("%s", error);
+    }
     if (count > global_cfg.num_bytes - offset)
         return report("the fill range at 0x%zx ends at 0x%zx, past the end of the file at 0x%zx",
                       offset, offset + count, global_cfg.num_bytes);
@@ -1193,6 +1209,8 @@ static int run_fill(const cliOptions *options) {
     } else if (text_str) {
         ok = block_ops_fill_pattern(offset, count, (const uint8_t *)text_str, pattern_len,
                                     errbuf, sizeof(errbuf));
+    } else if (one_instruction) {
+        ok = block_ops_nop_instruction(offset, count, errbuf, sizeof(errbuf));
     } else if (use_nop) {
         ok = block_ops_fill_nop(offset, count, global_cfg.architecture, global_cfg.big_endian,
                                 errbuf, sizeof(errbuf));

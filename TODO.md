@@ -32,8 +32,6 @@ the user's side. For what LHiew already does, see [README.md](README.md),
 
 ## Editing
 
-- [ ] **NOP the current instruction.** `Alt-F2` while editing code should fill the
-  instruction under the cursor when no block is marked.
 - [ ] **Timestamp control.** Keep the old modification time on `Esc` and set a new one on
   `F10`. A save checks the file's version, so restore the time after the last check.
 

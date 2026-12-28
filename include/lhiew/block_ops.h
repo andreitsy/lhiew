@@ -68,6 +68,17 @@ int block_ops_fill_nop(size_t offset, size_t length,
                        architectureId arch, int big_endian,
                        char *errbuf, size_t errbuf_size);
 
+/* Write the NOP that fills an instruction of length bytes on the selected architecture
+   into out. Returns its size, or 0 with a message if none fits exactly. */
+size_t block_ops_instruction_nop(size_t length, uint8_t out[BLOCK_OPS_NOP_MAX],
+                                 char *errbuf, size_t errbuf_size);
+
+/* Replace the instruction at [offset, offset + length) with NOPs of the selected
+   architecture, staged like block_ops_fill_nop(). Fails if no NOPs fit it exactly.
+   Returns 1 on success, 0 on error. */
+int block_ops_nop_instruction(size_t offset, size_t length,
+                              char *errbuf, size_t errbuf_size);
+
 /* Fill [offset, offset + length) in the active file with random bytes, staged
    via hex_edit_begin() + hex_edit_patch() in bounded chunks. When seeded is
    nonzero, uses a deterministic SplitMix64 PRNG seeded with seed; otherwise

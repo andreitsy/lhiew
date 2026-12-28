@@ -63,6 +63,7 @@ same edits.
 | Block PutBlk: `F2` | `extract --offset --count --output` |
 | Formatted block print/export: `Shift-F4` | `print-block --offset --count --output [--mode hex\|disasm]` |
 | Block fill: `Alt-F2` | `fill --hex`, `fill --text`, `fill --nop`, `fill --random` |
+| Replace the current instruction with NOPs: `Alt-F2` without a block | `fill --offset --nop` without `--count` |
 | Insert NUL bytes: `Shift-F3` | `insert --offset --count` |
 | Delete block & truncate: `Shift-F2` | `delete --offset --count` |
 | In-file block copy (`Ins` insert/overwrite): `Shift-F5` | `copy-block --offset --count --dest-offset [--insert]` |
@@ -233,6 +234,14 @@ lhiew move-block data.bin --offset 0x0 --count 16 --dest-offset 0x20
 ```sh
 lhiew fill a.out --offset 0x78 --count 10 --nop --dry-run
 lhiew fill data.bin --offset 0x0 --count 16 --hex "de ad"
+```
+
+`fill --nop` without `--count` replaces the one instruction that starts at `--offset`. It
+fails if no NOP fits, for example on bytes that do not decode on a CPU with 4-byte
+instructions:
+
+```sh
+lhiew fill a.out --offset entry --nop --dry-run
 ```
 
 `replace` finds non-overlapping occurrences of a `--hex` (supporting `??`
