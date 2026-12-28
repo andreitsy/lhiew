@@ -12,4 +12,5 @@ void disassembler_toggle_syntax(void);
 void disassembler_force_resync(size_t offset);
 int  disassembler_jump_follow(char key);
 int  disassembler_jump_back(void);
+const char *disassembler_operand_name(const disassemblerRow *row);
 void free_disassembler_buffer(void);

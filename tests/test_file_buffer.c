@@ -1,6 +1,7 @@
 #include "lhiew/types.h"
 #include "test_harness.h"
 #include "test_bytes.h"
+#include "lhiew/executable.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -331,6 +332,73 @@ static void test_file_larger_than_memory_and_address_space(void) {
     ASSERT(!file_report_error());
 }
 
+static void put32_le(uint8_t *p, uint32_t value) {
+    for (size_t i = 0; i < 4; ++i)
+        p[i] = (uint8_t)(value >> (8 * i));
+}
+
+/* An i386 ELF file with symbol "f" at 0x401000, whose symbol table lies at symbols and
+   whose other tables are in the first sector. */
+static void build_symbol_elf(uint8_t *elf, size_t symbols) {
+    memcpy(elf, "\x7f" "ELF\1\1\1", 7);
+    elf[16] = 2;                     /* ET_EXEC */
+    elf[18] = 3;                     /* EM_386 */
+    elf[20] = 1;
+    put32_le(elf + 24, 0x401000);
+    put32_le(elf + 28, 52);          /* e_phoff */
+    put32_le(elf + 32, 0x100);       /* e_shoff */
+    elf[40] = 52;
+    elf[42] = 32;
+    elf[44] = 1;
+    elf[46] = 40;
+    elf[48] = 3;
+    const uint32_t load[] = {1, 0x200, 0x401000, 0x401000, 0x10, 0x10, 5, 1};
+    const uint32_t symtab[] = {0, 2, 0, 0, (uint32_t)symbols, 32, 2, 0, 4, 16};
+    const uint32_t strtab[] = {0, 3, 0, 0, 0x210, 3, 0, 0, 1, 0};
+    for (size_t i = 0; i < 8; ++i)
+        put32_le(elf + 52 + 4 * i, load[i]);
+    for (size_t i = 0; i < 10; ++i) {
+        put32_le(elf + 0x100 + 40 + 4 * i, symtab[i]);
+        put32_le(elf + 0x100 + 80 + 4 * i, strtab[i]);
+    }
+    elf[0x211] = 'f';
+    put32_le(elf + symbols + 16, 1);
+    put32_le(elf + symbols + 20, 0x401000);
+    elf[symbols + 28] = 0x12;        /* GLOBAL FUNC */
+    elf[symbols + 30] = 1;
+}
+
+static void test_symbols_are_read_when_a_name_is_needed(void) {
+    static uint8_t elf[3 * 64 * 1024];
+    build_symbol_elf(elf, 2 * WINDOW);
+    ASSERT(open_bytes(elf, sizeof(elf), 16));
+    size_t opened = bytes_read;
+    ASSERT(opened <= WINDOW);
+    ASSERT_STR_EQ(executable_symbol_at(0x401000), "f");
+    ASSERT(bytes_read > opened);
+
+    /* Only once, also when the windows are dropped for each frame. */
+    file_refresh();
+    opened = bytes_read;
+    ASSERT_STR_EQ(executable_symbol_at(0x401000), "f");
+    ASSERT_EQ(bytes_read, opened);
+}
+
+static void test_unreadable_symbols_are_no_error_of_the_view(void) {
+    static uint8_t elf[3 * 64 * 1024];
+    build_symbol_elf(elf, 2 * WINDOW);
+    ASSERT(open_bytes(elf, sizeof(elf), 16));
+    bad_offset = 2 * WINDOW;
+    file_refresh();
+    ASSERT(executable_symbol_at(0x401000) == NULL);
+    ASSERT(!file_report_error());
+    /* But showing the same bytes is one, although the sector is known to be bad. */
+    ASSERT_EQ(file_byte(bad_offset + 20), 0);
+    ASSERT(file_report_error());
+    ASSERT(strstr(global_cfg.statusmsg, "20014") != NULL);
+    ASSERT(strstr(global_cfg.statusmsg, strerror(EIO)) != NULL);
+}
+
 int main(void) {
     printf("test_file_buffer:\n");
     RUN_TEST(test_open_file);
@@ -345,6 +413,8 @@ int main(void) {
     RUN_TEST(test_a_large_file_is_read_through_few_windows);
     RUN_TEST(test_refresh_shows_external_changes);
     RUN_TEST(test_unreadable_sector_hides_only_itself);
+    RUN_TEST(test_symbols_are_read_when_a_name_is_needed);
+    RUN_TEST(test_unreadable_symbols_are_no_error_of_the_view);
     RUN_TEST(test_interrupted_and_short_reads_continue);
     RUN_TEST(test_truncated_file_keeps_readable_bytes);
     RUN_TEST(test_file_larger_than_memory_and_address_space);

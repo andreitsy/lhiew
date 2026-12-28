@@ -26,3 +26,8 @@ int exe_parse_mz(byteSource *file, executableInfo *info);
 int exe_fixups_add(executableFixups *fixups, size_t start, size_t length);
 int exe_collect_pe_fixups(byteSource *file, size_t header, executableFixups *fixups);
 int exe_collect_mz_fixups(byteSource *file, executableFixups *fixups);
+/* Takes a heap-allocated name, or NULL; frees it on failure. */
+int exe_symbols_add(executableSymbols *symbols, executableSymbol symbol);
+/* The relocated fields in the code of an ELF object file, by file offset and with the
+   name of the symbol if there is one. Zero if some could not be collected. */
+int exe_collect_elf_relocations(byteSource *file, executableSymbols *relocations);

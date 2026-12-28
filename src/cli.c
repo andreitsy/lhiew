@@ -213,6 +213,11 @@ static void put_row(size_t start, size_t length, const disassemblerRow *instruct
     put_text("\",\"text\":");
     if (instruction) {
         put_json_string(instruction->diss_str, strlen(instruction->diss_str));
+        const char *target = disassembler_operand_name(instruction);
+        if (target) {
+            put_text(",\"target_name\":");
+            put_json_string(target, strlen(target));
+        }
     } else {
         append_buffer text = ABUF_INIT;
         draw_text_at(&text, start, length);

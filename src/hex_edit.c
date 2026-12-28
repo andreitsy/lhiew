@@ -4,6 +4,7 @@
 #include "lhiew/architecture.h"
 #include "lhiew/device.h"
 #include "lhiew/editor.h"
+#include "lhiew/executable.h"
 #include "lhiew/file_buffer.h"
 #include "lhiew/file_backup.h"
 #include "lhiew/render.h"
@@ -109,6 +110,7 @@ static void refresh_metadata(void) {
         global_cfg.big_endian = spec.big_endian;
         global_cfg.architecture_manual = 1;
     }
+    executable_symbols_clear();
     switch_mode();
 }
 
@@ -309,6 +311,8 @@ static void stage_entries(const undoEntry *entries, const uint8_t *saved, size_t
     }
     memmove(changes + to, changes + from, (end - from) * sizeof(*changes));
     change_count = to + (end - from);
+    /* The entries may rename an import or a symbol. */
+    executable_symbols_clear();
 }
 
 int hex_edit_set_byte(size_t offset, uint8_t value) {

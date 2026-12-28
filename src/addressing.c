@@ -89,6 +89,27 @@ static uint64_t unrebased_address_at(size_t offset) {
     return (uint64_t)offset;
 }
 
+static int container_active(const binaryInfo *info) {
+    return info &&
+        (info->status == BINARY_DETECTED ||
+         (info->status == BINARY_UNSUPPORTED && global_cfg.architecture_manual)) &&
+        info->format != BINARY_FORMAT_RAW;
+}
+
+/* What a manual base adds to the addresses that the file itself holds. */
+static uint64_t stored_address_delta(void) {
+    return global_cfg.has_rebase && container_active(architecture_binary_info())
+        ? (uint64_t)global_cfg.rebase_delta : 0;
+}
+
+uint64_t addressing_stored_to_local(uint64_t stored) {
+    return stored + stored_address_delta();
+}
+
+uint64_t addressing_local_to_stored(uint64_t local) {
+    return local - stored_address_delta();
+}
+
 int addressing_offset_to_local(size_t offset, uint64_t *local) {
     if (!local || offset > global_cfg.num_bytes)
         return 0;
@@ -106,12 +127,7 @@ int addressing_local_to_offset(uint64_t local, size_t *offset) {
         ? local - (uint64_t)global_cfg.rebase_delta : local;
 
     const binaryInfo *info = architecture_binary_info();
-    int container_active = info &&
-        (info->status == BINARY_DETECTED ||
-         (info->status == BINARY_UNSUPPORTED && global_cfg.architecture_manual)) &&
-        info->format != BINARY_FORMAT_RAW;
-
-    if (container_active) {
+    if (container_active(info)) {
         byteSource file = file_source();
         if (info->format == BINARY_FORMAT_PE || info->format == BINARY_FORMAT_TE) {
             uint64_t section_align = info->section_alignment ? info->section_alignment : 0x1000;

@@ -4,6 +4,28 @@
 #include <inttypes.h>
 #include <string.h>
 
+/* Symbols or relocations looked at in one file. Section headers can share a table, so
+   the file size does not limit them. */
+#define ELF_INSPECTION_LIMIT 262144u
+
+enum {
+    ELF_MACHINE_386 = 3,
+    ELF_MACHINE_ARM = 40,
+    ELF_MACHINE_X86_64 = 62,
+    ELF_MACHINE_AARCH64 = 183,
+    ELF_MACHINE_RISCV = 243,
+};
+
+enum {
+    ELF_SYMBOL_NOTYPE = 0,
+    ELF_SYMBOL_OBJECT = 1,
+    ELF_SYMBOL_FUNC = 2,
+    ELF_SYMBOL_SECTION = 3,
+    ELF_SYMBOL_FILE = 4,
+    ELF_SYMBOL_TLS = 6,
+    ELF_SYMBOL_IFUNC = 10,
+};
+
 typedef struct elfLoadSeg {
     uint64_t vaddr;
     uint64_t offset;
@@ -15,6 +37,10 @@ typedef struct elfView {
     int wide;
     int be;
     uint16_t e_type;
+    uint16_t e_machine;
+    size_t inspected;            /* Counts towards ELF_INSPECTION_LIMIT. */
+    uint64_t entry;
+    size_t ehsize;
     uint64_t phoff;
     uint64_t phnum;
     size_t phentsize;
@@ -287,7 +313,33 @@ static size_t elf_symbol_jump_offset(const elfView *elf, uint16_t st_shndx,
     return fallback;
 }
 
-static int elf_parse_symtab(const elfView *elf, executableInfo *info,
+/* Marks where code or data starts in a section; no name of what is there. */
+static int elf_is_mapping_symbol(const elfView *elf, unsigned type, const char *name) {
+    if (type != ELF_SYMBOL_NOTYPE || name[0] != '$' || !name[1])
+        return 0;
+    const char *kinds;
+    switch (elf->e_machine) {
+        case ELF_MACHINE_ARM: kinds = "atd"; break;
+        case ELF_MACHINE_AARCH64: kinds = "xd"; break;
+        case ELF_MACHINE_RISCV:
+            /* The code symbol can carry the instruction set: $xrv64i2p1. */
+            if (!strncmp(name, "$xrv", 4))
+                return 1;
+            kinds = "xd";
+            break;
+        default: return 0;
+    }
+    return strchr(kinds, name[1]) && (!name[2] || name[2] == '.');
+}
+
+/* Prefer functions to data and to labels, then visible symbols to local ones. */
+static uint8_t elf_symbol_rank(unsigned bind, unsigned type) {
+    unsigned kind = type == ELF_SYMBOL_FUNC || type == ELF_SYMBOL_IFUNC ? 2
+                  : type == ELF_SYMBOL_OBJECT ? 1 : 0;
+    return (uint8_t)(kind * 2 + (bind != 0));
+}
+
+static int elf_parse_symtab(elfView *elf, executableInfo *info,
                             const char *tag, uint64_t sym_off, uint64_t sym_size,
                             uint64_t entsize, uint32_t strtab_ndx) {
     size_t min_ent = elf->wide ? 24 : 16;
@@ -308,6 +360,8 @@ static int elf_parse_symtab(const elfView *elf, executableInfo *info,
     size_t str_end = (size_t)(str_off + str_size);
     size_t count = (size_t)(sym_size / stride);
     for (size_t i = 1; i < count; ++i) {
+        if (elf->inspected++ == ELF_INSPECTION_LIMIT)
+            return exe_error(info, EXE_LIMIT, "ELF symbol inspection limit reached");
         size_t rec_off = (size_t)sym_off + i * stride;
         uint8_t sym[24];
         if (!source_read(elf->file, rec_off, sym, min_ent)) return 0;
@@ -331,10 +385,16 @@ static int elf_parse_symtab(const elfView *elf, executableInfo *info,
                       name, &chars, &len) || !len)
             continue;
 
+        unsigned bind = st_info >> 4, type = st_info & 0xf;
         char bind_buf[12], type_buf[12];
-        const char *bind_str = elf_sym_bind((unsigned)(st_info >> 4), bind_buf);
-        const char *type_str = elf_sym_type((unsigned)(st_info & 0xf), type_buf);
-        size_t jump_off = elf_symbol_jump_offset(elf, st_shndx, st_value, rec_off);
+        const char *bind_str = elf_sym_bind(bind, bind_buf);
+        const char *type_str = elf_sym_type(type, type_buf);
+        /* Bit 0 of an ARM function says that it is Thumb code; it is not at an odd address. */
+        uint64_t address = st_value;
+        if (elf->e_machine == ELF_MACHINE_ARM &&
+            (type == ELF_SYMBOL_FUNC || type == ELF_SYMBOL_IFUNC))
+            address &= ~UINT64_C(1);
+        size_t jump_off = elf_symbol_jump_offset(elf, st_shndx, address, rec_off);
         executableRow *row;
         if (st_shndx == 0) {
             row = exe_add(info, EXE_IMPORT, jump_off, stride,
@@ -343,13 +403,22 @@ static int elf_parse_symtab(const elfView *elf, executableInfo *info,
             row = exe_add(info, EXE_IMPORT, jump_off, stride,
                           "[%s] %s (%s %s val=%" PRIx64 ")",
                           tag, name, bind_str, type_str, st_value);
+            /* The value of a thread-local symbol is no address. */
+            if (row && st_shndx < 0xff00u && type != ELF_SYMBOL_SECTION &&
+                type != ELF_SYMBOL_FILE && type != ELF_SYMBOL_TLS &&
+                !elf_is_mapping_symbol(elf, type, name)) {
+                row->address = elf->e_type == 1 ? (uint64_t)jump_off : address;
+                row->has_address = elf->e_type != 1 || jump_off != rec_off;
+                row->name_rank = elf_symbol_rank(bind, type);
+            }
         }
         if (!row) return 0;
     }
     return 1;
 }
 
-int exe_parse_elf(byteSource *file, executableInfo *info) {
+/* Read and check the ELF header and the extents of the header tables. */
+static int elf_open(byteSource *file, executableInfo *info, elfView *elf) {
     snprintf(info->format, sizeof(info->format), "ELF");
     size_t size = file->size;
     uint8_t hdr[64];
@@ -402,21 +471,14 @@ int exe_parse_elf(byteSource *file, executableInfo *info) {
         return exe_error(info, EXE_MALFORMED, "Invalid ELF program/section header table");
 
     snprintf(info->format, sizeof(info->format), "%s", wide ? "ELF64" : "ELF32");
-
-    char type_buf[16], mach_buf[16];
-    if (!exe_add(info, EXE_HEADER, 0, ehsize,
-                 "%s %s %s %s entry=%" PRIx64 " phdrs=%" PRIu64 " shdrs=%" PRIu64,
-                 info->format, be ? "BE" : "LE",
-                 elf_type_name(e_type, type_buf),
-                 elf_machine_name(e_machine, mach_buf),
-                 entry, phnum, shnum))
-        return 0;
-
-    elfView elf = {
+    *elf = (elfView){
         .file = file,
         .wide = wide,
         .be = be,
         .e_type = e_type,
+        .e_machine = e_machine,
+        .entry = entry,
+        .ehsize = ehsize,
         .phoff = phoff,
         .phnum = phnum,
         .phentsize = phentsize,
@@ -425,6 +487,26 @@ int exe_parse_elf(byteSource *file, executableInfo *info) {
         .shentsize = shentsize,
         .shstrndx = shstrndx,
     };
+    return 1;
+}
+
+int exe_parse_elf(byteSource *file, executableInfo *info) {
+    elfView elf;
+    if (!elf_open(file, info, &elf))
+        return 0;
+    int wide = elf.wide, be = elf.be;
+    size_t size = file->size, phentsize = elf.phentsize, shentsize = elf.shentsize;
+    uint64_t phoff = elf.phoff, phnum = elf.phnum;
+    uint64_t shoff = elf.shoff, shnum = elf.shnum, shstrndx = elf.shstrndx;
+
+    char type_buf[16], mach_buf[16];
+    if (!exe_add(info, EXE_HEADER, 0, elf.ehsize,
+                 "%s %s %s %s entry=%" PRIx64 " phdrs=%" PRIu64 " shdrs=%" PRIu64,
+                 info->format, be ? "BE" : "LE",
+                 elf_type_name(elf.e_type, type_buf),
+                 elf_machine_name(elf.e_machine, mach_buf),
+                 elf.entry, phnum, shnum))
+        return 0;
 
     int ok = 1;
     int has_pt_dynamic = 0;
@@ -578,4 +660,154 @@ int exe_parse_elf(byteSource *file, executableInfo *info) {
 
     free(elf.loads);
     return ok;
+}
+
+/* --- Relocated operands of object files --- */
+
+typedef struct elfRelocations {
+    uint64_t offset, size;       /* The relocation table. */
+    size_t stride;
+    int has_addend;              /* SHT_RELA; SHT_REL keeps the addend in the field. */
+    uint64_t code, code_size;    /* The section it applies to. */
+    uint64_t symbols, symbols_size;
+    size_t symbol_stride;
+    size_t strings, strings_end; /* Equal if there are no usable names. */
+} elfRelocations;
+
+/* Describe the table in section header sh. Zero if it does not relocate code. */
+static int elf_relocation_table(const elfView *elf, const uint8_t sh[64],
+                                elfRelocations *table) {
+    uint32_t name, type, link;
+    uint64_t flags, address, offset, size, stride;
+    elf_shdr_fields(elf, sh, &name, &type, &flags, &address, &offset, &size, &link, &stride);
+    if (type != 4 && type != 9)
+        return 0;
+    size_t least = type == 4 ? (elf->wide ? 24 : 12) : (elf->wide ? 16 : 8);
+    *table = (elfRelocations){
+        .offset = offset, .size = size, .has_addend = type == 4,
+        .stride = stride >= least ? (size_t)stride : least,
+    };
+    uint8_t other[64];
+    uint32_t target = read_u32(sh + (elf->wide ? 44 : 28), elf->be);
+    if (target >= elf->shnum || !elf_read_shdr(elf, target, other))
+        return 0;
+    elf_shdr_fields(elf, other, &name, &type, &flags, &address,
+                    &table->code, &table->code_size, &target, &stride);
+    if (type == 8 || !(flags & 4))
+        return 0;
+    uint32_t strings;
+    if (link >= elf->shnum || !elf_read_shdr(elf, link, other))
+        return 1;
+    elf_shdr_fields(elf, other, &name, &type, &flags, &address,
+                    &table->symbols, &table->symbols_size, &strings, &stride);
+    table->symbol_stride = stride >= (elf->wide ? 24 : 16) ? (size_t)stride
+                                                           : (elf->wide ? 24 : 16);
+    if (type != 2 || !byte_span(elf->file->size, table->symbols, table->symbols_size) ||
+        strings >= elf->shnum || !elf_read_shdr(elf, strings, other))
+        return 1;
+    elf_shdr_fields(elf, other, &name, &type, &flags, &address, &offset, &size, &link, &stride);
+    if (type == 3 && byte_span(elf->file->size, offset, size)) {
+        table->strings = (size_t)offset;
+        table->strings_end = (size_t)(offset + size);
+    }
+    return 1;
+}
+
+/* Whether the operand refers to the symbol itself, not to an address near it. x86
+   counts from the end of its 4-byte field, which the addend makes up for. */
+static int elf_relocation_is_exact(const elfView *elf, uint32_t type, int64_t addend) {
+    int relative = 0;
+    if (elf->e_machine == ELF_MACHINE_386)
+        relative = type == 2 || type == 4;               /* PC32, PLT32 */
+    else if (elf->e_machine == ELF_MACHINE_X86_64)
+        relative = type == 2 || type == 4 || type == 9 ||    /* PC32, PLT32, GOTPCREL */
+                   type == 41 || type == 42;             /* GOTPCRELX, REX_GOTPCRELX */
+    return addend == (relative ? -4 : 0);
+}
+
+/* The name of a symbol, or NULL. */
+static char *elf_relocation_symbol(const elfView *elf, const elfRelocations *table,
+                                   uint32_t symbol) {
+    size_t record = elf->wide ? 24 : 16;
+    if (!symbol || table->strings == table->strings_end ||
+        symbol >= table->symbols_size / table->symbol_stride)
+        return NULL;
+    uint8_t sym[24];
+    if (!source_read(elf->file, (size_t)table->symbols + symbol * table->symbol_stride,
+                     sym, record))
+        return NULL;
+    uint32_t offset = read_u32(sym, elf->be);
+    unsigned type = sym[elf->wide ? 4 : 12] & 0xf;
+    char name[256];
+    size_t start, length;
+    if (!offset || type == ELF_SYMBOL_SECTION ||
+        offset >= table->strings_end - table->strings ||
+        !exe_name(elf->file, table->strings + offset, table->strings_end, 0,
+                  name, &start, &length) || !length)
+        return NULL;
+    return strdup(name);
+}
+
+static int elf_collect_relocations(elfView *elf, const elfRelocations *table,
+                                   executableSymbols *relocations) {
+    size_t width = elf->wide ? 8 : 4;
+    if (!byte_span(elf->file->size, table->offset, table->size) ||
+        !byte_span(elf->file->size, table->code, table->code_size))
+        return 0;
+    for (uint64_t i = 0; i < table->size / table->stride; ++i) {
+        uint8_t entry[24];
+        if (elf->inspected++ == ELF_INSPECTION_LIMIT ||
+            !source_read(elf->file, (size_t)(table->offset + i * table->stride), entry,
+                         width * (table->has_addend ? 3 : 2)))
+            return 0;
+        uint64_t field = elf->wide ? read_u64(entry, elf->be) : read_u32(entry, elf->be);
+        uint64_t info = elf->wide ? read_u64(entry + 8, elf->be) : read_u32(entry + 4, elf->be);
+        uint32_t type = (uint32_t)(elf->wide ? info & UINT32_MAX : info & 0xff);
+        uint32_t symbol = (uint32_t)(elf->wide ? info >> 32 : info >> 8);
+        if (!type || field >= table->code_size)
+            continue;
+        size_t offset = (size_t)(table->code + field);
+        int64_t addend = 0;
+        int known = 1;
+        if (table->has_addend) {
+            addend = elf->wide ? (int64_t)read_u64(entry + 16, elf->be)
+                               : (int32_t)read_u32(entry + 8, elf->be);
+        } else {
+            /* Other machines spread the addend over the bits of the instruction. */
+            uint8_t place[4];
+            known = elf->e_machine == ELF_MACHINE_386 &&
+                    source_read(elf->file, offset, place, sizeof(place));
+            if (known)
+                addend = (int32_t)read_u32(place, elf->be);
+        }
+        char *name = known && elf_relocation_is_exact(elf, type, addend)
+            ? elf_relocation_symbol(elf, table, symbol) : NULL;
+        if (!exe_symbols_add(relocations, (executableSymbol){
+                .address = offset, .name = name, .priority = name != NULL, .order = (size_t)i}))
+            return 0;
+    }
+    return 1;
+}
+
+int exe_collect_elf_relocations(byteSource *file, executableSymbols *relocations) {
+    uint8_t magic[4];
+    if (file->size < sizeof(magic) || !source_read(file, 0, magic, sizeof(magic)) ||
+        memcmp(magic, "\x7f" "ELF", sizeof(magic)) != 0)
+        return 1;
+    executableInfo unused = {0};
+    elfView elf;
+    if (!elf_open(file, &unused, &elf))
+        return 0;
+    if (elf.e_type != 1)         /* ET_REL */
+        return 1;
+    for (size_t i = 0; i < elf.shnum; ++i) {
+        uint8_t sh[64];
+        elfRelocations table;
+        if (!elf_read_shdr(&elf, i, sh))
+            return 0;
+        if (elf_relocation_table(&elf, sh, &table) &&
+            !elf_collect_relocations(&elf, &table, relocations))
+            return 0;
+    }
+    return 1;
 }

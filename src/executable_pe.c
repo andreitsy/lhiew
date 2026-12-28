@@ -132,6 +132,21 @@ static uint64_t pe_field(const peView *pe, size_t offset) {
     return pe->width == 8 ? source_le64(pe->file, offset) : source_le32(pe->file, offset);
 }
 
+/* Let calls to rva show the name in row. After a failed read, zeros may stand for the
+   ordinal or address of another function, so give no more names. */
+static void pe_set_address(const peView *pe, executableRow *row, uint64_t rva) {
+    if (pe->file->failed || rva > UINT64_MAX - pe->image_base)
+        return;
+    row->address = pe->image_base + rva;
+    row->has_address = 1;
+}
+
+/* Exports of ARM code have bit 0 set to say that it is Thumb code. */
+static uint64_t pe_code_rva(const peView *pe, uint32_t rva) {
+    int arm = pe->machine == 0x1c0 || pe->machine == 0x1c2 || pe->machine == 0x1c4;
+    return arm ? rva & ~UINT32_C(1) : rva;
+}
+
 /* A metadata item must occupy one unambiguous, file-backed RVA interval. */
 static int pe_rva(const peView *pe, uint32_t rva, size_t length,
                   size_t *offset, size_t *end) {
@@ -359,6 +374,7 @@ static int pe_import_rows(const peView *pe, uint32_t rva, uint32_t length,
                                    PE_ORDINAL | (field_editable ? 0 : PE_NAME))) return 0;
             }
             row->editable = field_editable;
+            pe_set_address(pe, row, (uint64_t)iat + (uint64_t)index * pe->width);
             if (!field_editable) {
                 pe_read_only(row, editable ? "IAT mismatch" : "bound");
                 if (!pe_guard(guards, info, field, pe->width, PE_ORDINAL) ||
@@ -431,7 +447,9 @@ static int pe_delay_import_rows(const peView *pe, size_t directory, size_t lengt
         if (!pe_rva(pe, table_rva, pe->width, &table, &table_end))
             return exe_error(info, EXE_MALFORMED, "Invalid PE delay import name table");
         int terminated = 0;
-        for (size_t field = table; byte_span(table_end, field, pe->width); field += pe->width) {
+        size_t delay_index = 0;
+        for (size_t field = table; byte_span(table_end, field, pe->width);
+             field += pe->width, ++delay_index) {
             if (!pe_guard_both(guards, dir_guards, info, field, pe->width,
                                PE_NAME | PE_ORDINAL)) return 0;
             uint64_t value = pe_field(pe, field);
@@ -466,6 +484,8 @@ static int pe_delay_import_rows(const peView *pe, size_t directory, size_t lengt
                 row->name_length = fn_len;
                 row->editable = 0;
             }
+            if (iat_rva)
+                pe_set_address(pe, row, (uint64_t)iat_rva + (uint64_t)delay_index * pe->width);
         }
         if (!terminated)
             return exe_error(info, EXE_MALFORMED, "Unterminated PE delay import name table");
@@ -599,6 +619,8 @@ static int pe_exports(const peView *pe, uint32_t rva, uint32_t length,
         }
         if (!row) { ok = 0; break; }
         row->rva = func_rva;
+        if (!forwarded && func_rva)
+            pe_set_address(pe, row, pe_code_rva(pe, func_rva));
         row->ordinal = ordinal;
         row->has_ordinal = 1;
         row->name_offset = sym_off;
@@ -638,6 +660,8 @@ static int pe_exports(const peView *pe, uint32_t rva, uint32_t length,
         }
         if (!row) { ok = 0; break; }
         row->rva = func_rva;
+        if (!forwarded && func_rva)
+            pe_set_address(pe, row, pe_code_rva(pe, func_rva));
         row->ordinal = ordinal;
         row->has_ordinal = 1;
         row->editable = 0;

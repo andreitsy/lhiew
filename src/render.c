@@ -211,6 +211,47 @@ void draw_row_hex(size_t y, append_buffer *ab) {
         append_to_buffer(ab, "~", 1);
 }
 
+/* Cells that a long comment leaves for the name of an operand. */
+#define OPERAND_NAME_CELLS_MIN 16
+
+/* Draw an instruction with its label, operand name, jump tag and comment, any of which
+   can be missing. The tag is the key that follows the branch, so it always shows; the
+   name, which can be very long, gives way to it and to the comment. */
+static void append_instruction(append_buffer *ab, const disassemblerRow *row,
+                               const char *label, const char *operand, const char *tag,
+                               const char *comment, size_t available) {
+    char line[NAMES_INPUT_MAX + DISASSEMBLED_BUFFER_SIZE + 256 + 16];
+    char note[NAMES_INPUT_MAX + 8];
+    size_t tag_length = strlen(tag);
+    if (available <= tag_length + 1)
+        tag_length = 0;
+    size_t width = available - tag_length;
+    int printed = comment ? snprintf(note, sizeof(note), " ; %.*s", NAMES_INPUT_MAX, comment) : 0;
+    size_t note_length = printed > 0 ? (size_t)printed : 0;
+    printed = snprintf(line, sizeof(line), "%.*s%s%.*s", NAMES_INPUT_MAX, label ? label : "",
+                       label ? ": " : "", DISASSEMBLED_BUFFER_SIZE, row->diss_str);
+    size_t length = printed > 0 ? (size_t)printed : 0;
+    if (operand) {
+        char name[256 + 4];
+        printed = snprintf(name, sizeof(name), " <%.255s>", operand);
+        size_t name_length = printed > 0 ? (size_t)printed : 0;
+        size_t others = length + note_length;
+        size_t room = width > others ? width - others : 0;
+        if (room < OPERAND_NAME_CELLS_MIN)
+            room = OPERAND_NAME_CELLS_MIN;
+        if (name_length > room) {
+            memcpy(name + room - 2, "~>", 2);
+            name_length = room;
+        }
+        memcpy(line + length, name, name_length);
+        length += name_length;
+    }
+    append_clipped(ab, line, length, width, 1);
+    append_to_buffer(ab, tag, tag_length);
+    if (length < width)
+        append_clipped(ab, note, note_length, width - length, 1);
+}
+
 void draw_instruction(append_buffer *ab, const disassemblerRow *row, size_t cursor) {
     size_t offset_width = editor_offset_width();
     if (global_cfg.screencols <= offset_width + 2)
@@ -255,50 +296,14 @@ void draw_instruction(append_buffer *ab, const disassemblerRow *row, size_t curs
     } else {
         styled = 0;
     }
-    char tag[5] = {0};
-    size_t tag_len = 0;
-    if (cursor != NO_CURSOR && row->has_branch_target && row->jump_key) {
-        tag[0] = ' ';
-        tag[1] = '[';
-        tag[2] = row->jump_key;
-        tag[3] = ']';
-        tag_len = 4;
-    }
-    const char *sym = cursor != NO_CURSOR ? names_get_symbol(row->start_byte) : NULL;
-    const char *cmt = cursor != NO_CURSOR ? names_get_comment(row->start_byte) : NULL;
-    if (sym || cmt) {
-        char annotated[DISASSEMBLED_BUFFER_SIZE + NAMES_INPUT_MAX * 2 + 16];
-        size_t pos = 0;
-        if (sym) {
-            int n = snprintf(annotated + pos, sizeof(annotated) - pos, "%s: ", sym);
-            if (n > 0)
-                pos += (size_t)n < sizeof(annotated) - pos ? (size_t)n : sizeof(annotated) - pos - 1;
-        }
-        size_t diss_len = strnlen(row->diss_str, sizeof(row->diss_str));
-        if (pos < sizeof(annotated) - 1) {
-            size_t copy = diss_len < sizeof(annotated) - 1 - pos ? diss_len : sizeof(annotated) - 1 - pos;
-            memcpy(annotated + pos, row->diss_str, copy);
-            pos += copy;
-        }
-        if (tag_len && pos + tag_len < sizeof(annotated)) {
-            memcpy(annotated + pos, tag, tag_len);
-            pos += tag_len;
-        }
-        if (cmt && pos < sizeof(annotated) - 1) {
-            int n = snprintf(annotated + pos, sizeof(annotated) - pos, " ; %s", cmt);
-            if (n > 0)
-                pos += (size_t)n < sizeof(annotated) - pos ? (size_t)n : sizeof(annotated) - pos - 1;
-        }
-        annotated[pos] = '\0';
-        append_clipped(ab, annotated, pos, available, 1);
-    } else if (tag_len && available > tag_len + 1) {
-        append_clipped(ab, row->diss_str, strnlen(row->diss_str, sizeof(row->diss_str)),
-                       available - tag_len, 1);
-        append_to_buffer(ab, tag, tag_len);
-    } else {
-        append_clipped(ab, row->diss_str, strnlen(row->diss_str, sizeof(row->diss_str)),
-                       available, 1);
-    }
+    /* A listing outside the viewer has no cursor, and shows no notes or jump keys. */
+    int viewer = cursor != NO_CURSOR;
+    char tag[5] = "";
+    if (viewer && row->has_branch_target && row->jump_key)
+        snprintf(tag, sizeof(tag), " [%c]", row->jump_key);
+    append_instruction(ab, row, viewer ? names_get_symbol(row->start_byte) : NULL,
+                       disassembler_operand_name(row), tag,
+                       viewer ? names_get_comment(row->start_byte) : NULL, available);
     if (styled)
         append_to_buffer(ab, "\x1b[m", 3);
 }
