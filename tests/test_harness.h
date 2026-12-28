@@ -69,6 +69,13 @@ static int _tests_failed = 0;
         }                                                                    \
     } while (0)
 
+/* For tests that need to know how wide a character is, which FTLC's C library does not. */
+#ifdef __FTLC__
+#define RUN_WIDTH_TEST(fn) ((void)(fn))
+#else
+#define RUN_WIDTH_TEST(fn) RUN_TEST(fn)
+#endif
+
 #define TEST_REPORT()                                                        \
     do {                                                                     \
         printf("\n%d/%d passed", _tests_passed, _tests_run);                 \

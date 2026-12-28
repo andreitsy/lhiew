@@ -87,18 +87,24 @@ it by `__FTLC__`. It differs from GCC and Clang in ways that matter here:
 - It accepts most of the strict warnings above but does not implement them.
   Always check changes with GCC and Clang as well.
 - It has no AddressSanitizer, so `LHIEW_SANITIZERS` is rejected.
-- `-Ofast` means `-O3`, so `LHIEW_FAST_RELEASE` does not change the program.
-- Programs are static and need an AVX2 CPU (2013 or later). Configure with
-  `-DCMAKE_C_FLAGS=-march=x86-64` to run on any x86-64 CPU.
-- It is not faster overall. With version 0.4.25, disassembling an x86-64 ELF file
-  took twice as long as with GCC; other operations ranged from 1.4 times slower
-  to twice as fast.
+- `-Ofast` means `-O3`, and `-flto` means nothing: it always optimizes the whole
+  program. So `LHIEW_FAST_RELEASE` and `LHIEW_LTO` do not change the program.
+- Programs are static, so they cannot load plugins. They need an AVX2 CPU (2013 or
+  later); configure with `-DCMAKE_C_FLAGS=-march=x86-64` to run on any x86-64 CPU.
+- Its C library does not know how wide characters are. With `Utf8` on, the text view
+  shows characters from U+0300 on as `?`.
+- It is not faster overall. With version 0.4.25, disassembling took 1.5 to 1.7 times
+  as long as with GCC. Showing text or bytes and searching for bytes took as long.
 - It generates machine code when linking. Clean builds are faster than with GCC,
   but changing one file recompiles every program that contains it.
 - Object files hold source text and absolute paths, and only FTLC can link them.
   Share the linked program, not the build directory.
-- Its C library omits `SEEK_DATA` and `SEEK_HOLE`. The build supplies them;
-  without them, backing up a sparse file reads all of its holes.
+- Its C library lacks a few Linux calls and constants, and it skips an `#include`
+  that it does not know. Code that depends on such a constant would be left out
+  without an error: block devices could not be opened, and backing up a sparse file
+  would read all of its holes. `src/ftlc.h` supplies what is missing.
+
+CTest leaves out the tests that need plugins or character widths.
 
 ## Shared implementation
 

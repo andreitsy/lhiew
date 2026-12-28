@@ -50,11 +50,12 @@ if(LHIEW_COMPILER_IS_FTLC)
     if(LHIEW_SANITIZERS)
         message(FATAL_ERROR "FTLC has no AddressSanitizer; use GCC or Clang with LHIEW_SANITIZERS")
     endif()
+    # It always optimizes the whole program, and ignores the flags for that.
+    set(LHIEW_LTO OFF)
     # Its -Wall suggests reordering struct members to save a few bytes of padding.
-    target_compile_options(lhiew_options INTERFACE -Wno-padding)
-    # Its C library omits these Linux lseek constants. Without them, backups
-    # silently fall back to reading every hole in a sparse file.
-    target_compile_definitions(lhiew_options INTERFACE SEEK_DATA=3 SEEK_HOLE=4)
+    # Its C library lacks a few Linux calls, which src/ftlc.h supplies.
+    target_compile_options(lhiew_options INTERFACE
+        -Wno-padding -include "${CMAKE_CURRENT_SOURCE_DIR}/src/ftlc.h")
 endif()
 
 # --- Zydis submodule ---
@@ -169,43 +170,47 @@ function(lhiew_add_test name)
 endfunction()
 
 foreach(module append_buffer types terminal editor bookmarks macros addressing analysis config help file_buffer file_backup device hex_edit
-        block block_ops color_markers render input disassembler assembler binary_fixtures architectures binary archive search strings wildcard calc crypt names plugin xlat text_layout
+        block block_ops color_markers render input disassembler assembler binary_fixtures architectures binary archive search strings wildcard calc crypt names xlat text_layout
         executable_pe executable_ne executable_linear executable_nlm executable_elf)
     lhiew_add_test(${module})
 endforeach()
 
 # --- Sample .so plugins for plugin SDK / loader tests ---
-add_library(test_sample_plugin MODULE tests/sample_plugin.c)
-target_include_directories(test_sample_plugin PRIVATE include)
-target_link_libraries(test_sample_plugin PRIVATE lhiew_options)
-set_target_properties(test_sample_plugin PROPERTIES PREFIX "" OUTPUT_NAME "sample_plugin")
+# FTLC can neither make nor load shared libraries.
+if(NOT LHIEW_COMPILER_IS_FTLC)
+    lhiew_add_test(plugin)
+    add_library(test_sample_plugin MODULE tests/sample_plugin.c)
+    target_include_directories(test_sample_plugin PRIVATE include)
+    target_link_libraries(test_sample_plugin PRIVATE lhiew_options)
+    set_target_properties(test_sample_plugin PROPERTIES PREFIX "" OUTPUT_NAME "sample_plugin")
 
-add_library(test_elf_only_plugin MODULE tests/sample_plugin.c)
-target_include_directories(test_elf_only_plugin PRIVATE include)
-target_link_libraries(test_elf_only_plugin PRIVATE lhiew_options)
-target_compile_definitions(test_elf_only_plugin PRIVATE SAMPLE_PLUGIN_ELF_ONLY=1)
-set_target_properties(test_elf_only_plugin PROPERTIES PREFIX "" OUTPUT_NAME "elf_inspector")
+    add_library(test_elf_only_plugin MODULE tests/sample_plugin.c)
+    target_include_directories(test_elf_only_plugin PRIVATE include)
+    target_link_libraries(test_elf_only_plugin PRIVATE lhiew_options)
+    target_compile_definitions(test_elf_only_plugin PRIVATE SAMPLE_PLUGIN_ELF_ONLY=1)
+    set_target_properties(test_elf_only_plugin PROPERTIES PREFIX "" OUTPUT_NAME "elf_inspector")
 
-add_library(test_bad_abi_plugin MODULE tests/sample_plugin.c)
-target_include_directories(test_bad_abi_plugin PRIVATE include)
-target_link_libraries(test_bad_abi_plugin PRIVATE lhiew_options)
-target_compile_definitions(test_bad_abi_plugin PRIVATE SAMPLE_PLUGIN_BAD_ABI=1)
-set_target_properties(test_bad_abi_plugin PROPERTIES PREFIX "" OUTPUT_NAME "bad_abi")
+    add_library(test_bad_abi_plugin MODULE tests/sample_plugin.c)
+    target_include_directories(test_bad_abi_plugin PRIVATE include)
+    target_link_libraries(test_bad_abi_plugin PRIVATE lhiew_options)
+    target_compile_definitions(test_bad_abi_plugin PRIVATE SAMPLE_PLUGIN_BAD_ABI=1)
+    set_target_properties(test_bad_abi_plugin PROPERTIES PREFIX "" OUTPUT_NAME "bad_abi")
 
-add_library(test_no_symbol_plugin MODULE tests/sample_plugin.c)
-target_include_directories(test_no_symbol_plugin PRIVATE include)
-target_link_libraries(test_no_symbol_plugin PRIVATE lhiew_options)
-target_compile_definitions(test_no_symbol_plugin PRIVATE SAMPLE_PLUGIN_NO_SYMBOL=1)
-set_target_properties(test_no_symbol_plugin PROPERTIES PREFIX "" OUTPUT_NAME "no_symbol")
+    add_library(test_no_symbol_plugin MODULE tests/sample_plugin.c)
+    target_include_directories(test_no_symbol_plugin PRIVATE include)
+    target_link_libraries(test_no_symbol_plugin PRIVATE lhiew_options)
+    target_compile_definitions(test_no_symbol_plugin PRIVATE SAMPLE_PLUGIN_NO_SYMBOL=1)
+    set_target_properties(test_no_symbol_plugin PROPERTIES PREFIX "" OUTPUT_NAME "no_symbol")
 
-add_dependencies(test_plugin test_sample_plugin test_elf_only_plugin
-    test_bad_abi_plugin test_no_symbol_plugin)
-target_compile_definitions(test_plugin PRIVATE
-    LHIEW_TEST_SAMPLE_PLUGIN="$<TARGET_FILE:test_sample_plugin>"
-    LHIEW_TEST_ELF_PLUGIN="$<TARGET_FILE:test_elf_only_plugin>"
-    LHIEW_TEST_BAD_ABI_PLUGIN="$<TARGET_FILE:test_bad_abi_plugin>"
-    LHIEW_TEST_NO_SYM_PLUGIN="$<TARGET_FILE:test_no_symbol_plugin>"
-    LHIEW_TEST_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
+    add_dependencies(test_plugin test_sample_plugin test_elf_only_plugin
+        test_bad_abi_plugin test_no_symbol_plugin)
+    target_compile_definitions(test_plugin PRIVATE
+        LHIEW_TEST_SAMPLE_PLUGIN="$<TARGET_FILE:test_sample_plugin>"
+        LHIEW_TEST_ELF_PLUGIN="$<TARGET_FILE:test_elf_only_plugin>"
+        LHIEW_TEST_BAD_ABI_PLUGIN="$<TARGET_FILE:test_bad_abi_plugin>"
+        LHIEW_TEST_NO_SYM_PLUGIN="$<TARGET_FILE:test_no_symbol_plugin>"
+        LHIEW_TEST_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
+endif()
 # Compile the same backend with deterministic I/O/allocation fault injection.
 # The test object satisfies its symbols before the static core is searched.
 add_library(hex_edit_test_backend OBJECT src/hex_edit.c)
@@ -246,7 +251,11 @@ if(UNIX)
         endforeach()
         set_tests_properties(terminal_resize PROPERTIES TIMEOUT 30)
         set_tests_properties(search_ui PROPERTIES TIMEOUT 60)
-        set_tests_properties(cli PROPERTIES ENVIRONMENT
-            "LHIEW_TEST_SAMPLE_PLUGIN=$<TARGET_FILE:test_sample_plugin>;LHIEW_TEST_ELF_PLUGIN=$<TARGET_FILE:test_elf_only_plugin>;LHIEW_TEST_BAD_ABI_PLUGIN=$<TARGET_FILE:test_bad_abi_plugin>")
+        if(LHIEW_COMPILER_IS_FTLC)
+            set_tests_properties(cli PROPERTIES ENVIRONMENT "LHIEW_TEST_FTLC=1")
+        else()
+            set_tests_properties(cli PROPERTIES ENVIRONMENT
+                "LHIEW_TEST_SAMPLE_PLUGIN=$<TARGET_FILE:test_sample_plugin>;LHIEW_TEST_ELF_PLUGIN=$<TARGET_FILE:test_elf_only_plugin>;LHIEW_TEST_BAD_ABI_PLUGIN=$<TARGET_FILE:test_bad_abi_plugin>")
+        endif()
     endif()
 endif()

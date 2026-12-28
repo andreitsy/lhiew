@@ -495,7 +495,7 @@ int main(void) {
     RUN_TEST(test_xlt_loader_rejects_malformed_and_truncated);
     RUN_TEST(test_utf8_decode_and_encode);
     RUN_TEST(test_text_mode_horizontal_scroll_and_status_bar);
-    RUN_TEST(test_text_mode_utf8_xlat_and_tabs);
+    RUN_WIDTH_TEST(test_text_mode_utf8_xlat_and_tabs);
     RUN_TEST(test_text_cursor_follows_scrolling_tabs_and_utf8);
     RUN_TEST(test_typed_text_uses_the_character_table);
     TEST_REPORT();
