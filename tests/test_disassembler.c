@@ -1662,7 +1662,8 @@ static void test_indirect_branch_raw_file_and_pie_null_slot(void) {
     ASSERT_EQ(pie_valid->jump_key, '1');
     teardown();
 
-    /* Mach-O 64 MH_OBJECT: placeholder call [rip+0] must not be dereferenced. */
+    /* Mach-O 64 MH_OBJECT: a call without a relocation has its operand, but the linker has
+       yet to fill in the pointer there. */
     uint8_t macho[0x200] = {0};
     put32_le_d(macho + 0, 0xfeedfacfu);         /* MH_MAGIC_64 */
     put32_le_d(macho + 4, 0x01000007u);         /* CPU_TYPE_X86_64 */
@@ -1692,7 +1693,8 @@ static void test_indirect_branch_raw_file_and_pie_null_slot(void) {
     ASSERT_EQ(disassemble_block(0x100), EXIT_SUCCESS);
     ASSERT(!global_cfg.disassembler_buffer[0].has_branch_target);
     ASSERT(!global_cfg.disassembler_buffer[0].branch_is_indirect);
-    ASSERT(!global_cfg.disassembler_buffer[0].has_mem_target);
+    ASSERT(global_cfg.disassembler_buffer[0].has_mem_target);
+    ASSERT_EQ(global_cfg.disassembler_buffer[0].mem_target_offset, (size_t)0x116);
     teardown();
 }
 

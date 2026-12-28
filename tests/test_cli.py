@@ -2276,16 +2276,18 @@ class UniversalMachOAndHybridPeTests(CliTestCase):
 
 FUNC, SECTION = 2, 3            # Symbol types; add GLOBAL to bind one globally.
 GLOBAL = 0x10
-CODE = 0x100                    # File offset of .text in symbol_elf.
+CODE = 0x100                    # File offset of .text in symbol_elf and coff_object.
+MACHO_CODE = 0x200              # And of __text in macho_object.
 
 
 def symbol_elf(machine, code, symbols, relocations=None, address=0x401000, tables=1,
-               relocation_tables=1):
+               relocation_tables=1, data=b""):
     """A little-endian ELF with .text and .symtab: ELF32 for i386 and ARM, else ELF64.
 
     symbols holds (name, info, value) in .text. relocations holds (field, symbol number,
     type, addend) and makes this an object file, whose symbol values are offsets.
-    tables and relocation_tables are how many section headers share those tables.
+    tables and relocation_tables are how many section headers share those tables. data
+    makes a .data section.
     """
     wide = machine not in (3, 40)
     linked = relocations is None
@@ -2302,7 +2304,7 @@ def symbol_elf(machine, code, symbols, relocations=None, address=0x401000, table
 
     body = bytearray(code)
     spans = []
-    for part in (table, names, entries):
+    for part in (table, names, entries, data):
         body += bytes(-len(body) % 8)
         spans.append((CODE + len(body), len(part)))
         body += part
@@ -2312,6 +2314,8 @@ def symbol_elf(machine, code, symbols, relocations=None, address=0x401000, table
     sections += [(2, 0, 0, *spans[0], 2, 0)] * tables
     if relocations:
         sections += [(4 if wide else 9, 0, 0, *spans[2], 3, 1)] * relocation_tables
+    if data:
+        sections += [(1, 3, 0, *spans[3], 0, 0)]
     headers = b"".join(
         struct.pack("<IIQQQQIIQQ" if wide else "<10I", 0, *section, 1, 0)
         for section in sections)
@@ -2327,6 +2331,71 @@ def symbol_elf(machine, code, symbols, relocations=None, address=0x401000, table
         address if linked else 0, size if linked else 0, CODE + len(body), 0, size,
         segment_size, 1 if linked else 0, section_size, len(sections), 0)
     return (header + segment).ljust(CODE, b"\0") + bytes(body) + headers
+
+
+def macho_object(cpu, code, relocations, symbols, data=b""):
+    """A little-endian Mach-O object file with __text, then __cstring holding data.
+
+    relocations holds (field, symbol or section number, type, external, relative) or two
+    raw words; symbols holds (name, address or None).
+    """
+    wide = cpu >> 24 == 1
+    header, segment, section = (32, 72, 80) if wide else (28, 56, 68)
+    commands = segment + 2 * section + 24
+    strings, table = b"\0", b""
+    for name, address in symbols:
+        table += struct.pack("<IBBHQ" if wide else "<IBBHI", len(strings),
+                             0xf if address is not None else 1, address is not None, 0,
+                             address or 0)
+        strings += name.encode() + b"\0"
+    entries = b"".join(
+        struct.pack("<II", *entry) if len(entry) == 2 else
+        struct.pack("<II", entry[0], entry[1] | entry[4] << 24 | 2 << 25 | entry[3] << 27 |
+                    entry[2] << 28)
+        for entry in relocations)
+    relocated = MACHO_CODE + len(code) + len(data)
+    names = relocated + len(entries)
+    out = struct.pack("<IIIIIII", 0xfeedfacf if wide else 0xfeedface, cpu, 0, 1, 2, commands, 0)
+    out = out.ljust(header, b"\0")
+    sizes = (0, len(code) + len(data), MACHO_CODE, len(code) + len(data))
+    out += struct.pack("<II16s" + ("4Q" if wide else "4I") + "4I", 0x19 if wide else 1,
+                       segment + 2 * section, b"", *sizes, 7, 7, 2, 0)
+    for name, at, size, flags, count in ((b"__text", 0, len(code), 0x80000400, len(relocations)),
+                                         (b"__cstring", len(code), len(data), 2, 0)):
+        out += struct.pack("<16s16s" + ("2Q" if wide else "2I") + "5I", name, b"__TEXT", at, size,
+                           MACHO_CODE + at, 0, relocated, count, flags).ljust(section, b"\0")
+    out += struct.pack("<6I", 2, 24, names, len(symbols), names + len(table), len(strings))
+    assert len(out) <= MACHO_CODE
+    return out.ljust(MACHO_CODE, b"\0") + bytes(code) + data + entries + table + strings
+
+
+def coff_object(machine, code, relocations, symbols, overflow=False):
+    """A COFF object file whose only section is .text.
+
+    relocations holds (field, symbol number, type). symbols holds (name, storage class,
+    auxiliary records), and those records count in the numbering. overflow writes the count
+    the way that more than 65535 relocations need, in an entry whose type means nothing.
+    """
+    entries = [struct.pack("<IIH", *entry) for entry in relocations]
+    if overflow:
+        entries.insert(0, struct.pack("<IIH", len(entries) + 1, 0, 4))
+    entries = b"".join(entries)
+    strings, table, count = b"", b"", 0
+    for name, storage, auxiliary in symbols:
+        short = name.encode()
+        if len(short) > 8:
+            short = struct.pack("<II", 0, 4 + len(strings))
+            strings += name.encode() + b"\0"
+        table += struct.pack("<8sIhHBB", short, 0, 1, 0, storage, auxiliary) + bytes(18 * auxiliary)
+        count += 1 + auxiliary
+    at = CODE + len(code)
+    out = struct.pack("<HHIIIHH", machine, 1, 0, at + len(entries), count, 0, 0)
+    out += struct.pack("<8s6IHHI", b".text", 0, 0, len(code), CODE, at, 0,
+                       0xffff if overflow else len(relocations), 0,
+                       0x60000020 | overflow << 24)
+    return (out.ljust(CODE, b"\0") + bytes(code) + entries + table +
+            struct.pack("<I", 4 + len(strings)) + strings)
+
 
 
 class OperandNameTests(CliTestCase):
@@ -2534,13 +2603,175 @@ class OperandNameTests(CliTestCase):
         # The assembler knows how far a place in the same section is.
         self.assertEqual(self.references(elf, CODE + 0x20), [(hex(CODE + 6), "PTR")])
 
-        coff = bytearray(0x200)
-        struct.pack_into("<HHIIIHH", coff, 0, 0x8664, 1, 0, 0, 0, 0, 0)
-        coff[0x100:0x106] = b"\xff\x15" + bytes(4)
+    def test_object_file_calls_refer_to_nothing(self):
+        # The placeholder is a call to the next instruction, or on ARM64 to itself.
+        code = b"\xe8" + bytes(4) + b"\xeb\x01\x90\xc3"            # call far; jmp 8; nop; ret
+        elf = symbol_elf(62, code, [("far", GLOBAL, 0)], [(1, 1, 4, -4)])
+        self.assertEqual(self.names(elf), ["far"])
+        self.assertEqual(self.references(elf, CODE + 5), [])
+        self.assertEqual(self.references(elf, CODE + 8), [(hex(CODE + 5), "JMP")])
+        code = struct.pack("<3I", 0xd503201f, 0x94000000, 0xd65f03c0)
+        elf = symbol_elf(183, code, [("far", GLOBAL, 0)], [(4, 1, 283, 0)])
+        self.assertEqual(self.names(elf, count=3), [None, "far", None])
+        self.assertEqual(self.references(elf, CODE + 4), [])
+
+    def test_viewer_labels_no_unlinked_call(self):
+        code = b"\xe8" + bytes(4) + b"\xeb\x01\x90\xc3"
+        elf = self.file(symbol_elf(62, code, [("far", GLOBAL, 0)], [(1, 1, 4, -4)]), "far.o")
+        with Viewer(self.binary, elf, 100, 24) as viewer:
+            viewer.expect_mode("text", 0, elf.stat().st_size)
+            viewer.press(b"mm")
+            frame = viewer.expect(lambda f: any("<far>" in line for line in f.lines), "the call")
+            rows = {line[:8]: line.rstrip() for line in frame.lines}
+            self.assertTrue(rows["00000100"].endswith("<far>"), rows["00000100"])
+            self.assertTrue(rows["00000105"].endswith("[1]"), rows["00000105"])
+            viewer.quit()
+
+    def test_macho_object_operands(self):
+        # call _far; call *_slot(%rip); mov _data(%rip), %rax; lea L_text(%rip), %rcx; ret
+        code = bytearray(b"\xe8" + bytes(4) + b"\xff\x15" + bytes(4) + b"\x48\x8b\x05" + bytes(4) +
+                         b"\x48\x8d\x0d" + bytes(4) + b"\xc3" + bytes(7))
+        struct.pack_into("<i", code, 21, len(code) - 25)
+        relocations = [(21, 2, 1, 0, 1), (14, 2, 3, 1, 1), (7, 1, 1, 1, 1), (1, 0, 2, 1, 1)]
+        symbols = [("_far", None), ("_slot", None), ("_data", None)]
+        macho = macho_object(0x01000007, code, relocations, symbols, b"text\0")
+        self.assertEqual(self.names(macho, offset=MACHO_CODE, count=5), ["_far", "_slot", None, None, None])
+        for after in (5, 11, 18):
+            with self.subTest(after=after):
+                self.assertEqual(self.references(macho, MACHO_CODE + after), [])
+        # A relocation against a section leaves the address in the object file.
+        self.assertEqual(self.references(macho, MACHO_CODE + len(code)), [(hex(MACHO_CODE + 18), "PTR")])
+        # Calls can go through the global offset table.
+        relocations[2] = (7, 1, 4, 1, 1)
+        macho = macho_object(0x01000007, code, relocations, symbols, b"text\0")
+        self.assertEqual(self.names(macho, offset=MACHO_CODE, count=2), ["_far", "_slot"])
+        # A displacement in the field is one from the symbol.
+        code[1] = code[7] = 4
+        macho = macho_object(0x01000007, code, relocations, symbols, b"text\0")
+        self.assertEqual(self.names(macho, offset=MACHO_CODE, count=2), [None, None])
+        self.assertEqual(self.references(macho, MACHO_CODE + 9), [])
+
+    def test_32_bit_macho_object_operands(self):
+        # call _far, stored as if at address 0; call _local; call *_slot; ret
+        code = bytearray(b"\x90" * 0x20 + b"\xe8" + struct.pack("<i", -0x25) +
+                         b"\xe8" + struct.pack("<i", 0x10 - 0x2a) + b"\xff\x15" + bytes(4) + b"\xc3")
+        relocations = [(0x2c, 3, 0, 1, 0), (0x26, 1, 0, 0, 1), (0x21, 2, 0, 1, 1)]
+        symbols = [("_first", 0), ("_local", 0x10), ("_far", None), ("_slot", None)]
+        macho = macho_object(7, code, relocations, symbols)
+        self.assertEqual(self.names(macho, offset=MACHO_CODE + 0x20, count=3), ["_far", "_local", "_slot"])
+        self.assertEqual(self.references(macho, MACHO_CODE), [])
+        self.assertEqual(self.references(macho, MACHO_CODE + 0x10), [(hex(MACHO_CODE + 0x25), "CALL")])
+        # Scattered relocations hold an address too, not a symbol number.
+        relocations[1] = (0x80000000 | 1 << 30 | 2 << 28 | 0x26, 0x10)
+        macho = macho_object(7, code, relocations, symbols)
+        self.assertEqual(self.references(macho, MACHO_CODE + 0x10), [(hex(MACHO_CODE + 0x25), "CALL")])
+
+    def test_arm64_macho_object_operands(self):
+        # nop; bl _far; bl _far+8, whose addend precedes it as a relocation of its own; ret
+        code = struct.pack("<4I", 0xd503201f, 0x94000000, 0x94000000, 0xd65f03c0)
+        relocations = [(8, 8, 10, 0, 0), (8, 0, 2, 1, 1), (4, 0, 2, 1, 1)]
+        macho = macho_object(0x0100000c, code, relocations, [("_far", None)])
+        self.assertEqual(self.names(macho, offset=MACHO_CODE, count=4), [None, "_far", None, None])
+        for offset in (4, 8):
+            self.assertEqual(self.references(macho, MACHO_CODE + offset), [])
+
+    def test_universal_file_of_object_files(self):
+        code = b"\xe8" + bytes(4) + b"\xc3"
+        parts = [macho_object(0x01000007, code, [(1, 0, 2, 1, 1)], [(name, None)])
+                 for name in ("_first", "_second")]
+        fat, at = struct.pack(">II", 0xcafebabe, 2), 0x1000
+        for index, part in enumerate(parts):
+            fat += struct.pack(">5I", 0x01000007, 3 + index, at * (index + 1), len(part), 12)
+        for index, part in enumerate(parts):
+            fat = fat.ljust(at * (index + 1), b"\0") + part
+        for index, name in enumerate(("_first", "_second")):
+            offset = at * (index + 1) + MACHO_CODE
+            with self.subTest(slice=index):
+                self.assertEqual(self.names(fat, "--slice", index, offset=offset), [name])
+
+    def test_coff_object_operands(self):
+        # call far; call *a_long_name(%rip); lea .text+0(%rip), %rax; call .text; ret
+        code = bytearray(b"\xe8" + bytes(4) + b"\xff\x15" + bytes(4) + b"\x48\x8d\x05" + bytes(4) +
+                         b"\xe8" + bytes(4) + b"\xc3")
+        external, static = 2, 3
+        symbols = [(".text", static, 1), ("far", external, 0), ("exactly8", external, 0),
+                   ("a_name_of_more_than_8", external, 0)]
+        section, far, eight, long_name = 0, 2, 3, 4                 # 1 is an auxiliary record.
+        relocations = [(1, far, 4), (7, long_name, 4), (14, section, 4), (19, section, 4)]
         arch = ("--arch", "x86-64")
-        self.assertEqual(self.references(coff, 0x106, *arch), [])
-        coff[0] = 0                                             # No object file any more.
-        self.assertEqual(self.references(coff, 0x106, *arch), [("0x100", "CALL")])
+        for overflow in (False, True):
+            with self.subTest(overflow=overflow):
+                coff = coff_object(0x8664, code, relocations, symbols, overflow)
+                self.assertEqual(self.names(coff, *arch, count=5),
+                                 ["far", "a_name_of_more_than_8", None, None, None])
+                for after in (5, 11, 18, 23):
+                    self.assertEqual(self.references(coff, CODE + after, *arch), [])
+        coff = coff_object(0x8664, code, [(1, eight, 4), (19, section, 0)], symbols)
+        self.assertEqual(self.names(coff, *arch), ["exactly8"])
+        # Without a relocation, or with one that changes nothing, this is the distance.
+        self.assertEqual(self.references(coff, CODE + 23, *arch), [(hex(CODE + 18), "CALL")])
+        code[1] = 4
+        coff = coff_object(0x8664, code, relocations, symbols)
+        self.assertEqual(self.names(coff, *arch), [None])
+        coff = bytearray(coff)
+        struct.pack_into("<H", coff, 18, 2)                     # No object file any more.
+        self.assertEqual(self.references(coff, CODE + 23, *arch), [(hex(CODE + 18), "CALL")])
+
+    def test_32_bit_coff_object_operands(self):
+        code = b"\xe8" + bytes(4) + b"\xff\x15" + bytes(4) + b"\xc3"      # call _far; call *__imp__f; ret
+        coff = coff_object(0x14c, code, [(1, 0, 20), (7, 1, 6)], [("_far", 2, 0), ("__imp__f", 2, 0)])
+        self.assertEqual(self.names(coff, count=3), ["_far", "__imp__f", None])
+        self.assertEqual(self.references(coff, CODE + 5), [])
+
+    def test_arm64_coff_object_operands(self):
+        code = struct.pack("<3I", 0xd503201f, 0x94000000, 0xd65f03c0)      # nop; bl far; ret
+        coff = coff_object(0xaa64, code, [(4, 0, 3)], [("far", 2, 0)])
+        arch = ("--arch", "aarch64")
+        self.assertEqual(self.names(coff, *arch, count=3), [None, "far", None])
+        self.assertEqual(self.references(coff, CODE + 4, *arch), [])
+
+    def test_absolute_addresses_are_not_in_an_object_file(self):
+        code = b"\xff\x15\x08\0\0\0\x90\x90\xc3"                      # call *8; nop; nop; ret
+        elf = symbol_elf(3, code, [("function", FUNC, 8)], [(7, 1, 1, 0)])
+        self.assertEqual(self.names(elf), [None])
+        self.assertNotIn((hex(CODE), "CALL"), self.references(elf, CODE + 8))
+        code = b"\xff\x15\x08\x01\0\0\x90\x90\xc3"                   # call *0x108
+        coff = coff_object(0x14c, code, [], [("function", 2, 0)])
+        self.assertNotIn((hex(CODE), "CALL"), self.references(coff, CODE + 8))
+
+    def test_unreadable_relocations_leave_the_jumps(self):
+        # jmp 4; nop; nop; mov 0(%rip), %rax; ret, with a table that ends after the file.
+        code = b"\xeb\x02\x90\x90\x48\x8b\x05" + bytes(4) + b"\xc3"
+        coff = bytearray(coff_object(0x8664, code, [], [("far", 2, 0)]))
+        struct.pack_into("<H", coff, 20 + 32, 0x7fff)
+        arch = ("--arch", "x86-64")
+        self.assertEqual(self.references(coff, CODE + 4, *arch), [("0x100", "JMP")])
+        self.assertEqual(self.references(coff, CODE + 11, *arch), [])
+
+    def test_stored_numbers_that_are_no_pointers(self):
+        # The code of an object file is at address 0, which unlinked pointers hold too.
+        code = b"\xc3" + bytes(0x3f)
+        elf = symbol_elf(62, code, [("start", FUNC, 0)], [(0x20, 1, 1, 0)])
+        self.assertEqual(self.references(elf, CODE), [])
+        self.assertEqual(self.references(bytes(64), 0), [])
+        # The symbol table holds the address of the function too, but is not loaded. A
+        # 32-bit object file keeps that address in the pointer to the function.
+        data = b"\xaa" * 8 + struct.pack("<I", 8)
+        elf = symbol_elf(3, code, [("function", FUNC, 8)], [(0x20, 1, 1, 0)], data=data)
+        self.assertEqual(self.references(elf, CODE + 8), [(hex(elf.index(data) + 8), "PTR")])
+        # A 64-bit one keeps it in the relocation, so that this is just a number.
+        data = b"\xaa" * 8 + struct.pack("<Q", 8)
+        elf = symbol_elf(62, code, [("function", FUNC, 8)], [(0x20, 1, 1, 0)], data=data)
+        self.assertEqual(self.references(elf, CODE + 8), [])
+
+    def test_addresses_in_an_object_file_skip_unloaded_sections(self):
+        elf = bytearray(symbol_elf(62, b"\xc3" * 16, [("function", FUNC, 8)], [(1, 1, 4, -4)]))
+        # Put the string table before the code, as Clang does: swap those two headers.
+        table = struct.unpack_from("<Q", elf, 40)[0]
+        code, strings = elf[table + 64:table + 128], elf[table + 128:table + 192]
+        elf[table + 64:table + 192] = strings + code
+        rows = self.json("hex", self.file(elf), "--offset", ".2", "--count", 1)["rows"]
+        self.assertEqual(rows[0]["offset"], hex(CODE + 2))
 
     def test_references_through_gs(self):
         # mov %gs:0x78(%rip), %rax and call *%gs:0x69(%rip), as for Linux per-CPU data.

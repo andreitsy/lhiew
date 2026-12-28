@@ -129,6 +129,28 @@ static int resolve_disasm_target(uint64_t target_addr, size_t from, size_t *targ
     return architecture_address_to_offset_near(unbased, from, target_offset);
 }
 
+/* Whether the linker has yet to fill in the operand of an instruction. In an object file, a
+   relocated operand refers to nothing. If some relocations could not be read, most operands
+   in memory have one, but few direct branches do. */
+static int is_placeholder(const binaryInfo *info, size_t start, size_t length, int is_branch) {
+    const char *name;
+    if (!info || !info->is_object)
+        return 0;
+    int relocated = executable_relocation_name(start, start + length, &name);
+    return relocated > 0 || (relocated < 0 && !is_branch);
+}
+
+/* Note where a direct branch of this length goes. */
+static void set_branch(const binaryInfo *info, disassemblerRow *row, size_t length,
+                       uint64_t address, int is_call) {
+    row->has_branch_addr = 1;
+    row->branch_is_call = is_call;
+    if (is_placeholder(info, row->start_byte, length, 1))
+        return;
+    row->branch_target_addr = address;
+    row->has_branch_target = resolve_disasm_target(address, row->start_byte, &row->branch_target);
+}
+
 /* Whether the pointer at an address is the one that a running program would use. The linker
    has yet to fill in those of an object file, and the loader those of a NetWare module and
    the import slots, which hold the RVA of a name until then. */
@@ -218,16 +240,8 @@ static void extract_capstone_branch(const instructionDecoder *decoder, disassemb
         }
     }
 
-    size_t target_offset = 0;
-    if (found) {
-        row->has_branch_addr = 1;
-        row->branch_target_addr = target_addr;
-        row->branch_is_call = is_call;
-        if (resolve_disasm_target(target_addr, row->start_byte, &target_offset)) {
-            row->has_branch_target = 1;
-            row->branch_target = target_offset;
-        }
-    }
+    if (found)
+        set_branch(decoder->info, row, insn->size, target_addr, is_call);
 }
 
 typedef struct vxdNameEntry {
@@ -585,7 +599,6 @@ static size_t decode_instruction(instructionDecoder *decoder, size_t offset,
             operands[0].type == ZYDIS_OPERAND_TYPE_IMMEDIATE &&
             operands[0].imm.is_relative) {
             ZyanU64 target_addr = 0;
-            size_t target_offset = 0;
             if (ZYAN_SUCCESS(ZydisCalcAbsoluteAddress(&instruction, &operands[0],
                                                       row->address, &target_addr))) {
                 if (info && info->format == BINARY_FORMAT_NE &&
@@ -599,34 +612,22 @@ static size_t decode_instruction(instructionDecoder *decoder, size_t offset,
                             ? seg_target + (uint64_t)global_cfg.rebase_delta : seg_target;
                     }
                 }
-                row->has_branch_addr = 1;
-                row->branch_target_addr = (uint64_t)target_addr;
-                row->branch_is_call = (instruction.meta.category == ZYDIS_CATEGORY_CALL);
-                if (resolve_disasm_target((uint64_t)target_addr, offset, &target_offset)) {
-                    row->has_branch_target = 1;
-                    row->branch_target = target_offset;
-                }
+                set_branch(info, row, instruction.length, target_addr,
+                           instruction.meta.category == ZYDIS_CATEGORY_CALL);
             }
         }
         int is_ctrl_xfer = instruction.meta.category == ZYDIS_CATEGORY_CALL ||
                            instruction.meta.category == ZYDIS_CATEGORY_COND_BR ||
                            instruction.meta.category == ZYDIS_CATEGORY_UNCOND_BR;
-        /* The linker fills in the operand of a branch through memory. Only the relocations of
-           ELF object files are read, which name it; the others say nothing about it. */
-        int elf_object = architecture_is_object_file();
-        int unknown = is_ctrl_xfer && info && info->is_object && !elf_object;
-        for (ZyanU8 op_i = 0; !unknown && op_i < instruction.operand_count_visible; ++op_i) {
+        for (ZyanU8 op_i = 0; op_i < instruction.operand_count_visible; ++op_i) {
             if (operands[op_i].type != ZYDIS_OPERAND_TYPE_MEMORY)
                 continue;
             ZyanU64 mem_addr = 0;
-            int has_addr = 0, mapped = 1;
+            int has_addr = 0, has_place = 1;
             if (operands[op_i].mem.base == ZYDIS_REGISTER_RIP ||
                 operands[op_i].mem.base == ZYDIS_REGISTER_EIP) {
                 has_addr = ZYAN_SUCCESS(ZydisCalcAbsoluteAddress(&instruction, &operands[op_i],
                                                                  row->address, &mem_addr));
-                const char *symbol;
-                mapped = !elf_object || !executable_relocation_name(
-                    offset, offset + instruction.length, &symbol);
             } else if (is_ctrl_xfer && instruction.stack_width != 16 &&
                        operands[op_i].mem.segment != ZYDIS_REGISTER_FS &&
                        operands[op_i].mem.segment != ZYDIS_REGISTER_GS &&
@@ -641,17 +642,19 @@ static size_t decode_instruction(instructionDecoder *decoder, size_t offset,
                     raw &= UINT32_MAX;
                 mem_addr = addressing_stored_to_local(raw);
                 has_addr = 1;
-                /* The linker has yet to fill in an address in an object file. */
-                mapped = !elf_object;
+                /* Of the object files, only Mach-O ones have addresses for their sections. */
+                has_place = !info || !info->is_object || info->format == BINARY_FORMAT_MACHO;
             }
             if (has_addr) {
                 size_t mem_off = SIZE_MAX;
-                row->has_mem_target = 1;
                 row->mem_is_call = (instruction.meta.category == ZYDIS_CATEGORY_CALL);
                 row->mem_is_jump = (instruction.meta.category == ZYDIS_CATEGORY_COND_BR ||
                                     instruction.meta.category == ZYDIS_CATEGORY_UNCOND_BR);
+                if (!has_place || is_placeholder(info, offset, instruction.length, 0))
+                    break;
+                row->has_mem_target = 1;
                 row->mem_target_addr = (uint64_t)mem_addr;
-                if (mapped && resolve_disasm_target((uint64_t)mem_addr, offset, &mem_off))
+                if (resolve_disasm_target((uint64_t)mem_addr, offset, &mem_off))
                     row->mem_target_offset = mem_off;
                 if (decoder->follow_pointers && is_ctrl_xfer && !row->has_branch_target &&
                     instruction.meta.branch_type == ZYDIS_BRANCH_TYPE_NEAR &&
@@ -877,25 +880,19 @@ const char *disassembler_indirect_target_name(const disassemblerRow *row) {
 const char *disassembler_operand_name(const disassemblerRow *row) {
     if (!row)
         return NULL;
-    int object = architecture_is_object_file();
-    const char *name;
-    if (row->branch_is_indirect)
-        return lookup_target_name(row->mem_target_offset, row->mem_target_addr, object);
-    size_t offset = SIZE_MAX;
-    uint64_t address;
-    if (row->has_branch_target || row->has_branch_addr) {
-        if (row->has_branch_target)
-            offset = row->branch_target;
-        address = row->branch_target_addr;
-    } else if (row->has_mem_target && (row->mem_is_call || row->mem_is_jump)) {
-        offset = row->mem_target_offset;
-        address = row->mem_target_addr;
-    } else {
+    int memory = row->mem_is_call || row->mem_is_jump;
+    if (!row->has_branch_addr && !memory)
         return NULL;
-    }
-    if (object && executable_relocation_name(row->start_byte, row->end_byte, &name))
+    const binaryInfo *info = architecture_binary_info();
+    const char *name;
+    if (info && info->is_object &&
+        executable_relocation_name(row->start_byte, row->end_byte, &name))
         return name;
-    return lookup_target_name(offset, address, object);
+    int object = architecture_is_object_file();
+    if (memory)
+        return lookup_target_name(row->mem_target_offset, row->mem_target_addr, object);
+    return lookup_target_name(row->has_branch_target ? row->branch_target : SIZE_MAX,
+                              row->branch_target_addr, object);
 }
 
 void free_disassembler_buffer(void) {

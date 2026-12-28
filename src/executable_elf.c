@@ -4,8 +4,8 @@
 #include <inttypes.h>
 #include <string.h>
 
-/* Symbols or relocations looked at in one file. Section headers can share a table, so
-   the file size does not limit them. */
+/* Symbols looked at in one file. Section headers can share a table, so the file size does
+   not limit them. */
 #define ELF_INSPECTION_LIMIT 262144u
 
 enum {
@@ -38,7 +38,7 @@ typedef struct elfView {
     int be;
     uint16_t e_type;
     uint16_t e_machine;
-    size_t inspected;            /* Counts towards ELF_INSPECTION_LIMIT. */
+    size_t inspected;            /* Symbols or relocations looked at. */
     uint64_t entry;
     size_t ehsize;
     uint64_t phoff;
@@ -756,7 +756,7 @@ static int elf_collect_relocations(elfView *elf, const elfRelocations *table,
         return 0;
     for (uint64_t i = 0; i < table->size / table->stride; ++i) {
         uint8_t entry[24];
-        if (elf->inspected++ == ELF_INSPECTION_LIMIT ||
+        if (!exe_count_relocation(elf->file, &elf->inspected) ||
             !source_read(elf->file, (size_t)(table->offset + i * table->stride), entry,
                          width * (table->has_addend ? 3 : 2)))
             return 0;

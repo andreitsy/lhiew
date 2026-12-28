@@ -117,14 +117,16 @@ typedef struct disassemblerRow {
     size_t   end_byte;
     uint64_t address;            /* Runtime address where mapped, else the offset. */
     int      has_branch_target;
-    int      has_branch_addr;    /* Nonzero if direct branch target address was decoded. */
+    int      has_branch_addr;    /* Nonzero for a direct branch, whose address is zero if the
+                                    linker has yet to fill it in. */
     int      branch_is_indirect; /* Nonzero if target came from dereferencing a pointer slot. */
     int      branch_is_call;     /* Nonzero if branch is a call instruction. */
     size_t   branch_target;      /* File offset of direct or indirect branch target. */
     uint64_t branch_target_addr; /* Target runtime/local address of direct or indirect branch. */
-    int      has_mem_target;     /* Nonzero for a RIP/EIP-relative or absolute memory operand. */
-    int      mem_is_call;        /* Nonzero if memory-relative operand belongs to call. */
-    int      mem_is_jump;        /* Nonzero if memory-relative operand belongs to jump. */
+    int      has_mem_target;     /* Nonzero for a RIP/EIP-relative or absolute memory operand,
+                                    unless the linker has yet to fill it in. */
+    int      mem_is_call;        /* Nonzero for a call through such an operand, final or not. */
+    int      mem_is_jump;        /* Nonzero for a jump through such an operand, final or not. */
     uint64_t mem_target_addr;    /* Target runtime/local address of memory operand. */
     size_t   mem_target_offset;  /* Mapped file offset of memory target, or SIZE_MAX. */
     char     jump_key;           /* One-touch jump key ('1'..'9', 'A'..'Z' excl. 'N'), or '\0'. */

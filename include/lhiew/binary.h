@@ -87,6 +87,9 @@ typedef struct binaryInfo {
 } binaryInfo;
 
 void binary_detect(byteSource *file, binaryInfo *info);
+/* Whether this is a COFF object file. That has no signature, so every header field that is
+   bounded must fit. It stays a raw file, whose relocated operands are placeholders. */
+int binary_is_coff_object(byteSource *file);
 int binary_macho_fat_slices(byteSource *file, binaryFatSlice *slices,
                             size_t max_slices, size_t *out_count);
 int binary_detect_slice(byteSource *file, size_t slice_index, binaryInfo *info);

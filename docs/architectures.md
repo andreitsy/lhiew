@@ -122,8 +122,12 @@ mapping for every format.
 When an entry is absent or cannot be mapped, the first file-backed executable
 region is used where available. This is a viewing starting point, not execution
 or relocation. Relocatable objects have unresolved relocations; branch text
-uses their stored section addresses. Data can still be viewed as instructions
-by moving into it; this is not a code/data analysis engine.
+uses their stored section addresses. An operand that a relocation covers is a
+placeholder: it shows the name of its symbol, but gets no jump label and is no
+reference. That works in ELF, Mach-O and COFF objects, but not in COFF ones made with
+`/bigobj`. COFF objects are otherwise raw files, so choose their CPU manually.
+Data can still be viewed as instructions by moving into it; this is not a code/data
+analysis engine.
 
 Decoders receive the mapped runtime PC where known, otherwise the file offset.
 Their native assembly conventions
@@ -155,8 +159,9 @@ also accept a runtime address, written as `.401000`.
   assembly shows bytes until one is chosen manually. Formats without a reliable
   signature (`.lzma`, tar from before POSIX, binary cpio) are treated as raw, and
   a self-extracting archive as the executable it is.
-- **Navigation and analysis:** relocations are highlighted but not applied, and
-  branches through a pointer cannot be followed.
+- **Navigation and analysis:** relocations are highlighted but not applied, so the
+  references to a symbol of an object file are not found. Branches through a pointer
+  can be followed on x86 only.
   Backward decoding of variable-length instructions remains heuristic when a
   known boundary lies outside the bounded lookback.
 

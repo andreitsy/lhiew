@@ -165,10 +165,10 @@ does not make an empty row.
   if the pointer is null or leads out of the file, and where the file does not hold the
   final pointer: import slots, object files, NetWare modules, `fs`, `gs` and 16-bit code.
   The name of an import slot is in `target_name`.
-- `target_name` in an ELF object file is the symbol that the linker will put into the
-  operand. It is missing if the operand refers to a place near a symbol, or if the
-  relocations could not all be read. In a Mach-O object file, only names that you add
-  appear. A call through an absolute address in `fs`, `gs` or 16-bit code has none,
+- `target_name` in an ELF, Mach-O or COFF object file is the symbol that the linker will put
+  into the operand. It is missing if the operand refers to a place near a symbol, or if the
+  relocations could not all be read. Until it is linked, such an operand is no reference for
+  `xrefs`. A call through an absolute address in `fs`, `gs` or 16-bit code has no name,
   because the segment base is unknown.
 
 ## Archives
