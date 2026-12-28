@@ -54,7 +54,7 @@ The built-in tables are 0 As Is, 1 Latin-1, 2 CP437, 3 CP866, 4 Windows-1251, 5 
 | `MinStringLength` | 4 or more | Shortest string that `Alt-F6` lists |
 | `SaveEditUndo` | `On`, `Off` | Keep the undo history after a save |
 | `Mouse` | `On`, `Off` | Click to move the cursor, and scroll with the wheel |
-| `ClipboardExternal` | `On`, `Off` | Copy with `wl-copy` or `xclip` too |
+| `ClipboardExternal` | `On`, `Off` | Copy with `wl-copy` or `xclip` too, for terminals that ignore the OSC 52 sequence |
 | `HelpFile` | path | Topics for `F1` in the format of `hiew8.hlp`, in place of the built-in ones |
 
 `XlatFile` and `HelpFile` are relative to the folder of the INI file. If one does not

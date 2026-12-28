@@ -1,6 +1,7 @@
 #include "lhiew/types.h"
 #include "test_harness.h"
 #include "lhiew/append_buffer.h"
+#include "lhiew/architecture.h"
 #include "lhiew/editor.h"
 #include "lhiew/executable.h"
 #include "lhiew/file_buffer.h"
@@ -734,6 +735,29 @@ static void test_fixup_highlighting_in_hex_and_disasm(void) {
     teardown();
 }
 
+static void test_menus_mark_the_last_item_for_a_choice_past_the_end(void) {
+    ASSERT(setup_file_data("ABC", 3));
+    editor_resize(60, 80);
+    for (int architecture = 0; architecture < 2; ++architecture) {
+        global_cfg.view_menu = !architecture;
+        global_cfg.architecture_menu = architecture;
+        global_cfg.view_choice = global_cfg.architecture_choice = 1000;
+        append_buffer ab = ABUF_INIT;
+        editor_draw_screen(&ab);
+        char *plain = plain_output(&ab);
+        size_t count = architecture ? architecture_profile_count() : EDITOR_MODE_COUNT;
+        char title[64], item[64];
+        snprintf(title, sizeof(title), "Architecture %zu/%zu ", count, count);
+        snprintf(item, sizeof(item), "\r\n>  %s\r\n",
+                 architecture ? architecture_profile(count - 1)->name : "3 Assembly");
+        ASSERT(!strncmp(plain, architecture ? title : "View\r\n", architecture ? strlen(title) : 6));
+        ASSERT(strstr(plain, item) != NULL);
+        free(plain);
+        free_append_buffer(&ab);
+    }
+    teardown();
+}
+
 int main(void) {
     test_path(TMP_FILE, "render.bin");
     test_path(TMP_BACKUP, "render.bin.backup");
@@ -757,5 +781,6 @@ int main(void) {
     RUN_TEST(test_offset_formatting_up_to_four_gib_unchanged);
     RUN_TEST(test_offset_formatting_above_four_gib);
     RUN_TEST(test_fixup_highlighting_in_hex_and_disasm);
+    RUN_TEST(test_menus_mark_the_last_item_for_a_choice_past_the_end);
     TEST_REPORT();
 }

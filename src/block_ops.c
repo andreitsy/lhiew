@@ -7,6 +7,7 @@
 #include "lhiew/architecture.h"
 #include "lhiew/block.h"
 #include "lhiew/bookmarks.h"
+#include "lhiew/clipboard.h"
 #include "lhiew/color_markers.h"
 #include "lhiew/crypt.h"
 #include "lhiew/disassembler.h"
@@ -528,45 +529,126 @@ static int write_all_seq(int fd, const uint8_t *buf, size_t len) {
     return write_all_fd(fd, buf, len, 1, 0);
 }
 
-typedef struct exportDisasmCtx {
-    int fd;
-    size_t end;
+/* Where printed rows go: a file, or memory for the clipboard. */
+typedef struct exportOutput {
+    int fd;                      /* -1 for the clipboard. */
     append_buffer ab;
     int io_error;
+    int too_long;                /* The rows do not fit in the clipboard. */
+} exportOutput;
+
+/* Pass on the rows collected so far. Returns zero to stop printing. */
+static int export_flush(exportOutput *out, int last) {
+    if (out->fd < 0) {
+        out->too_long = out->ab.len > CLIPBOARD_MAX_BYTES;
+        return !out->too_long;
+    }
+    if (!out->ab.len || (!last && out->ab.len < BLOCK_OPS_REBUILD_CHUNK))
+        return 1;
+    if (!write_all_seq(out->fd, (const uint8_t *)out->ab.buffer, out->ab.len)) {
+        out->io_error = errno;
+        return 0;
+    }
+    out->ab.len = 0;
+    return 1;
+}
+
+typedef struct exportDisasmCtx {
+    exportOutput *out;
+    size_t end;
+    int ok;
 } exportDisasmCtx;
 
 static int export_disasm_visit(const disassemblerRow *row, void *context) {
     exportDisasmCtx *ctx = context;
+    append_buffer *ab = &ctx->out->ab;
     if (row->start_byte > ctx->end)
         return 0;
     const char *sym = names_get_symbol(row->start_byte);
     if (sym) {
-        append_to_buffer(&ctx->ab, sym, strlen(sym));
-        append_to_buffer(&ctx->ab, ":\n", 2);
+        append_to_buffer(ab, sym, strlen(sym));
+        append_to_buffer(ab, ":\n", 2);
     }
-    draw_instruction(&ctx->ab, row, NO_CURSOR);
+    draw_instruction(ab, row, NO_CURSOR);
     const char *cmt = names_get_comment(row->start_byte);
     if (cmt) {
-        append_to_buffer(&ctx->ab, " ; ", 3);
-        append_to_buffer(&ctx->ab, cmt, strlen(cmt));
+        append_to_buffer(ab, " ; ", 3);
+        append_to_buffer(ab, cmt, strlen(cmt));
     }
-    append_to_buffer(&ctx->ab, "\n", 1);
-    if (ctx->ab.len >= BLOCK_OPS_REBUILD_CHUNK) {
-        if (!write_all_seq(ctx->fd, (const uint8_t *)ctx->ab.buffer, ctx->ab.len)) {
-            ctx->io_error = errno;
-            return 0;
-        }
-        ctx->ab.len = 0;
-    }
-    return row->end_byte <= ctx->end;
+    append_to_buffer(ab, "\n", 1);
+    ctx->ok = export_flush(ctx->out, 0);
+    return ctx->ok && row->end_byte <= ctx->end;
 }
 
-int block_ops_export_formatted(size_t start, size_t end, editorMode mode,
-                               const char *output_path) {
-    if (!output_path || !output_path[0]) {
-        editor_set_status_message("Missing output path");
-        return 0;
+static int export_hex_rows(exportOutput *out, size_t pos, size_t end) {
+    if (global_cfg.screencols < editor_offset_width() + 9)
+        global_cfg.screencols = 80;
+    size_t overhead = editor_offset_width() + 5;     /* Depends on the width. */
+    size_t cols = global_cfg.screencols > overhead
+        ? (global_cfg.screencols - overhead) / 4 : 16;
+    if (cols >= 4)
+        cols -= cols % 4;
+    if (!cols)
+        cols = 1;
+    global_cfg.cur_screencols = cols;
+    for (size_t remaining = end - pos + 1; remaining;) {
+        size_t take = remaining < cols ? remaining : cols;
+        draw_hex_at(&out->ab, pos, take, NO_CURSOR);
+        append_to_buffer(&out->ab, "\n", 1);
+        pos += take;
+        remaining -= take;
+        if (!export_flush(out, 0))
+            return 0;
     }
+    return 1;
+}
+
+static int export_text_rows(exportOutput *out, size_t pos, size_t end) {
+    if (!global_cfg.screencols)
+        global_cfg.screencols = 80;
+    size_t cols = global_cfg.screencols;
+    int varying = text_rows_vary();
+    if (varying && text_rows_scroll())
+        global_cfg.screencols = SIZE_MAX;   /* Print long lines in full. */
+    for (size_t remaining = end - pos + 1; remaining;) {
+        size_t row = cols;
+        if (varying)
+            row = text_row_end(pos, end + 1) - pos;
+        size_t take = remaining < row ? remaining : row;
+        draw_text_at(&out->ab, pos, take);
+        append_to_buffer(&out->ab, "\n", 1);
+        pos += take;
+        remaining -= take;
+        if (!export_flush(out, 0))
+            return 0;
+    }
+    return 1;
+}
+
+static int export_rows(exportOutput *out, size_t start, size_t end, editorMode mode) {
+    size_t saved_cols = global_cfg.screencols;
+    size_t saved_cur_cols = global_cfg.cur_screencols;
+    size_t saved_col_offset = global_cfg.text_col_offset;
+    global_cfg.text_col_offset = 0;
+    int ok;
+    if (mode == HEX_MODE) {
+        ok = export_hex_rows(out, start, end);
+    } else if (mode == DISASSEMBLER_MODE) {
+        if (global_cfg.screencols < 256)
+            global_cfg.screencols = 256;
+        exportDisasmCtx ctx = {.out = out, .end = end, .ok = 1};
+        disassemble_from(start, export_disasm_visit, &ctx);
+        ok = ctx.ok;
+    } else {
+        ok = export_text_rows(out, start, end);
+    }
+    global_cfg.screencols = saved_cols;
+    global_cfg.cur_screencols = saved_cur_cols;
+    global_cfg.text_col_offset = saved_col_offset;
+    return ok && export_flush(out, 1);
+}
+
+static int export_check(size_t start, size_t end, editorMode mode) {
     if (!global_cfg.fp || !global_cfg.num_bytes) {
         editor_set_status_message("Open a non-empty regular file first");
         return 0;
@@ -579,9 +661,24 @@ int block_ops_export_formatted(size_t start, size_t end, editorMode mode,
         editor_set_status_message("Invalid export mode");
         return 0;
     }
-    if (global_cfg.editing && !hex_edit_check_file())
-        return 0;
+    return !global_cfg.editing || hex_edit_check_file();
+}
 
+static void export_report(size_t start, size_t end, editorMode mode, const char *where) {
+    size_t len = end - start + 1;
+    editor_set_status_message("Printed %zu byte%s (%s) to %s", len, len == 1 ? "" : "s",
+                              mode == DISASSEMBLER_MODE ? "ASM" : mode == HEX_MODE ? "HEX" : "TEXT",
+                              where);
+}
+
+int block_ops_export_formatted(size_t start, size_t end, editorMode mode,
+                               const char *output_path) {
+    if (!output_path || !output_path[0]) {
+        editor_set_status_message("Missing output path");
+        return 0;
+    }
+    if (!export_check(start, end, mode))
+        return 0;
     if (file_is_open_file(output_path)) {
         editor_set_status_message("Cannot export formatted block over the open file");
         return 0;
@@ -594,121 +691,42 @@ int block_ops_export_formatted(size_t start, size_t end, editorMode mode,
     }
 
     file_refresh();
-    size_t saved_cols = global_cfg.screencols;
-    size_t saved_cur_cols = global_cfg.cur_screencols;
-    size_t saved_col_offset = global_cfg.text_col_offset;
-    global_cfg.text_col_offset = 0;
-    int ok = 1;
-    int io_error = 0;
-
-    if (mode == HEX_MODE) {
-        size_t offset_w = editor_offset_width();
-        if (global_cfg.screencols < offset_w + 9)
-            global_cfg.screencols = 80;
-        size_t overhead = editor_offset_width() + 5;
-        size_t cols = global_cfg.screencols > overhead
-            ? (global_cfg.screencols - overhead) / 4 : 16;
-        if (cols >= 4)
-            cols -= cols % 4;
-        if (!cols)
-            cols = 1;
-        global_cfg.cur_screencols = cols;
-
-        append_buffer ab = ABUF_INIT;
-        size_t pos = start;
-        size_t remaining = end - start + 1;
-        while (remaining > 0) {
-            size_t take = remaining < cols ? remaining : cols;
-            draw_hex_at(&ab, pos, take, NO_CURSOR);
-            append_to_buffer(&ab, "\n", 1);
-            pos += take;
-            remaining -= take;
-            if (ab.len >= BLOCK_OPS_REBUILD_CHUNK) {
-                if (!write_all_seq(fd, (const uint8_t *)ab.buffer, ab.len)) {
-                    io_error = errno;
-                    ok = 0;
-                    break;
-                }
-                ab.len = 0;
-            }
-        }
-        if (ok && ab.len > 0 && !write_all_seq(fd, (const uint8_t *)ab.buffer, ab.len)) {
-            io_error = errno;
-            ok = 0;
-        }
-        free_append_buffer(&ab);
-    } else if (mode == DISASSEMBLER_MODE) {
-        if (global_cfg.screencols < 256)
-            global_cfg.screencols = 256;
-        exportDisasmCtx ctx = {.fd = fd, .end = end, .ab = ABUF_INIT, .io_error = 0};
-        disassemble_from(start, export_disasm_visit, &ctx);
-        if (ctx.io_error) {
-            io_error = ctx.io_error;
-            ok = 0;
-        } else if (ctx.ab.len > 0 &&
-                   !write_all_seq(fd, (const uint8_t *)ctx.ab.buffer, ctx.ab.len)) {
-            io_error = errno;
-            ok = 0;
-        }
-        free_append_buffer(&ctx.ab);
-    } else {
-        if (!global_cfg.screencols)
-            global_cfg.screencols = 80;
-        size_t cols = global_cfg.screencols;
-        int varying = text_rows_vary();
-        if (varying && text_rows_scroll())
-            global_cfg.screencols = SIZE_MAX;   /* Print long lines in full. */
-        append_buffer ab = ABUF_INIT;
-        size_t pos = start;
-        size_t remaining = end - start + 1;
-        while (remaining > 0) {
-            size_t row = cols;
-            if (varying) {
-                text_next_row(pos, &row);
-                row -= pos;
-            }
-            size_t take = remaining < row ? remaining : row;
-            draw_text_at(&ab, pos, take);
-            append_to_buffer(&ab, "\n", 1);
-            pos += take;
-            remaining -= take;
-            if (ab.len >= BLOCK_OPS_REBUILD_CHUNK) {
-                if (!write_all_seq(fd, (const uint8_t *)ab.buffer, ab.len)) {
-                    io_error = errno;
-                    ok = 0;
-                    break;
-                }
-                ab.len = 0;
-            }
-        }
-        if (ok && ab.len > 0 && !write_all_seq(fd, (const uint8_t *)ab.buffer, ab.len)) {
-            io_error = errno;
-            ok = 0;
-        }
-        free_append_buffer(&ab);
-    }
-
-    global_cfg.screencols = saved_cols;
-    global_cfg.cur_screencols = saved_cur_cols;
-    global_cfg.text_col_offset = saved_col_offset;
-
+    exportOutput out = {.fd = fd, .ab = ABUF_INIT};
+    int ok = export_rows(&out, start, end, mode);
+    free_append_buffer(&out.ab);
     if (close(fd) != 0 && ok) {
-        io_error = errno;
+        out.io_error = errno;
         ok = 0;
     }
     if (!ok) {
-        editor_set_status_message("Cannot write '%s': %s", output_path, strerror(io_error));
+        editor_set_status_message("Cannot write '%s': %s", output_path, strerror(out.io_error));
         return 0;
     }
     if (file_report_error())
         return 0;
-
-    size_t len = end - start + 1;
-    const char *mode_name = mode == DISASSEMBLER_MODE ? "ASM"
-        : mode == HEX_MODE ? "HEX" : "TEXT";
-    editor_set_status_message("Printed %zu byte%s (%s) to %s",
-                              len, len == 1 ? "" : "s", mode_name, output_path);
+    export_report(start, end, mode, output_path);
     return 1;
+}
+
+int block_ops_copy_formatted(size_t start, size_t end, editorMode mode) {
+    if (!export_check(start, end, mode))
+        return 0;
+    file_refresh();
+    exportOutput out = {.fd = -1, .ab = ABUF_INIT};
+    int ok = export_rows(&out, start, end, mode);
+    if (file_report_error()) {
+        ok = 0;
+    } else if (out.too_long) {
+        editor_set_status_message("Block too long for the clipboard: over %d KiB of text",
+                                  CLIPBOARD_MAX_BYTES / 1024);
+    } else if (ok && !clipboard_copy(out.ab.buffer, out.ab.len)) {
+        editor_set_status_message("Failed to copy the block to the clipboard");
+        ok = 0;
+    }
+    free_append_buffer(&out.ab);
+    if (ok)
+        export_report(start, end, mode, "the clipboard");
+    return ok;
 }
 
 /* --- Transactional bounded-memory file rebuilding (Delete/Insert/Copy/Move) --- */
@@ -1608,12 +1626,13 @@ static void submit_print(void) {
     snprintf(copy, sizeof(copy), "%s", global_cfg.block_ops_input);
     char *path = trim_whitespace(copy);
     if (!path[0]) {
-        editor_set_status_message("Enter an output file path");
+        editor_set_status_message("Enter an output file path, or * for the clipboard");
         return;
     }
     editorMode mode = global_cfg.block_ops_mode == (int)DISASSEMBLER_MODE
         ? DISASSEMBLER_MODE : HEX_MODE;
-    if (!block_ops_export_formatted(start, end, mode, path))
+    if (!(strcmp(path, "*") ? block_ops_export_formatted(start, end, mode, path)
+                            : block_ops_copy_formatted(start, end, mode)))
         return;
     global_cfg.block_ops_prompt = BLOCK_OPS_PROMPT_NONE;
 }
@@ -1787,7 +1806,7 @@ void block_ops_draw_prompt(append_buffer *ab) {
         const char *m = global_cfg.block_ops_mode == (int)DISASSEMBLER_MODE ? "ASM" : "HEX";
         snprintf(title, sizeof(title), "Print block [%s] (0x%zx..0x%zx, %zu bytes)",
                  m, start, end, len);
-        snprintf(help, sizeof(help), "Output path | Tab toggles HEX/ASM");
+        snprintf(help, sizeof(help), "Output path, or * for the clipboard | Tab toggles HEX/ASM");
     } else if (global_cfg.block_ops_prompt == BLOCK_OPS_PROMPT_DELETE) {
         size_t len = block_bounds(&start, &end) ? (end - start + 1) : 0;
         snprintf(title, sizeof(title), "Delete block 0x%zx..0x%zx (%zu bytes) and truncate?",

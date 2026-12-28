@@ -94,7 +94,7 @@ view switches to an x86 assembler; **`A`** opens it for one instruction. See the
 
 Press **`*`** at the start and at the end of a block. **Alt-F2** fills it, **F2** writes it
 to a file and **Ctrl-F2** reads one into it. **Shift-F4** saves it as a hex or assembly
-listing, and **Alt-M** colors it.
+listing, or copies the listing if you type `*` as the path, and **Alt-M** colors it.
 
 Outside the editor, **Shift-F2** deletes the block, **Shift-F3** inserts zero bytes at the
 cursor, and **Shift-F5** and **Shift-F6** copy or move the block there. These four rebuild
@@ -260,6 +260,7 @@ for each. Letters and symbols work while viewing; in the editor they are input.
 | `F1` | Help |
 | `m` | Next view |
 | `Ctrl-M`, `Enter` | Previous view |
+| `F4` | Choose a view from a menu |
 | `Ctrl-Q`, `Ctrl-C` | Quit; prompt if edits are unsaved |
 | `Ctrl-Z` | Suspend to the shell; `fg` resumes |
 | `Ctrl-F10` | Save the session |
@@ -287,7 +288,7 @@ for each. Letters and symbols work while viewing; in the editor they are input.
 | `F2`, `Ctrl-F2`, `Alt-F2` | Write to a file, read from a file, fill |
 | `Shift-F2`, `Shift-F3` | Delete the block, insert zero bytes |
 | `Shift-F5`, `Shift-F6` | Copy or move the block to the cursor |
-| `Shift-F4` | Save the block as a listing |
+| `Shift-F4` | Save the block as a listing, or copy it with `*` as the path |
 | `Alt-M` | Color the block |
 | **Searching** | |
 | `F7`, `s` | Find bytes, text or instructions |

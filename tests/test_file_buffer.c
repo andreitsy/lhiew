@@ -2,7 +2,9 @@
 #include "test_harness.h"
 #include "test_bytes.h"
 #include "lhiew/append_buffer.h"
+#include "lhiew/block_ops.h"
 #include "lhiew/executable.h"
+#include "lhiew/disassembler.h"
 #include "lhiew/text_layout.h"
 
 #include <errno.h>
@@ -284,6 +286,20 @@ static void test_unreadable_sector_hides_only_itself(void) {
     ASSERT_EQ(file_byte(bad), pattern_byte(bad));
 }
 
+/* Of two reasons not to copy a block, the unreadable bytes matter more. */
+static void test_unreadable_block_is_not_just_too_long(void) {
+    static uint8_t data[3 * 64 * 1024];
+    ASSERT(open_bytes(data, sizeof(data), 16));
+    global_cfg.screencols = 80;
+    bad_offset = SECTOR;
+    ASSERT(!block_ops_copy_formatted(0, sizeof(data) - 1, HEX_MODE));
+    ASSERT(strstr(global_cfg.statusmsg, strerror(EIO)) != NULL);
+    /* Rows after the limit are not even read. */
+    bad_offset = 2 * WINDOW;
+    ASSERT(!block_ops_copy_formatted(0, sizeof(data) - 1, HEX_MODE));
+    ASSERT(strstr(global_cfg.statusmsg, "too long for the clipboard") != NULL);
+}
+
 static void test_interrupted_and_short_reads_continue(void) {
     static uint8_t bytes[2 * 64 * 1024];
     ASSERT(open_pattern(3 * WINDOW));
@@ -401,6 +417,55 @@ static void test_unreadable_symbols_are_no_error_of_the_view(void) {
     ASSERT(strstr(global_cfg.statusmsg, strerror(EIO)) != NULL);
 }
 
+static int keep_one_row(const disassemblerRow *row, void *ctx) {
+    *(disassemblerRow *)ctx = *row;
+    return 0;
+}
+
+static void test_unreadable_indirect_pointer_is_no_error_of_the_view(void) {
+    static uint8_t raw[3 * 64 * 1024];
+    memset(raw, 0x90, sizeof(raw));
+    /* x86-32 at offset 0: call dword ptr [0x20000] where 0x20000 is in a bad sector. */
+    const uint8_t call_insn[] = { 0xff, 0x15, 0x00, 0x00, 0x02, 0x00 };
+    memcpy(raw, call_insn, sizeof(call_insn));
+    put32_le(raw + 2 * WINDOW, 0x100);
+    ASSERT(open_bytes(raw, sizeof(raw), 16));
+    global_cfg.disassembler_mode = MODE_LONG_COMPAT_32;
+    bad_offset = 2 * WINDOW;
+    file_refresh();
+
+    disassemblerRow row = {0};
+    disassemble_from(0, keep_one_row, &row);
+    ASSERT(row.has_mem_target && row.mem_is_call);
+    ASSERT(!row.has_branch_target);
+    ASSERT(!row.branch_is_indirect);
+    ASSERT(!file_report_error());
+}
+
+static void test_scans_do_not_read_pointers(void) {
+    static uint8_t raw[3 * 64 * 1024];
+    memset(raw, 0x90, sizeof(raw));
+    const uint8_t call_insn[] = { 0xff, 0x15, 0x00, 0x00, 0x02, 0x00 };
+    memcpy(raw, call_insn, sizeof(call_insn));
+    put32_le(raw + 2 * WINDOW, 0x100);
+    ASSERT(open_bytes(raw, sizeof(raw), 16));
+    global_cfg.disassembler_mode = MODE_LONG_COMPAT_32;
+
+    disassemblerRow row = {0};
+    disassemble_scan(0, keep_one_row, &row);
+    size_t calls = read_calls;
+    disassemble_scan(0, keep_one_row, &row);
+    ASSERT(row.has_mem_target && row.mem_is_call);
+    ASSERT_EQ(row.mem_target_offset, (size_t)(2 * WINDOW));
+    ASSERT(!row.has_branch_target && !row.branch_is_indirect);
+    ASSERT_EQ(read_calls, calls);
+    /* A listing does read it, from a part of the file that no scan has needed. */
+    disassemble_from(0, keep_one_row, &row);
+    ASSERT(row.has_branch_target && row.branch_is_indirect);
+    ASSERT_EQ(row.branch_target, (size_t)0x100);
+    ASSERT(read_calls > calls);
+}
+
 /* Listing the text next to an unreadable sector, on either side, does not read it. */
 static void test_text_rows_are_read_up_to_their_limit(void) {
     static char text[3 * 64 * 1024];
@@ -445,8 +510,11 @@ int main(void) {
     RUN_TEST(test_a_large_file_is_read_through_few_windows);
     RUN_TEST(test_refresh_shows_external_changes);
     RUN_TEST(test_unreadable_sector_hides_only_itself);
+    RUN_TEST(test_unreadable_block_is_not_just_too_long);
     RUN_TEST(test_symbols_are_read_when_a_name_is_needed);
     RUN_TEST(test_unreadable_symbols_are_no_error_of_the_view);
+    RUN_TEST(test_unreadable_indirect_pointer_is_no_error_of_the_view);
+    RUN_TEST(test_scans_do_not_read_pointers);
     RUN_TEST(test_text_rows_are_read_up_to_their_limit);
     RUN_TEST(test_interrupted_and_short_reads_continue);
     RUN_TEST(test_truncated_file_keeps_readable_bytes);
