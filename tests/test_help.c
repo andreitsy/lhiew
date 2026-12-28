@@ -286,17 +286,58 @@ static void make_macho64(uint8_t data[512]) {
     put32_le(data + cmd + 60, 5);
 }
 
-static void make_mz_or_stub(uint8_t data[512], const char *sig2) {
-    memset(data, 0, 512);
+static void make_mz_or_stub(uint8_t data[1024], const char *sig2) {
+    memset(data, 0, 1024);
     data[0] = 'M';
     data[1] = 'Z';
     put16_le(data + 2, 0);
-    put16_le(data + 4, 1); /* 1 page = 512 bytes */
+    put16_le(data + 4, 2); /* 2 pages = 1024 bytes */
     put16_le(data + 8, 4); /* header = 64 bytes */
-    if (sig2) {
-        put32_le(data + 60, 0x80);
-        data[0x80] = (uint8_t)sig2[0];
-        data[0x81] = (uint8_t)sig2[1];
+    if (!sig2)
+        return;
+    put32_le(data + 60, 0x80);
+    uint8_t *h = data + 0x80;
+    h[0] = (uint8_t)sig2[0];
+    h[1] = (uint8_t)sig2[1];
+    if (!strcmp(sig2, "NE")) {
+        put16_le(h + 20, 0x00); /* initial IP */
+        put16_le(h + 22, 1);    /* initial CS (1-based seg 1) */
+        put16_le(h + 28, 1);    /* 1 segment */
+        put16_le(h + 34, 0x40); /* segment table at 0xc0 */
+        put16_le(h + 50, 4);    /* align shift 4 (16-byte sectors) */
+        h[54] = 2;              /* Windows */
+        put16_le(data + 0xc0, 0x20); /* offset 0x200 */
+        put16_le(data + 0xc2, 0x40); /* length 0x40 */
+        put16_le(data + 0xc4, 0x0000);
+        put16_le(data + 0xc6, 0x40);
+    } else if (!strcmp(sig2, "LE") || !strcmp(sig2, "LX")) {
+        int is_lx = sig2[1] == 'X';
+        put16_le(h + 8, 2);     /* 386 */
+        put16_le(h + 10, 1);    /* OS/2 */
+        put32_le(h + 0x14, 1);  /* 1 page */
+        put32_le(h + 0x18, 1);  /* start_obj = 1 */
+        put32_le(h + 0x1c, 0);  /* EIP = 0 */
+        put32_le(h + 0x28, 0x100); /* page_size = 256 */
+        put32_le(h + 0x2c, is_lx ? 0 : 0x100);
+        put32_le(h + 0x40, 0xb0); /* objtab */
+        put32_le(h + 0x44, 1);    /* 1 object */
+        put32_le(h + 0x48, 0xc8); /* objmap */
+        put32_le(h + 0x80, 0x200); /* datapage = 0x200 */
+        put32_le(h + 0xb0, 0x100); /* virtual_size */
+        put32_le(h + 0xb4, 0x10000); /* reloc_base_addr */
+        put32_le(h + 0xb8, 0x2005); /* readable | exec | big */
+        put32_le(h + 0xbc, 1);
+        put32_le(h + 0xc0, 1);
+        if (is_lx) {
+            put32_le(h + 0xc8, 0);
+            put16_le(h + 0xcc, 0x100);
+            put16_le(h + 0xce, 0);
+        } else {
+            h[0xc8] = 0;
+            h[0xc9] = 0;
+            h[0xca] = 1;
+            h[0xcb] = 0;
+        }
     }
 }
 
@@ -1034,7 +1075,7 @@ static void test_expanded_status_bar_narrow_and_wide(void) {
         {"LX", "[LX]"},
     };
     for (size_t i = 0; i < sizeof(mz_variants) / sizeof(mz_variants[0]); ++i) {
-        uint8_t mz[512];
+        uint8_t mz[1024];
         make_mz_or_stub(mz, mz_variants[i].sig);
         ASSERT(open_temp_bytes(mz, sizeof(mz)));
         editor_draw_status_bar(&ab);

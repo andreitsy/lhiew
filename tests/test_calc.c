@@ -269,6 +269,7 @@ static void test_interactive_prompt(void) {
 
     append_buffer ab = ABUF_INIT;
     editor_draw_screen(&ab);
+    append_to_buffer(&ab, "", 1);
     ASSERT(strstr(ab.buffer, "Hex: 0x1235") != NULL);
     ASSERT(strstr(ab.buffer, "Dec: 4661") != NULL);
     ASSERT(strstr(ab.buffer, "Oct: 0o11065") != NULL);
@@ -285,6 +286,12 @@ static void test_interactive_prompt(void) {
 
     calc_keypress('\x1b');
     ASSERT_EQ(global_cfg.calc_prompt, 0);
+    if (global_cfg.fp) {
+        fclose(global_cfg.fp);
+        global_cfg.fp = NULL;
+    }
+    free(global_cfg.disassembler_buffer);
+    global_cfg.disassembler_buffer = NULL;
     RESET_GLOBAL_CFG();
 }
 

@@ -1707,7 +1707,7 @@ static int show_help(void) {
         for (unsigned option = 0; option < OPT_LIMIT; ++option) {
             if (commands[i].options & BIT(option)) {
                 size_t len = strlen(option_table[option].name) + 1;
-                if (col > 14 && col + len > 92) {
+                if (col > 14 && col + len > 88) {
                     put("\n%-14s", "");
                     col = 14;
                 }
@@ -1715,8 +1715,16 @@ static int show_help(void) {
                 col += len;
             }
         }
-        if (commands[i].count)
-            put(" (--count %zu)", commands[i].count);
+        if (commands[i].count) {
+            char count_note[32];
+            int count_len = snprintf(count_note, sizeof(count_note), " (--count %zu)",
+                                     commands[i].count);
+            if (col > 14 && count_len > 0 && col + (size_t)count_len > 96) {
+                put("\n%-14s", "");
+                col = 14;
+            }
+            put_text(count_note);
+        }
         put_text("\n");
     }
     put_text("\nOptions:\n");

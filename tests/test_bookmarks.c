@@ -249,6 +249,14 @@ static void test_open_file_and_init_editor_clear_bookmarks(void) {
     global_cfg.mode = TEXT_MODE;
     global_cfg.cur_byte = 3;
     ASSERT_EQ(bookmarks_push(), (size_t)1);
+    if (global_cfg.fp) {
+        fclose(global_cfg.fp);
+        global_cfg.fp = NULL;
+    }
+    free(global_cfg.filename);
+    global_cfg.filename = NULL;
+    free(global_cfg.disassembler_buffer);
+    global_cfg.disassembler_buffer = NULL;
     init_editor(24, 80);
     bookmarks_format(buf, sizeof(buf));
     ASSERT_STR_EQ(buf, "--------");

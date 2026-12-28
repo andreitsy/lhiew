@@ -268,6 +268,7 @@ static void test_browser_wildcard_filtering_navigation_and_f6_shift(void) {
     ASSERT_EQ(global_cfg.names_browser, 1);
     append_buffer ab = ABUF_INIT;
     names_draw(&ab);
+    append_to_buffer(&ab, "", 1);
     ASSERT(ab.buffer != NULL);
     ASSERT(strstr(ab.buffer, "$init") != NULL);
     ASSERT(strstr(ab.buffer, "loop body") != NULL);
@@ -284,6 +285,7 @@ static void test_browser_wildcard_filtering_navigation_and_f6_shift(void) {
     ASSERT_EQ(global_cfg.names_prompt, 0);
 
     names_draw(&ab);
+    append_to_buffer(&ab, "", 1);
     ASSERT(strstr(ab.buffer, "worker_fn") != NULL);
     ASSERT(strstr(ab.buffer, "$init") == NULL);
     ASSERT(strstr(ab.buffer, "loop body") == NULL);
@@ -388,15 +390,17 @@ static void test_disassembler_rendering_with_names_and_comments(void) {
     free_append_buffer(&ab);
 
     /* init_editor clears names. */
-    init_editor(8, 80);
-    ASSERT_EQ(names_count(), 0u);
-
     if (global_cfg.fp) {
         fclose(global_cfg.fp);
         global_cfg.fp = NULL;
     }
     free(global_cfg.filename);
     global_cfg.filename = NULL;
+    free(global_cfg.disassembler_buffer);
+    global_cfg.disassembler_buffer = NULL;
+    init_editor(8, 80);
+    ASSERT_EQ(names_count(), 0u);
+
     free(global_cfg.disassembler_buffer);
     global_cfg.disassembler_buffer = NULL;
     unlink(path);

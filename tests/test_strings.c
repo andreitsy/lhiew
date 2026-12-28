@@ -290,6 +290,7 @@ static void test_interactive_browser_and_block_scope(void) {
     ASSERT_EQ(global_cfg.strings_browser, 1);
     append_buffer ab = ABUF_INIT;
     strings_browser_draw(&ab);
+    append_to_buffer(&ab, "", 1);
     ASSERT(ab.buffer != NULL);
     ASSERT(strstr(ab.buffer, "FIRST") != NULL);
     ASSERT(strstr(ab.buffer, "SECOND") != NULL);
@@ -333,6 +334,7 @@ static void test_interactive_browser_and_block_scope(void) {
     block_toggle_mark();
     strings_browser_open();
     strings_browser_draw(&ab);
+    append_to_buffer(&ab, "", 1);
     ASSERT(strstr(ab.buffer, "BLK") != NULL);
     ASSERT(strstr(ab.buffer, "FIRST") != NULL);
     ASSERT(strstr(ab.buffer, "SECOND") == NULL);
