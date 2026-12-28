@@ -4,7 +4,7 @@ Linux terminal binary viewer and hex editor inspired by [Hiew](https://www.hiew.
 with text, hex and multiarchitecture disassembly views.
 
 
-[![license](https://img.shields.io/github/license/dec0dOS/amazing-github-template.svg?style=flat-square)](LICENSE)
+[![license](https://img.shields.io/github/license/andreitsy/lhiew.svg?style=flat-square)](LICENSE)
 
 <details open="open">
 <summary>Table of Contents</summary>
@@ -17,6 +17,7 @@ with text, hex and multiarchitecture disassembly views.
 - [Installing](#installing)
   - [Requirements](#requirements)
   - [Compiling from source](#compiling-from-source)
+- [Settings](docs/settings.md)
 - [Development and validation](docs/development.md)
 - [License](#license)
 - [Acknowledgements](#acknowledgements)
@@ -26,12 +27,20 @@ with text, hex and multiarchitecture disassembly views.
 ---
 
 ## About
-**LHiew** views binary files and overwrites existing bytes through hex or ASCII
-input. Changes stay private until explicitly saved. It detects CPU architecture
-from supported executable headers and displays assembly using Zydis for x86
-(AT&T or Intel syntax) and Capstone for other CPUs. An executable browser lists
-the headers, sections, imports and symbols of ELF, PE, TE, Mach-O, NE, LE, LX, MZ
-and NetWare files, and edits existing import names, ordinals and some PE fields.
+**LHiew** shows any file or block device as text, hex or assembly, and edits it.
+Edits made in the hex editor and the assembler stay private until you save them.
+
+- **Disassembly** for x86 (AT&T or Intel syntax, through Zydis) and 28 other CPU
+  profiles (through Capstone), with the CPU detected from the file header
+- **Editing** of bytes, text and x86 instructions with undo, and of blocks, which can
+  be filled, copied, moved, inserted and deleted
+- **Executable browser** for the headers, sections, imports and symbols of ELF, PE, TE,
+  Mach-O, NE, LE, LX, MZ and NetWare files, and for PE exports, resources and exceptions
+- **Analysis**: search for bytes, text and instructions, strings, cross-references,
+  followed branches, names, comments and a calculator
+- **Command line** with JSON output for scripts and LLM agents
+
+[FEATURES.md](FEATURES.md) lists what Hiew does and LHiew does not.
 
 
 ## Getting Started
@@ -40,17 +49,21 @@ and NetWare files, and edits existing import names, ordinals and some PE fields.
 
 #### Open file
 
-Open an existing binary file:
 ```sh
 lhiew ./a.out
+lhiew --mode disasm --offset entry ./a.out    # Or text, hex; 0x1149, .401000 (address)
+sudo lhiew /dev/sdb                           # Alt-F3 lists the block devices
 ```
 
-![image](pics/example.png)
+`--arch` chooses the CPU, and `--ini`, `--sav` and `--macro` name a settings, session or
+macro file. LHiew opens one file at a time, and the file must exist.
+
+![Disassembly of a small ELF program with numbered branches](pics/example.png)
 
 #### Edit existing bytes
 
-Press **F3** from any view to enter the hex editor. Press **F5**, enter a
-**hexadecimal file offset**, and press Enter to jump there. Type two hex digits
+Press **F3** from any view to enter the hex editor. Press **F5**, enter a file offset
+in **hexadecimal**, and press Enter to jump there. Type two hex digits
 per byte; **Tab** switches between hex and printable ASCII input. Use arrows,
 Page Up/Down, Home/End, or Ctrl-Home/Ctrl-End to navigate while editing.
 
@@ -63,36 +76,62 @@ leave the editor before using view shortcuts such as `m` or `a`.
 
 Editing with F3 overwrites bytes without changing file length. There is no application
 file-size cap: files are read through a few small windows, so they need not fit in
-memory or in the address space. Only changed bytes are written on save. Nonempty regular files
-must be writable to enter editing; read-only files can still be viewed.
+memory or in the address space. Only changed bytes are written on save. A file must be
+writable and not empty to enter editing; read-only files can still be viewed.
 Before enabling edits, LHiew creates **`<filename>.backup`**. The first backup is
 preserved across saves and later sessions; it is never replaced automatically.
 Backup failure blocks editing. Sparse files are copied without allocating the
 whole file in memory.
 
-**Ctrl-U** and **Ctrl-R** undo and redo changes while editing. **Tab** in the
-assembly view switches to an x86 assembler. To insert, delete, copy or move bytes,
-leave the editor and mark a block with **`*`**; these commands rebuild the file,
-also after making the backup. LHiew does not create new files. See the [editing walkthrough, save behavior, and limits](docs/hex-editing.md),
-including the mapping to the historical Hiew workflow.
+A block device gets no backup. After a confirmation, each save first writes a journal
+with the old bytes, and `lhiew restore` puts them back.
 
-#### Browse and edit executable imports
+**Ctrl-U** and **Ctrl-R** undo and redo changes while editing. **Tab** in the assembly
+view switches to an x86 assembler; **`A`** opens it for one instruction. See the
+[editing walkthrough, save behavior, and limits](docs/hex-editing.md).
 
-Press **F8** (or **`b`** while viewing) to open imports. **Tab** switches between
-imports and headers/regions. Arrows and Page Up/Down move the selection;
-**Enter** opens the selected record's bytes in hex view.
+#### Work with blocks
 
-Select an editable module, function name or ordinal and press **F3**. **Ctrl-U**
-clears the current value; enter its replacement and press **Enter** to stage it.
-Names must keep their original byte length, and ordinals must fit their existing
+Press **`*`** at the start and at the end of a block. **Alt-F2** fills it, **F2** writes it
+to a file and **Ctrl-F2** reads one into it. **Shift-F4** saves it as a hex or assembly
+listing, and **Alt-M** colors it.
+
+Outside the editor, **Shift-F2** deletes the block, **Shift-F3** inserts zero bytes at the
+cursor, and **Shift-F5** and **Shift-F6** copy or move the block there. These four rebuild
+the file at once, also after making the backup, and **Ctrl-U** does not undo them.
+
+#### Search and analyze
+
+**F7** finds bytes or text, with `??` for any byte. A second **F7** finds instructions in
+the assembly view, such as `mov*/call*`. **Alt-F6** lists the strings in the file.
+
+In the assembly view, branches carry a label such as `[1]`: press **`1`** to follow it and
+**Backspace** to return. **F6** finds the calls, jumps and pointers that lead to the cursor,
+and **`G`** follows the pointer under it. **`:`** names an address and **`;`** adds a comment;
+**F12** lists both. They are kept in `<filename>.names`.
+
+**`+`** saves a bookmark and **Alt-1** to **Alt-8** return to it. **Alt-=** opens a 64-bit
+calculator, and **`$`** copies the current offset.
+
+#### Browse and edit executables
+
+Press **F8** (or **`b`** while viewing) to open the executable browser. **Tab** moves
+between imports, headers and, where the format has them, exports, resources and
+exceptions. **F7** filters the rows, **Enter** opens the selected record's bytes in hex
+view, and **F2** saves a PE resource to a file.
+
+Select an editable module, function name, ordinal or PE header field and press **F3**.
+**Ctrl-U** clears the current value; enter its replacement and press **Enter** to stage it.
+Names must keep their original byte length, and numbers must fit their existing
 field. **F9** saves; **Escape** closes the browser, preserving pending edits.
 The ordinary editor's save/discard prompt still applies when leaving editing.
 
-Support covers standard **PE32/PE32+** imports, **NE/LE/LX** import fixups and
-primary **i386 NLM v4** external references. Bound PE imports and LE/LX imports
-with fixup checksums are browse-only, and so are PE delay imports, exports and
-resources. Adding imports, resizing tables and automatic checksum/signature repair
-remain outside this feature. See the [format coverage and workflow](docs/executable-imports.md).
+Import edits cover standard **PE32/PE32+** imports, **NE/LE/LX** import fixups and
+**i386 NLM** external references. In the PE header, the image base, timestamp and section
+fields can be changed. Bound and delay-loaded PE imports, exports, resources, and LE/LX
+imports with fixup checksums are browse-only. LHiew does not add imports, resize tables or
+repair checksums and signatures. See the
+[format coverage and workflow](docs/executable-imports.md).
 
 ![Executable import browser](pics/import-browser.png)
 
@@ -104,8 +143,8 @@ when you resize it, preserving the selected byte. The minimum usable size is
 window to resume. `Ctrl-q` quits, with an unsaved-changes prompt when needed.
 
 Text rows fill the available width; [settings](docs/settings.md#text-view) make them end
-at line endings, and turn on UTF-8 and other character tables. Hex mode adjusts the number of bytes per
-row and keeps offsets, hex values, and ASCII aligned. Narrow disassembly views
+at line endings, and turn on UTF-8 and other character tables. Hex mode adjusts the
+number of bytes per row and keeps offsets, hex values, and ASCII aligned. Narrow disassembly views
 prioritize offsets and instructions, adding the raw instruction bytes when
 space permits. Long instructions are marked with `~` when truncated.
 The status and help bars also adapt to the available width.
@@ -118,7 +157,7 @@ by one screen of instructions; text and hex modes move by one screen of rows.
 
 #### Architectures and executable files
 
-Open an ELF, PE/PE32+, TE, DOS MZ, i386 NLM v4 or thin Mach-O file and switch to disassembly
+Open an ELF, PE, TE, Mach-O, DOS MZ, NE, LE, LX or i386 NLM file and switch to disassembly
 with `m` twice or `Ctrl-M`. From offset zero, the view moves to the detected
 entry point, or the first executable region when no mapped entry is available.
 Press `e` to return there. Decoders receive mapped runtime addresses; native
@@ -135,7 +174,8 @@ TMS320C64x, Motorola 6809 and MOS 6502.
 
 Use **Shift-F1** or **`a`** to choose a CPU manually. Navigate with arrows,
 `j`/`k`, Page Up/Down or Home/End; Enter applies and Escape cancels. **Auto (file header)**
-restores automatic detection. Raw files default to x86-32 and need a manual
+restores automatic detection. Raw files default to x86-32, or to the
+[`DefaultCodesize` setting](docs/settings.md#other-settings), and need a manual
 choice for other CPUs; changing the architecture preserves the selected byte.
 
 ![Architecture selection menu](pics/architecture-menu.png)
@@ -145,8 +185,7 @@ For a universal Mach-O file, choose a slice in the F8 browser or with `--slice`.
 Mixed ARM/Thumb code may need manual selection. The built-in assembler covers x86
 only; patch the instructions of other CPUs as bytes in the hex editor.
 See the
-[architecture analysis, implementation plan and limitations](docs/architectures.md)
-and the list of [features missing compared to Hiew](FEATURES.md).
+[architecture analysis, implementation plan and limitations](docs/architectures.md).
 
 #### Archives and compressed files
 
@@ -156,9 +195,19 @@ bytes of the archive itself. It recognizes 7z, ZIP (also JAR, APK and DOCX), RAR
 CAB, ARJ, LHA, tar, cpio, ar and RPM archives, and gzip, bzip2, xz, Zstandard, LZ4,
 lzip, lzop and compress (`.Z`) files, by content and not by name.
 
+#### Settings, sessions, macros and plugins
+
+LHiew reads [`lhiew.ini`](docs/settings.md) for the start view, assembly syntax, UTF-8 and
+line wrapping, the mouse and more. Many names are Hiew's.
+
+**Ctrl-F10** saves the file, position and bookmarks as `lhiew.sav`; `lhiew --sav lhiew.sav`
+continues there. **Ctrl-.** starts and stops recording a key macro, **Ctrl-0** replays it, and
+**Ctrl--** opens the macro manager. **F11** runs [plugins](docs/cli.md#plugins), which are
+native `.so` files.
+
 #### Command line
 
-Every operation of the viewer is also a command that prints its result and exits.
+Most operations of the viewer are also commands that print their result and exit.
 Commands need no terminal, so scripts and LLM agents can use them:
 
 ```sh
@@ -201,55 +250,64 @@ For an automatically detected example, open
 
 #### Keybindings
 
-**F1** shows help for the current view. This table lists the main keys; the
-[command line reference](docs/cli.md#commands-for-the-viewers-keys) lists the rest
-with the command for each. [Settings](docs/settings.md) are read from `lhiew.ini`.
+**F1** shows all keys by topic. This table lists the main ones, and the
+[command line reference](docs/cli.md#commands-for-the-viewers-keys) gives the command
+for each. Letters and symbols work while viewing; in the editor they are input.
 
-| Key Combination    | Action                                 |
-|--------------------|----------------------------------------|
-| `Ctrl-q`           | Quit; prompt if edits are unsaved      |
-| `Ctrl-c`           | Quit, the same as `Ctrl-q`             |
-| `Ctrl-z`           | Suspend to the shell; `fg` resumes     |
-| `Ctrl-m`           | Previous view outside editing          |
-| `m`                | Next view outside editing              |
-| `F3`               | Enter hex editing from any view        |
-| `Ctrl-u`, `Ctrl-r` | Undo/redo while editing                |
-| `F5`               | Goto offset, `.address`, `+`/`-` relative, `entry` or `end` |
-| `Backspace`        | Return from a goto or followed branch  |
-| `g`                | Goto offset while viewing              |
-| `F7`, view-mode `s` | Find bytes, text or instructions      |
-| `Shift-F7`         | Repeat search in the recorded direction |
-| view-mode `n`, `N` | Repeat search forward/backward         |
-| `F8`, view-mode `b` | Open executable imports/header browser |
-| `*`                | Mark a block: start, end, clear        |
-| `F2`, `Ctrl-F2`, `Alt-F2` | Write block to a file, read from a file, fill |
-| `Shift-F2`, `Shift-F3` | Delete the block, insert NUL bytes |
-| `Shift-F5`, `Shift-F6` | Copy or move the block to the cursor |
-| `Alt-F6`           | List text strings                      |
-| `F12`, `Shift-F12`, `;` | Browse names, name the cursor, comment |
-| `F11`              | Open the [plugin](docs/cli.md#plugins) menu |
-| `Alt-F8`           | Next character table                   |
+| Key | Action |
+|---|---|
+| **General** | |
+| `F1` | Help |
+| `m` | Next view |
+| `Ctrl-M`, `Enter` | Previous view |
+| `Ctrl-Q`, `Ctrl-C` | Quit; prompt if edits are unsaved |
+| `Ctrl-Z` | Suspend to the shell; `fg` resumes |
+| `Ctrl-F10` | Save the session |
+| `Alt-F3` | Choose a block device |
+| `F11` | Open the [plugin](docs/cli.md#plugins) menu |
+| **Moving** | |
+| Arrows, `h`, `j`, `k`, `l` | Move the cursor |
+| `PgUp`, `PgDn` | Move by one screen |
+| `Home`, `End` | First or last byte in the row |
+| `Ctrl-Home`, `Ctrl-End` | First or last byte in the file |
+| `F5`, `g` | Go to an offset, `.address`, `+`/`-` distance, `entry` or `end` |
+| `Backspace` | Return from a goto or a followed branch |
+| `+`, `Alt-1` to `Alt-8` | Save a bookmark, return to it |
 | `Ctrl-Left`, `Ctrl-Right` | Scroll the text view sideways |
-| `Tab`              | Switch hex/ASCII input while editing   |
-| `F9`               | Save changed bytes; remain editing     |
-| `Escape`, `F10`    | Leave editing; prompt if unsaved        |
-| `o`, `i`           | Cycle x86 decoding mode, switch AT&T/Intel syntax |
-| `Shift-F1`, `a`    | Select architecture or restore Auto    |
-| `e`                | View entry / first executable region   |
-| `Left Arrow`       | Move cursor left                       |
-| `Up Arrow`         | Move cursor up                         |
-| `Down Arrow`       | Move cursor down                       |
-| `Right Arrow`      | Move cursor right                      |
-| `PgUp`             | Move up one screen                     |
-| `PgDn`             | Move down one screen                   |
-| `Home`, `End`      | First/last byte in current row          |
-| `Ctrl-Home`, `Ctrl-End` | First/last existing file byte      |
+| `Alt-F8` | Next character table |
+| **Editing** | |
+| `F3` | Edit from any view |
+| `Tab` | Switch between hex and ASCII, or hex and assembler |
+| `Ctrl-U`, `Ctrl-R` | Undo, redo |
+| `F9` | Save and keep editing |
+| `Escape`, `F10` | Leave editing; prompt if unsaved |
+| **Blocks** | |
+| `*` | Mark a block: start, end, clear |
+| `F2`, `Ctrl-F2`, `Alt-F2` | Write to a file, read from a file, fill |
+| `Shift-F2`, `Shift-F3` | Delete the block, insert zero bytes |
+| `Shift-F5`, `Shift-F6` | Copy or move the block to the cursor |
+| `Shift-F4` | Save the block as a listing |
+| `Alt-M` | Color the block |
+| **Searching** | |
+| `F7`, `s` | Find bytes, text or instructions |
+| `n`, `N`, `Shift-F7` | Repeat forward, backward, or in the last direction |
+| `Alt-F6` | List strings |
+| **Assembly and executables** | |
+| `F8`, `b` | Open the executable browser |
+| `e` | Go to the entry point or first executable region |
+| `Shift-F1`, `a` | Choose the CPU |
+| `o`, `i` | Cycle the x86 mode, switch AT&T and Intel syntax |
+| `1` to `9`, `A` to `Z` | Follow the branch with that label |
+| `A` | Assemble an x86 instruction, if no branch has the label `A` |
+| `F6`, `Ctrl-F6` | Find references to the cursor, go to the next one |
+| `G`, `Ctrl-G` | Follow the pointer under the cursor |
+| `F12`, `:`, `;` | List names, name the cursor, comment |
+| `Alt-=` | Calculator |
 
-The `h/j/k/l` movement keys and architecture/view shortcuts apply while viewing.
-Printable characters are input while editing. At the unsaved-edits prompt,
+At the unsaved-edits prompt,
 `s` saves, `d` discards pending changes, and Escape returns to editing.
 Within the executable browser, Tab changes the table, F3 edits the selected
-import, Enter jumps to its bytes, and Escape returns to the underlying view.
+field, Enter jumps to its bytes, and Escape returns to the underlying view.
 Within search, Tab switches hex/text input, Ctrl-U clears, Enter searches, and
 Escape cancels. Patterns contain at most 512 bytes; `??` matches any byte. Searches start at the cursor
 and do not wrap; repeats move in the selected direction. Search also sees pending
