@@ -444,6 +444,8 @@ void hex_edit_cancel(void) {
     global_cfg.editing = 0;
     global_cfg.edit_ascii = 0;
     global_cfg.edit_nibble = 0;
+    global_cfg.edit_from_disasm = 0;
+    global_cfg.asm_prompt = 0;
     refresh_metadata();
     editor_set_status_message("Edit closed; showing current file contents");
 }

@@ -19,6 +19,7 @@
 #define BOOKMARK_COUNT      8
 #define BOOKMARK_MODE_COUNT 3
 #define CALC_INPUT_MAX      256
+#define ASM_INPUT_MAX       256
 #define BLOCK_OPS_INPUT_MAX 256
 #define STRINGS_FILTER_MAX  256
 #define STRINGS_MIN_LENGTH_DEFAULT 4
@@ -132,7 +133,13 @@ typedef struct editorConfig {
     int               editing;
     int               edit_ascii;
     int               edit_nibble;
+    int               edit_from_disasm;
     int               edit_exit_prompt;
+    int               asm_prompt;
+    int               asm_choose_variant;
+    size_t            asm_input_length;
+    char              asm_input[ASM_INPUT_MAX];
+    size_t            asm_variant_choice;
     int               goto_prompt;
     int               rebase_prompt;
     size_t            goto_length;

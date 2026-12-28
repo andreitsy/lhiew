@@ -57,6 +57,7 @@ same edits.
 | Bytes of a record: `Enter` in the browser | `hex --offset` with the record's offset |
 | Edit an import or PE header field: `F3` in the browser | `edit-import`, `patch` |
 | Edit bytes and save: `F3`, `Tab`, `F9` | `patch --hex`, `patch --text` |
+| Inline x86/AVX assembler: `A` or `F3`, `Tab` in Disassembler mode (`F4` variants) | `patch --asm` (with `--arch`, `--base`) |
 | Block PutBlk: `F2` | `extract --offset --count --output` |
 | Block fill: `Alt-F2` | `fill --hex`, `fill --text`, `fill --nop`, `fill --random` |
 | Transform bytes with Crypt VM or XOR | `crypt --program`, `crypt --script`, `crypt --xor` |
@@ -141,12 +142,18 @@ file size, and first save the original as `FILE.backup`, keeping a backup that i
 already there. `--dry-run` makes the same checks and prints the same rows, but
 writes neither the file nor a backup.
 
-Each `--hex` or `--text` writes at the current position and moves past its bytes,
-as typing does; `--offset` moves that position. All of them are checked before
-the first is written:
+Each `--hex`, `--text`, or `--asm` writes at the current position and moves past
+its bytes, as typing does; `--offset` moves that position. `--asm` assembles an
+Intel-syntax x86-16/32/64 or AVX instruction for the active `--arch` (or detected
+x86 mode) at the current local/runtime address (respecting `--base`), supporting
+hex-by-default literals, decimal `t` suffixes, string immediates, constant
+arithmetic, and `jmps`/`jmpf`/`callf`. All patches are checked before the first
+is written:
 
 ```sh
 lhiew patch a.out --offset 0x10 --hex "90 90" --text ABC --offset 0x40 --hex ff
+lhiew patch exit.elf --offset entry --asm "mov eax, 60t" --asm "mov edi, 7" --asm "syscall"
+lhiew patch raw.bin --arch x86-64 --offset 0x0 --asm "vpxor ymm0, ymm1, ymm2" --dry-run
 ```
 
 `edit-import` takes the `offset` that `imports` lists. A `--name` must be as long as

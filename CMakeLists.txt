@@ -41,7 +41,7 @@ endif()
 # --- Zydis submodule ---
 option(ZYDIS_BUILD_TOOLS "" OFF)
 option(ZYDIS_BUILD_EXAMPLES "" OFF)
-set(ZYDIS_FEATURE_ENCODER OFF CACHE BOOL "LHiew only decodes instructions" FORCE)
+set(ZYDIS_FEATURE_ENCODER ON CACHE BOOL "LHiew encodes and decodes x86 instructions" FORCE)
 option(ZYDIS_BUILD_DOXYGEN "" OFF)
 add_subdirectory(deps/zydis)
 
@@ -100,6 +100,7 @@ add_library(lhiew_core STATIC
     src/input.c
     src/render.c
     src/disassembler.c
+    src/assembler.c
     src/architecture.c
     src/binary.c
     src/archive.c
@@ -143,7 +144,7 @@ function(lhiew_add_test name)
 endfunction()
 
 foreach(module append_buffer types terminal editor bookmarks macros addressing analysis config file_buffer file_backup hex_edit
-        block block_ops color_markers render input disassembler binary_fixtures architectures binary archive search strings wildcard calc crypt names plugin xlat
+        block block_ops color_markers render input disassembler assembler binary_fixtures architectures binary archive search strings wildcard calc crypt names plugin xlat
         executable_pe executable_ne executable_linear executable_nlm executable_elf)
     lhiew_add_test(${module})
 endforeach()

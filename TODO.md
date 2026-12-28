@@ -94,16 +94,8 @@ Block marking is LHiew's largest workflow prerequisite: it gates block export/im
 - [x] **x86 Intel syntax support & disassembly display toggles**
   - *Done:* Added `intel_syntax` toggle (`i` in Disassembler mode, `--syntax intel|att` in `lhiew disasm`), forced instruction resynchronization at `cur_byte` (`/`), `PackNops` / `PackInt3` collapsing of consecutive `nop` (`0x90`) / `int3` (`0xCC`) runs, and `Ctrl-F7` `FindOtherByte` (`search_find_other_byte`) skipping identical filler bytes in the active search direction.
   - *Remaining:* 1-byte/instruction data-step toggle (`Alt-F9`) and `$` to copy the current offset/address to the clipboard.
-- [ ] **Inline x86-16/32/64 & AVX assembler (`F3` in Disassembler mode)**
-  - *Gap:* `ZYDIS_FEATURE_ENCODER` is disabled in `CMakeLists.txt`, and LHiew has no assembly parser.
-  - *Requirement:* Enable `ZYDIS_FEATURE_ENCODER` and implement an assembly instruction parser and expression evaluator for inline code patching (plus `lhiew patch --asm "..."`):
-    - Default hexadecimal literals with `t` suffix for decimal (`mov al, 10t`).
-    - Immediate string constants (`mov eax, "sign"`).
-    - Constant arithmetic expressions (`[123+23-46h]`).
-    - Bookmark local-address references `$1`..`$8` (Hiew 8.70) and symbolic branch targets.
-    - Hiew convenience mnemonics: `jmps` (`jmp short`), `jmpf` (`jmp far`), `callf` (`call far`).
-    - **Encoding variant chooser (`F4`):** Toggle between picking the shortest valid encoding automatically and choosing from all valid encodings (e.g., 1-to-9-byte `nop` forms).
-    - Concise error reporting (`invalid command`, `syntax error`, `invalid operand`, `missing/invalid size`).
+- [x] **Inline x86-16/32/64 & AVX assembler (`F3` in Disassembler mode)**
+  - *Done:* Enabled `ZYDIS_FEATURE_ENCODER` and implemented Intel-syntax x86-16/32/64 & AVX assembler (`include/lhiew/assembler.h`, `src/assembler.c`) with hex-by-default literals, decimal `t` suffix, little-endian string immediates (`"sign"`), constant arithmetic expressions (`[123+23-46h]`), `$1`..`$8` Disassembler bookmark and symbolic address resolution, Hiew `jmps`/`jmpf`/`callf` mnemonics, PC-relative branch/call displacement calculation, `F4` shortest-vs-variant chooser (including 1-to-9-byte `ZydisEncoderNopFill` NOP forms, short/near branches, and VEX/EVEX/direction variants), interactive Disassembler prompt (`A` or `F3` + `Tab`) staging via `hex_edit_begin()` + `hex_edit_patch()`, and `lhiew patch --asm`.
 
 ---
 

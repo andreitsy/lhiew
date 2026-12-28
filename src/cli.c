@@ -4,6 +4,7 @@
 #include "lhiew/analysis.h"
 #include "lhiew/append_buffer.h"
 #include "lhiew/architecture.h"
+#include "lhiew/assembler.h"
 #include "lhiew/block_ops.h"
 #include "lhiew/calc.h"
 #include "lhiew/config.h"
@@ -44,7 +45,7 @@ enum { CLI_OK = 0, CLI_NO_MATCH = 1, CLI_ERROR = 2 };
 
 typedef enum cliArgument {
     OPT_OFFSET = 0, OPT_AROUND, OPT_COUNT, OPT_ARCH, OPT_BASE, OPT_SYNTAX, OPT_WIDTH, OPT_HEX, OPT_TEXT,
-    OPT_REPLACE_HEX, OPT_REPLACE_TEXT, OPT_IGNORE_CASE,
+    OPT_ASM, OPT_REPLACE_HEX, OPT_REPLACE_TEXT, OPT_IGNORE_CASE,
     OPT_BACKWARD, OPT_NAME, OPT_ORDINAL, OPT_EXPR, OPT_PROGRAM, OPT_SCRIPT, OPT_XOR,
     OPT_OUTPUT, OPT_DEST_OFFSET, OPT_EXTRACT_OFFSET, OPT_NOP, OPT_RANDOM,
     OPT_MIN_LEN, OPT_FILTER, OPT_UTF16, OPT_MODULE, OPT_PATTERN,
@@ -68,6 +69,7 @@ static const cliOption option_table[OPT_LIMIT] = {
     [OPT_WIDTH] = {"--width", "N", "Terminal width in columns, or unit width (1, 2, 4, 8) for crypt"},
     [OPT_HEX] = {"--hex", "BYTES", "Hex byte pairs (or ?? wildcard in search/replace)"},
     [OPT_TEXT] = {"--text", "TEXT", "The bytes of TEXT, without escape sequences"},
+    [OPT_ASM] = {"--asm", "INSN", "Assemble an x86-16/32/64 or AVX instruction at offset"},
     [OPT_REPLACE_HEX] = {"--replace-hex", "BYTES", "Replacement hex byte pairs (equal length to pattern)"},
     [OPT_REPLACE_TEXT] = {"--replace-text", "TEXT", "Replacement literal text (equal length to pattern)"},
     [OPT_IGNORE_CASE] = {"--ignore-case", NULL, "Match ASCII letters case-insensitively"},
@@ -595,21 +597,45 @@ static size_t collect_patches(const cliOptions *options, hexPatch *patches, uint
         if (argument == OPT_OFFSET && !go_to(value))
             return 0;
         positioned |= argument == OPT_OFFSET;
-        if (argument != OPT_HEX && argument != OPT_TEXT)
+        if (argument != OPT_HEX && argument != OPT_TEXT && argument != OPT_ASM)
             continue;
-        size_t typed = strlen(value), length = typed;
-        if (argument == OPT_TEXT)
-            memcpy(bytes, value, typed);
-        else if (!editor_parse_hex(value, typed, bytes, typed / 2, &length))
-            length = 0;
-        if (!length) {
-            report(argument == OPT_TEXT ? "--text '%s' is empty"
-                                        : "--hex '%s' is not complete byte pairs", value);
+        if (!positioned) {
+            report("patch needs --offset before --hex, --text or --asm");
             return 0;
         }
-        if (!positioned) {
-            report("patch needs --offset before --hex or --text");
-            return 0;
+        size_t typed = strlen(value), length = typed;
+        if (argument == OPT_ASM) {
+            if (global_cfg.architecture != ARCH_X86) {
+                report("--asm requires an x86 architecture (current: %s)",
+                       architecture_current_name());
+                return 0;
+            }
+            uint64_t runtime_addr = (uint64_t)global_cfg.cur_byte;
+            (void)addressing_offset_to_local(global_cfg.cur_byte, &runtime_addr);
+            assemblerContext ctx = {
+                .mode = global_cfg.disassembler_mode,
+                .runtime_address = runtime_addr,
+                .resolve_bookmark = NULL,
+                .resolve_symbol = NULL,
+                .user = NULL,
+            };
+            char err[ASSEMBLER_ERROR_MAX] = {0};
+            if (!assembler_encode(&ctx, value, bytes, ASSEMBLER_MAX_BYTES, &length,
+                                  err, sizeof(err))) {
+                report("--asm '%s': %s", value, err);
+                return 0;
+            }
+        } else if (argument == OPT_TEXT) {
+            memcpy(bytes, value, typed);
+            if (!length) {
+                report("--text '%s' is empty", value);
+                return 0;
+            }
+        } else {
+            if (!editor_parse_hex(value, typed, bytes, typed / 2, &length) || !length) {
+                report("--hex '%s' is not complete byte pairs", value);
+                return 0;
+            }
         }
         if (length > global_cfg.num_bytes - global_cfg.cur_byte) {
             report("the patch at 0x%zx ends at 0x%zx, past the end of the file at 0x%zx",
@@ -621,7 +647,7 @@ static size_t collect_patches(const cliOptions *options, hexPatch *patches, uint
         global_cfg.cur_byte += length;
     }
     if (!count)
-        report("patch needs --hex or --text");
+        report("patch needs --hex or --text (or --asm)");
     return count;
 }
 
@@ -630,8 +656,12 @@ static int run_patch(const cliOptions *options) {
     size_t arguments = 0, characters = 0;
     while (options->arguments[arguments])
         characters += strlen(options->arguments[arguments++]);
-    hexPatch *patches = calloc(arguments, sizeof(*patches));
-    uint8_t *bytes = malloc(characters);
+    size_t asm_reserve = arguments <= SIZE_MAX / ASSEMBLER_MAX_BYTES
+        ? arguments * ASSEMBLER_MAX_BYTES : SIZE_MAX;
+    size_t buf_size = characters <= SIZE_MAX - asm_reserve
+        ? characters + asm_reserve : 0;
+    hexPatch *patches = calloc(arguments ? arguments : 1, sizeof(*patches));
+    uint8_t *bytes = buf_size ? malloc(buf_size) : NULL;
     int status = CLI_ERROR;
     if (!patches || !bytes) {
         report("not enough memory");
@@ -1339,8 +1369,9 @@ static const cliCommand commands[] = {
      "List PE resources or extract one with --extract-offset and --output"},
     {"exceptions", run_exceptions, HEX_MODE, BIT(OPT_FILTER) | BIT(OPT_JSON), 0,
      "List PE exception handler records (.pdata RUNTIME_FUNCTION)"},
-    {"patch", run_patch, HEX_MODE, EDITING | BIT(OPT_HEX) | BIT(OPT_TEXT), 0,
-     "Overwrite bytes; repeat --offset, --hex and --text to write more"},
+    {"patch", run_patch, HEX_MODE,
+     EDITING | BIT(OPT_HEX) | BIT(OPT_TEXT) | BIT(OPT_ASM) | BIT(OPT_ARCH) | BIT(OPT_BASE), 0,
+     "Overwrite bytes; repeat --offset, --hex, --text and --asm to write more"},
     {"edit-import", run_edit_import, HEX_MODE, EDITING | BIT(OPT_NAME) | BIT(OPT_ORDINAL), 0,
      "Rename or renumber the import that 'imports' lists at --offset"},
     {"calc", run_calc, HEX_MODE, BIT(OPT_EXPR) | BIT(OPT_OFFSET) | BIT(OPT_JSON), 0,

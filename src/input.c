@@ -3,6 +3,7 @@
 #include "lhiew/addressing.h"
 #include "lhiew/analysis.h"
 #include "lhiew/architecture.h"
+#include "lhiew/assembler.h"
 #include "lhiew/block.h"
 #include "lhiew/block_ops.h"
 #include "lhiew/bookmarks.h"
@@ -307,6 +308,7 @@ static void quit_editor(void) {
 static void leave_editor(int quit) {
     global_cfg.goto_prompt = 0;
     global_cfg.rebase_prompt = 0;
+    global_cfg.asm_prompt = 0;
     global_cfg.calc_prompt = 0;
     global_cfg.color_picker = 0;
     global_cfg.block_ops_prompt = 0;
@@ -539,7 +541,16 @@ static void edit_keypress(int key) {
         case ALT_EQUALS:
             calc_open_prompt();
             return;
+        case F3_KEY:
+            if (global_cfg.architecture == ARCH_X86 &&
+                (global_cfg.edit_from_disasm || global_cfg.mode == DISASSEMBLER_MODE))
+                assembler_open_prompt();
+            return;
         case '\t':
+            if (global_cfg.edit_from_disasm || global_cfg.mode == DISASSEMBLER_MODE) {
+                assembler_open_prompt();
+                return;
+            }
             global_cfg.edit_ascii = !global_cfg.edit_ascii;
             global_cfg.edit_nibble = 0;
             global_cfg.statusmsg[0] = '\0';
@@ -690,6 +701,10 @@ static void dispatch_key_internal(int c, int from_macro) {
         analysis_refer_keypress(c);
         return;
     }
+    if (global_cfg.asm_prompt) {
+        assembler_keypress(c);
+        return;
+    }
     if (global_cfg.editing) {
         edit_keypress(c);
         return;
@@ -750,15 +765,18 @@ static void dispatch_key_internal(int c, int from_macro) {
                 global_cfg.text_col_offset += TEXT_HSCROLL_STEP;
             }
             break;
-        case F3_KEY:
+        case F3_KEY: {
+            int from_disasm = (global_cfg.mode == DISASSEMBLER_MODE);
             if (hex_edit_begin()) {
                 global_cfg.edit_ascii = 0;
                 global_cfg.edit_nibble = 0;
+                global_cfg.edit_from_disasm = from_disasm;
                 if (global_cfg.cur_byte == global_cfg.num_bytes && global_cfg.num_bytes)
                     global_cfg.cur_byte--;
                 editor_change_mode(HEX_MODE);
             }
             break;
+        }
         case F5_KEY:
         case 'g':
             open_goto_prompt();
@@ -943,8 +961,10 @@ static void dispatch_key_internal(int c, int from_macro) {
         default:
             if (global_cfg.mode == DISASSEMBLER_MODE &&
                 ((c >= '1' && c <= '9') ||
-                 (c >= 'A' && c <= 'Z' && c != 'N')))
-                disassembler_jump_follow((char)c);
+                 (c >= 'A' && c <= 'Z' && c != 'N'))) {
+                if (!disassembler_jump_follow((char)c) && c == 'A')
+                    assembler_open_prompt();
+            }
             break;
     }
 }

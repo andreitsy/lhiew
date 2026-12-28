@@ -452,6 +452,94 @@ class EditingTests(CliTestCase):
         self.run_cli("patch", path, "--offset", "0", "--hex", "aa")
         self.assertEqual(Path(f"{path}.backup").read_bytes(), data)
 
+    def test_patch_asm_elf_and_raw_modes(self):
+        # Copy ELF fixture and patch entry instructions with --asm, respecting --dry-run, --json, .backup.
+        elf_copy = self.file(ELF.read_bytes(), "exit.elf")
+        original_elf = elf_copy.read_bytes()
+        preview = self.json(
+            "patch", elf_copy, "--offset", "entry",
+            "--asm", "mov eax, 60t", "--asm", "mov edi, 7", "--asm", "syscall",
+            "--dry-run")
+        self.assert_untouched(elf_copy, original_elf)
+        self.assertEqual((preview["changed"], preview["saved"]), (1, False))
+        self.assertEqual([r["bytes"] for r in preview["after"]],
+                         ["b83c000000", "bf07000000", "0f05"])
+
+        saved = self.json(
+            "patch", elf_copy, "--offset", "entry",
+            "--asm", "mov eax, 60t", "--asm", "mov edi, 7", "--asm", "syscall")
+        self.assertEqual((saved["changed"], saved["saved"]), (1, True))
+        self.assertEqual(Path(f"{elf_copy}.backup").read_bytes(), original_elf)
+        dis = self.json("disasm", elf_copy, "--syntax", "intel")["rows"]
+        self.assertEqual([r["text"] for r in dis], ["mov eax, 0x3C", "mov edi, 0x07", "syscall"])
+
+        # PC-relative branch at ELF runtime address 0x400078 -> 0x400082 (eb 08).
+        jmp_res = self.json("patch", elf_copy, "--offset", "0x78", "--asm", "jmp 0x400082")
+        self.assertEqual(jmp_res["after"][0]["bytes"], "eb08")
+
+        # Raw file with --arch x86-64 (AVX), x86-32 (string immediate), x86-16 (arithmetic expr), and --base.
+        raw = self.file(bytes(64), "asm_raw.bin")
+        avx = self.json("patch", raw, "--arch", "x86-64", "--offset", "0x0",
+                        "--asm", "vpxor ymm0, ymm1, ymm2")
+        self.assertEqual(avx["after"][0]["bytes"], "c5f5efc2")
+        self.json("patch", raw, "--arch", "x86-32", "--offset", "0x10",
+                  "--asm", 'mov eax, "sign"')
+        self.assertEqual(raw.read_bytes()[0x10:0x15], b"\xb8sign")
+        self.json("patch", raw, "--arch", "x86-16", "--offset", "0x20",
+                  "--asm", "mov bx, [123+23-46h]")
+        self.assertEqual(raw.read_bytes()[0x20:0x24], b"\x8b\x1e\x00\x01")
+        rebased = self.json("patch", raw, "--arch", "x86-64", "--base", "0x8000",
+                            "--offset", "0x30", "--asm", "jmps 0x8038")
+        self.assertEqual(rebased["after"][0]["bytes"], "eb06")
+
+        # Error cases leave target untouched and create no backup.
+        untouched = self.file(bytes(16), "asm_err.bin")
+        for args, needle in (
+            (("--asm", "nop"), "needs --offset"),
+            (("--offset", "0", "--arch", "arm-le", "--asm", "nop"), "requires an x86 architecture"),
+            (("--offset", "0", "--asm", "bogusop eax"), "invalid command"),
+            (("--offset", "0", "--asm", "mov [eax], 1"), "missing/invalid size"),
+            (("--offset", "0xf", "--asm", "mov eax, 1"), "past the end of the file"),
+        ):
+            with self.subTest(args=args):
+                self.assertIn(needle, self.error("patch", untouched, *args))
+                self.assertEqual(untouched.read_bytes(), bytes(16))
+                self.assertFalse(Path(f"{untouched}.backup").exists())
+
+    def test_interactive_inline_assembler_in_disasm_mode(self):
+        # F3 + Tab in Disassembler mode opens inline assembler; F4 selects 3-byte NOP; F9 saves.
+        data = b"\x90" * 16
+        path = self.file(data, "interactive_asm.bin")
+        with Viewer(self.binary, path, 80, 24) as viewer:
+            viewer.expect_mode("text", 0, len(data))
+            viewer.press(b"mm")
+            viewer.expect_mode("asm", 0, len(data))
+            viewer.press(F3 + b"\t")
+            viewer.expect(lambda frame: "Assemble x86-" in frame.lines[0], "assembler prompt")
+            viewer.press(b"nop\x1bOS\x1b[B\x1b[B")
+            viewer.expect(lambda frame: any("0f 1f 00" in line for line in frame.lines),
+                          "3-byte NOP variant preview")
+            viewer.press(b"\r")
+            viewer.expect(lambda frame: "Assembled 3 bytes" in frame.lines[-1], "staged 3 bytes")
+            viewer.press(F9)
+            viewer.expect(lambda frame: frame.lines[-1].startswith("Saved 3 bytes"), "saved edit")
+            viewer.quit()
+        self.assertEqual(path.read_bytes()[:4], b"\x0f\x1f\x00\x90")
+        self.assertEqual(Path(f"{path}.backup").read_bytes(), data)
+
+        # Direct 'A' shortcut in Disassembler mode stages instruction and stays in Disasm view.
+        path2 = self.file(b"\xcc" * 16, "interactive_asm_a.bin")
+        with Viewer(self.binary, path2, 80, 24) as viewer:
+            viewer.expect_mode("text", 0, 16)
+            viewer.press(b"mmA")
+            viewer.expect(lambda frame: "Assemble x86-" in frame.lines[0], "assembler prompt via A")
+            viewer.press(b"mov eax, 10t\r")
+            viewer.expect(lambda frame: "Assembled 5 bytes" in frame.lines[-1], "staged mov")
+            viewer.press(F9)
+            viewer.expect(lambda frame: frame.lines[-1].startswith("Saved 5 bytes"), "saved mov")
+            viewer.quit()
+        self.assertEqual(path2.read_bytes()[:6], b"\xb8\x0a\x00\x00\x00\xcc")
+
     def test_patch_shows_rows_before_and_after(self):
         path = self.file(bytes(32))
         shown = self.lines("patch", path, "--offset", "0x1", "--hex", "41" * 17, "--dry-run")

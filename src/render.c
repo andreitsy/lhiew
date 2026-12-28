@@ -3,6 +3,7 @@
 #include "lhiew/addressing.h"
 #include "lhiew/analysis.h"
 #include "lhiew/architecture.h"
+#include "lhiew/assembler.h"
 #include "lhiew/block.h"
 #include "lhiew/block_ops.h"
 #include "lhiew/bookmarks.h"
@@ -521,7 +522,9 @@ void editor_draw_status_bar(append_buffer *ab) {
     char mode[48], status[192];
     int compact = width < 64;
     if (global_cfg.editing) {
-        snprintf(mode, sizeof(mode), "EDIT %s%s", global_cfg.edit_ascii ? "ASCII" : "HEX",
+        const char *pane = global_cfg.mode == DISASSEMBLER_MODE ? "ASM"
+            : global_cfg.edit_ascii ? "ASCII" : "HEX";
+        snprintf(mode, sizeof(mode), "EDIT %s%s", pane,
                  hex_edit_dirty_count() ? "*" : "");
     } else if (global_cfg.mode == DISASSEMBLER_MODE && global_cfg.architecture != ARCH_X86) {
         snprintf(mode, sizeof(mode), "ASM %s", architecture_current_name());
@@ -638,6 +641,8 @@ void editor_draw_message_bar(append_buffer *ab) {
             : "Enter apply | Ctrl-F5 *0 at cursor | Esc cancel";
     } else if (global_cfg.search_prompt && expired) {
         message = search_prompt_message();
+    } else if (global_cfg.asm_prompt && expired) {
+        message = assembler_prompt_message();
     } else if (global_cfg.calc_prompt && expired) {
         message = calc_prompt_message();
     } else if (global_cfg.block_ops_prompt && expired) {
@@ -661,8 +666,13 @@ void editor_draw_message_bar(append_buffer *ab) {
         message = color_picker_message();
     } else if (expired) {
         if (global_cfg.editing) {
-            message = global_cfg.screencols < 40 ? "F9 save Tab Esc exit"
-                : "F9 save | Tab HEX/ASCII | F5 goto | F7 find | Esc/F10 exit | ^Q quit";
+            if (global_cfg.edit_from_disasm || global_cfg.mode == DISASSEMBLER_MODE) {
+                message = global_cfg.screencols < 40 ? "F9 save Tab asm Esc exit"
+                    : "F9 save | Tab assemble | F5 goto | F7 find | Esc/F10 exit | ^Q quit";
+            } else {
+                message = global_cfg.screencols < 40 ? "F9 save Tab Esc exit"
+                    : "F9 save | Tab HEX/ASCII | F5 goto | F7 find | Esc/F10 exit | ^Q quit";
+            }
         } else if (global_cfg.screencols < 40) {
             message = "^Q quit m F3 edit g goto s find";
         } else if (global_cfg.screencols < 72) {
@@ -739,6 +749,8 @@ void editor_draw_screen(append_buffer *ab) {
         draw_edit_prompt(ab);
     } else if (global_cfg.search_prompt) {
         search_draw_prompt(ab);
+    } else if (global_cfg.asm_prompt) {
+        assembler_draw_prompt(ab);
     } else if (global_cfg.calc_prompt) {
         calc_draw_prompt(ab);
     } else if (global_cfg.block_ops_prompt) {
@@ -778,7 +790,8 @@ void editor_draw_screen(append_buffer *ab) {
     editor_draw_status_bar(ab);
     editor_draw_message_bar(ab);
     if (!global_cfg.edit_exit_prompt && (global_cfg.goto_prompt || global_cfg.rebase_prompt ||
-        global_cfg.search_prompt || global_cfg.calc_prompt || global_cfg.block_ops_prompt ||
+        global_cfg.search_prompt || global_cfg.asm_prompt || global_cfg.calc_prompt ||
+        global_cfg.block_ops_prompt ||
         global_cfg.names_prompt ||
         (global_cfg.macro_manager && global_cfg.macro_prompt) ||
         (global_cfg.executable_browser && global_cfg.executable_prompt) ||
@@ -786,6 +799,7 @@ void editor_draw_screen(append_buffer *ab) {
         size_t length = (global_cfg.goto_prompt || global_cfg.rebase_prompt)
             ? global_cfg.goto_length
             : global_cfg.search_prompt ? global_cfg.search_input_length
+            : global_cfg.asm_prompt ? global_cfg.asm_input_length
             : global_cfg.calc_prompt ? global_cfg.calc_input_length
             : global_cfg.block_ops_prompt ? global_cfg.block_ops_input_length
             : global_cfg.names_prompt
@@ -803,7 +817,8 @@ void editor_draw_screen(append_buffer *ab) {
                 global_cfg.plugin_menu || global_cfg.refer_browser) &&
                !global_cfg.edit_exit_prompt) {
         append_position(ab, 1, 1);
-    } else if (global_cfg.editing && edit_view_valid && !global_cfg.edit_exit_prompt &&
+    } else if (global_cfg.editing && global_cfg.mode == HEX_MODE &&
+               edit_view_valid && !global_cfg.edit_exit_prompt &&
                global_cfg.cur_byte < global_cfg.num_bytes) {
         size_t col = global_cfg.edit_ascii
             ? editor_offset_width() + 5 + 3 * global_cfg.cur_screencols + global_cfg.cx
