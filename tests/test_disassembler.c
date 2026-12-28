@@ -1375,6 +1375,445 @@ static void test_operand_names_elf64_symtab_and_rebase(void) {
     unlink(elf_path);
 }
 
+static void test_indirect_branch_rip_relative_x86_64(void) {
+    uint8_t elf[0x600] = {0};
+    memcpy(elf, "\x7f" "ELF\2\1\1", 7);
+    put16_le_d(elf + 16, 2);                    /* ET_EXEC */
+    put16_le_d(elf + 18, 62);                   /* EM_X86_64 */
+    put32_le_d(elf + 20, 1);
+    put64_le_d(elf + 24, 0x401000);             /* e_entry */
+    put64_le_d(elf + 32, 0x40);                 /* e_phoff */
+    put64_le_d(elf + 40, 0x400);                /* e_shoff */
+    put16_le_d(elf + 52, 64);
+    put16_le_d(elf + 54, 56);
+    put16_le_d(elf + 56, 1);
+    put16_le_d(elf + 58, 64);
+    put16_le_d(elf + 60, 4);
+
+    /* PT_LOAD: off 0x100, vaddr 0x401000, size 0x100 */
+    uint8_t *ph = elf + 0x40;
+    put32_le_d(ph + 0, 1);
+    put32_le_d(ph + 4, 7);                      /* PF_R | PF_W | PF_X */
+    put64_le_d(ph + 8, 0x100);
+    put64_le_d(ph + 16, 0x401000);
+    put64_le_d(ph + 32, 0x100);
+    put64_le_d(ph + 40, 0x100);
+
+    /* .text at 0x100 (VA 0x401000):
+       0x401000 (off 0x100): FF 15 7A 00 00 00  call [rip + 0x7a] -> slot 0x401080 -> 0x401040 (helper)
+       0x401006 (off 0x106): FF 25 7C 00 00 00  jmp  [rip + 0x7c] -> slot 0x401088 -> 0x401044 (unnamed)
+       0x40100c (off 0x10c): FF 15 7E 00 00 00  call [rip + 0x7e] -> slot 0x401090 -> 0 (NULL)
+       0x401012 (off 0x112): FF 15 80 00 00 00  call [rip + 0x80] -> slot 0x401098 -> 0xdeadbeef (unmapped)
+       0x401040 (off 0x140): C3 ret
+       0x401044 (off 0x144): C3 ret */
+    const uint8_t code[] = {
+        0xff, 0x15, 0x7a, 0x00, 0x00, 0x00,
+        0xff, 0x25, 0x7c, 0x00, 0x00, 0x00,
+        0xff, 0x15, 0x7e, 0x00, 0x00, 0x00,
+        0xff, 0x15, 0x80, 0x00, 0x00, 0x00,
+    };
+    memcpy(elf + 0x100, code, sizeof(code));
+    elf[0x140] = 0xc3;
+    elf[0x144] = 0xc3;
+    put64_le_d(elf + 0x180, 0x401040);
+    put64_le_d(elf + 0x188, 0x401044);
+    put64_le_d(elf + 0x190, 0);
+    put64_le_d(elf + 0x198, 0xdeadbeef);
+
+    /* .symtab at 0x200, .strtab at 0x280 */
+    uint8_t *sym1 = elf + 0x200 + 24;
+    put32_le_d(sym1 + 0, 1);
+    sym1[4] = (1 << 4) | 2;                     /* STB_GLOBAL | STT_FUNC */
+    put16_le_d(sym1 + 6, 1);
+    put64_le_d(sym1 + 8, 0x401040);
+    strcpy((char *)(elf + 0x281), "helper");
+
+    uint8_t *sh1 = elf + 0x400 + 64;
+    put32_le_d(sh1 + 4, 1);
+    put64_le_d(sh1 + 8, 6);
+    put64_le_d(sh1 + 16, 0x401000);
+    put64_le_d(sh1 + 24, 0x100);
+    put64_le_d(sh1 + 32, 0x100);
+
+    uint8_t *sh2 = elf + 0x400 + 128;
+    put32_le_d(sh2 + 4, 2);
+    put64_le_d(sh2 + 24, 0x200);
+    put64_le_d(sh2 + 32, 48);
+    put32_le_d(sh2 + 40, 3);
+    put64_le_d(sh2 + 56, 24);
+
+    uint8_t *sh3 = elf + 0x400 + 192;
+    put32_le_d(sh3 + 4, 3);
+    put64_le_d(sh3 + 24, 0x280);
+    put64_le_d(sh3 + 32, 0x40);
+
+    TEST_PATH(elf_path);
+    test_path(elf_path, "indirect64.elf");
+    FILE *fp = fopen(elf_path, "wb");
+    ASSERT(fp != NULL);
+    ASSERT_EQ(fwrite(elf, 1, sizeof(elf), fp), sizeof(elf));
+    fclose(fp);
+
+    RESET_GLOBAL_CFG();
+    init_editor(12, 120);
+    ASSERT(open_file(elf_path));
+    global_cfg.mode = DISASSEMBLER_MODE;
+    global_cfg.cur_byte = 0x100;
+    ASSERT_EQ(disassemble_block(0x100), EXIT_SUCCESS);
+
+    const disassemblerRow *r0 = &global_cfg.disassembler_buffer[0];
+    ASSERT(r0->has_branch_target && r0->branch_is_indirect && r0->branch_is_call);
+    ASSERT_EQ(r0->branch_target, (size_t)0x140);
+    ASSERT_EQ(r0->branch_target_addr, UINT64_C(0x401040));
+    ASSERT_EQ(r0->jump_key, '1');
+    ASSERT(disassembler_operand_name(r0) == NULL);          /* The pointer has no name. */
+    ASSERT_STR_EQ(disassembler_indirect_target_name(r0), "helper");
+
+    append_buffer ab = ABUF_INIT;
+    draw_instruction(&ab, r0, 0x100);
+    ASSERT(strstr(ab.buffer, "-> 0x401040 <helper>") != NULL);
+    ASSERT(strstr(ab.buffer, "[1]") != NULL);
+    free_append_buffer(&ab);
+
+    const disassemblerRow *r1 = &global_cfg.disassembler_buffer[1];
+    ASSERT(r1->has_branch_target && r1->branch_is_indirect && !r1->branch_is_call);
+    ASSERT_EQ(r1->branch_target, (size_t)0x144);
+    ASSERT_EQ(r1->branch_target_addr, UINT64_C(0x401044));
+    ASSERT_EQ(r1->jump_key, '2');
+    ASSERT(disassembler_operand_name(r1) == NULL);
+    ASSERT(disassembler_indirect_target_name(r1) == NULL);
+
+    draw_instruction(&ab, r1, NO_CURSOR);
+    ASSERT(strstr(ab.buffer, "-> 0x401044") != NULL);
+    free_append_buffer(&ab);
+
+    /* NULL and unmapped slots must not get branch targets or jump keys. */
+    ASSERT(!global_cfg.disassembler_buffer[2].has_branch_target);
+    ASSERT(!global_cfg.disassembler_buffer[2].branch_is_indirect);
+    ASSERT_EQ(global_cfg.disassembler_buffer[2].jump_key, '\0');
+    ASSERT(!global_cfg.disassembler_buffer[3].has_branch_target);
+    ASSERT(!global_cfg.disassembler_buffer[3].branch_is_indirect);
+    ASSERT_EQ(global_cfg.disassembler_buffer[3].jump_key, '\0');
+
+    /* Following jump key '1' jumps to 0x140 and jump back returns to 0x100. */
+    ASSERT(disassembler_jump_follow('1'));
+    ASSERT_EQ(global_cfg.cur_byte, (size_t)0x140);
+    ASSERT(disassembler_jump_back());
+    ASSERT_EQ(global_cfg.cur_byte, (size_t)0x100);
+
+    fclose(global_cfg.fp);
+    global_cfg.fp = NULL;
+    free(global_cfg.filename);
+    global_cfg.filename = NULL;
+    teardown();
+    unlink(elf_path);
+}
+
+static void test_indirect_branch_x86_32_absolute_and_guards(void) {
+    uint8_t elf[0x400] = {0};
+    memcpy(elf, "\x7f" "ELF\1\1\1", 7);
+    put16_le_d(elf + 16, 2);                    /* ET_EXEC */
+    put16_le_d(elf + 18, 3);                    /* EM_386 */
+    put32_le_d(elf + 20, 1);
+    put32_le_d(elf + 24, 0x00401000);           /* e_entry */
+    put32_le_d(elf + 28, 52);                   /* e_phoff */
+    put16_le_d(elf + 40, 52);
+    put16_le_d(elf + 42, 32);
+    put16_le_d(elf + 44, 1);
+
+    /* PT_LOAD: off 0x100, vaddr 0x00401000, size 0x100 */
+    put32_le_d(elf + 52 + 0, 1);
+    put32_le_d(elf + 52 + 4, 0x100);
+    put32_le_d(elf + 52 + 8, 0x00401000);
+    put32_le_d(elf + 52 + 12, 0x00401000);
+    put32_le_d(elf + 52 + 16, 0x100);
+    put32_le_d(elf + 52 + 20, 0x100);
+    put32_le_d(elf + 52 + 24, 7);
+
+    /* Code at off 0x100 (VA 0x00401000):
+       0: FF 15 80 10 40 00     call dword ptr [0x00401080] -> 0x00401040 (near)
+       1: FF 25 84 10 40 00     jmp  dword ptr [0x00401084] -> 0x00401044 (near)
+       2: FF 1D 80 10 40 00     call far fword ptr [0x00401080] (far -> ignored)
+       3: 66 FF 1D 80 10 40 00  call far dword ptr [0x00401080] (m16:16 far -> ignored)
+       4: 64 FF 15 80 10 40 00  call dword ptr fs:[0x00401080] (FS segment -> ignored) */
+    const uint8_t code[] = {
+        0xff, 0x15, 0x80, 0x10, 0x40, 0x00,
+        0xff, 0x25, 0x84, 0x10, 0x40, 0x00,
+        0xff, 0x1d, 0x80, 0x10, 0x40, 0x00,
+        0x66, 0xff, 0x1d, 0x80, 0x10, 0x40, 0x00,
+        0x64, 0xff, 0x15, 0x80, 0x10, 0x40, 0x00,
+    };
+    memcpy(elf + 0x100, code, sizeof(code));
+    elf[0x140] = 0xc3;
+    elf[0x144] = 0xc3;
+    put32_le_d(elf + 0x180, 0x00401040);
+    put32_le_d(elf + 0x184, 0x00401044);
+
+    setup_with_bytes(elf, sizeof(elf));
+    architecture_detect_file();
+    ASSERT_EQ(disassemble_block(0x100), EXIT_SUCCESS);
+
+    ASSERT(global_cfg.disassembler_buffer[0].has_branch_target);
+    ASSERT(global_cfg.disassembler_buffer[0].branch_is_indirect);
+    ASSERT(global_cfg.disassembler_buffer[0].branch_is_call);
+    ASSERT_EQ(global_cfg.disassembler_buffer[0].branch_target, (size_t)0x140);
+    ASSERT_EQ(global_cfg.disassembler_buffer[0].jump_key, '1');
+
+    ASSERT(global_cfg.disassembler_buffer[1].has_branch_target);
+    ASSERT(global_cfg.disassembler_buffer[1].branch_is_indirect);
+    ASSERT(!global_cfg.disassembler_buffer[1].branch_is_call);
+    ASSERT_EQ(global_cfg.disassembler_buffer[1].branch_target, (size_t)0x144);
+    ASSERT_EQ(global_cfg.disassembler_buffer[1].jump_key, '2');
+
+    /* Far calls and FS-segmented calls must never be dereferenced. */
+    ASSERT(!global_cfg.disassembler_buffer[2].has_branch_target);
+    ASSERT(!global_cfg.disassembler_buffer[3].has_branch_target);
+    ASSERT(!global_cfg.disassembler_buffer[4].has_branch_target);
+
+    /* Rebasing keeps indirect resolution working and shifts branch_target_addr. */
+    global_cfg.has_rebase = 1;
+    global_cfg.rebase_delta = 0x100000;
+    disassembler_clear_cache();
+    ASSERT_EQ(disassemble_block(0x100), EXIT_SUCCESS);
+    ASSERT(global_cfg.disassembler_buffer[0].has_branch_target);
+    ASSERT_EQ(global_cfg.disassembler_buffer[0].branch_target, (size_t)0x140);
+    ASSERT_EQ(global_cfg.disassembler_buffer[0].branch_target_addr, UINT64_C(0x00501040));
+    teardown();
+}
+
+static void test_indirect_branch_raw_file_and_pie_null_slot(void) {
+    /* Raw x86-32 file with pointer slot at 0x20 -> 0x30 and NULL slot at 0x24 -> 0. */
+    uint8_t raw[0x40];
+    memset(raw, 0x90, sizeof(raw));
+    const uint8_t code[] = {
+        0xff, 0x15, 0x20, 0x00, 0x00, 0x00,     /* call [0x20] -> 0x30 */
+        0xff, 0x15, 0x24, 0x00, 0x00, 0x00,     /* call [0x24] -> NULL */
+    };
+    memcpy(raw, code, sizeof(code));
+    put32_le_d(raw + 0x20, 0x30);
+    put32_le_d(raw + 0x24, 0);
+    raw[0x30] = 0xc3;
+
+    setup_with_bytes(raw, sizeof(raw));
+    global_cfg.disassembler_mode = MODE_LONG_COMPAT_32;
+    ASSERT_EQ(disassemble_block(0), EXIT_SUCCESS);
+    ASSERT(global_cfg.disassembler_buffer[0].has_branch_target);
+    ASSERT(global_cfg.disassembler_buffer[0].branch_is_indirect);
+    ASSERT_EQ(global_cfg.disassembler_buffer[0].branch_target, (size_t)0x30);
+    ASSERT_EQ(global_cfg.disassembler_buffer[0].jump_key, '1');
+    ASSERT(!global_cfg.disassembler_buffer[1].has_branch_target);
+    teardown();
+
+    /* Rebased raw file: pointers in raw code already include the base. */
+    const uint8_t rebased_code[] = { 0xff, 0x15, 0x20, 0x00, 0x01, 0x00 }; /* call [0x10020] */
+    memcpy(raw, rebased_code, sizeof(rebased_code));
+    put32_le_d(raw + 0x20, 0x10030);
+    setup_with_bytes(raw, sizeof(raw));
+    global_cfg.disassembler_mode = MODE_LONG_COMPAT_32;
+    global_cfg.has_rebase = 1;
+    global_cfg.rebase_delta = 0x10000;
+    ASSERT_EQ(disassemble_block(0), EXIT_SUCCESS);
+    ASSERT(global_cfg.disassembler_buffer[0].has_branch_target);
+    ASSERT_EQ(global_cfg.disassembler_buffer[0].branch_target, (size_t)0x30);
+    ASSERT_EQ(global_cfg.disassembler_buffer[0].branch_target_addr, UINT64_C(0x10030));
+    teardown();
+
+    /* ELF64 PIE (ET_DYN mapped at vaddr 0): NULL GOT slot must not point to offset 0! */
+    uint8_t pie[0x200] = {0};
+    memcpy(pie, "\x7f" "ELF\2\1\1", 7);
+    put16_le_d(pie + 16, 3);                    /* ET_DYN */
+    put16_le_d(pie + 18, 62);                   /* EM_X86_64 */
+    put32_le_d(pie + 20, 1);
+    put64_le_d(pie + 24, 0x100);                /* e_entry */
+    put64_le_d(pie + 32, 0x40);                 /* e_phoff */
+    put16_le_d(pie + 52, 64);
+    put16_le_d(pie + 54, 56);
+    put16_le_d(pie + 56, 1);
+    put32_le_d(pie + 0x40 + 0, 1);              /* PT_LOAD vaddr=0 off=0 size=0x200 */
+    put32_le_d(pie + 0x40 + 4, 7);
+    put64_le_d(pie + 0x40 + 32, 0x200);
+    put64_le_d(pie + 0x40 + 40, 0x200);
+    /* 0x100: call [rip+0x7a] -> slot 0x180 (NULL)
+       0x106: call [rip+0x7c] -> slot 0x188 (0x140) */
+    const uint8_t pie_code[] = {
+        0xff, 0x15, 0x7a, 0x00, 0x00, 0x00,
+        0xff, 0x15, 0x7c, 0x00, 0x00, 0x00,
+    };
+    memcpy(pie + 0x100, pie_code, sizeof(pie_code));
+    pie[0x140] = 0xc3;
+    put64_le_d(pie + 0x180, 0);
+    put64_le_d(pie + 0x188, 0x140);
+
+    setup_with_bytes(pie, sizeof(pie));
+    architecture_detect_file();
+    ASSERT_EQ(disassemble_block(0x100), EXIT_SUCCESS);
+    const disassemblerRow *pie_null = NULL, *pie_valid = NULL;
+    for (size_t i = 0; i < global_cfg.screenrows; ++i) {
+        if (global_cfg.disassembler_buffer[i].start_byte == 0x100)
+            pie_null = &global_cfg.disassembler_buffer[i];
+        else if (global_cfg.disassembler_buffer[i].start_byte == 0x106)
+            pie_valid = &global_cfg.disassembler_buffer[i];
+    }
+    ASSERT(pie_null != NULL && pie_valid != NULL);
+    ASSERT(!pie_null->has_branch_target);
+    ASSERT(pie_valid->has_branch_target);
+    ASSERT(pie_valid->branch_is_indirect);
+    ASSERT_EQ(pie_valid->branch_target, (size_t)0x140);
+    ASSERT_EQ(pie_valid->jump_key, '1');
+    teardown();
+
+    /* Mach-O 64 MH_OBJECT: placeholder call [rip+0] must not be dereferenced. */
+    uint8_t macho[0x200] = {0};
+    put32_le_d(macho + 0, 0xfeedfacfu);         /* MH_MAGIC_64 */
+    put32_le_d(macho + 4, 0x01000007u);         /* CPU_TYPE_X86_64 */
+    put32_le_d(macho + 12, 1u);                 /* MH_OBJECT */
+    put32_le_d(macho + 16, 1u);                 /* ncmds = 1 */
+    put32_le_d(macho + 20, 72u + 80u);          /* sizeofcmds */
+    /* LC_SEGMENT_64 (0x19), 1 section (__TEXT,__text at off 0x100, addr 0, size 0x40) */
+    put32_le_d(macho + 32, 0x19u);
+    put32_le_d(macho + 36, 72u + 80u);
+    put64_le_d(macho + 32 + 24, 0);             /* vmaddr */
+    put64_le_d(macho + 32 + 32, 0x40);          /* vmsize */
+    put64_le_d(macho + 32 + 40, 0x100);         /* fileoff */
+    put64_le_d(macho + 32 + 48, 0x40);          /* filesize */
+    put32_le_d(macho + 32 + 64, 1u);            /* nsects */
+    memcpy(macho + 32 + 72, "__text", 6);
+    memcpy(macho + 32 + 72 + 16, "__TEXT", 6);
+    put64_le_d(macho + 32 + 72 + 32, 0);        /* addr */
+    put64_le_d(macho + 32 + 72 + 40, 0x40);     /* size */
+    put32_le_d(macho + 32 + 72 + 48, 0x100);    /* offset */
+    put32_le_d(macho + 32 + 72 + 64, 0x80000400u); /* S_ATTR_PURE_INSTRUCTIONS */
+    /* At off 0x100: call [rip + 0x10] -> slot at off 0x116 holding 0x20 (mapped!) */
+    const uint8_t obj_call[] = { 0xff, 0x15, 0x10, 0x00, 0x00, 0x00 };
+    memcpy(macho + 0x100, obj_call, sizeof(obj_call));
+    put64_le_d(macho + 0x116, 0x20);
+    setup_with_bytes(macho, sizeof(macho));
+    architecture_detect_file();
+    ASSERT_EQ(disassemble_block(0x100), EXIT_SUCCESS);
+    ASSERT(!global_cfg.disassembler_buffer[0].has_branch_target);
+    ASSERT(!global_cfg.disassembler_buffer[0].branch_is_indirect);
+    ASSERT(!global_cfg.disassembler_buffer[0].has_mem_target);
+    teardown();
+}
+
+/* Until a PE file is loaded, its import slots hold the RVAs of names. With a low image base
+   such an RVA, here 0x2080, can be taken for an address inside the file. */
+static void test_import_slots_give_no_branch_target(void) {
+    uint8_t pe[0x800];
+    build_test_pe32(pe, sizeof(pe));
+    put32_le_d(pe + 0x98 + 28, 0x1000);                 /* ImageBase */
+    const uint8_t code[] = {
+        0xff, 0x15, 0x00, 0x30, 0x00, 0x00,             /* call [0x3000], the import slot */
+        0xff, 0x15, 0x08, 0x30, 0x00, 0x00,             /* call [0x3008], a pointer */
+    };
+    memcpy(pe + 0x200, code, sizeof(code));
+    put32_le_d(pe + 0x408, 0x2010);
+    for (int rebased = 0; rebased < 2; ++rebased) {
+        ASSERT(open_pe(pe, sizeof(pe), 120));
+        if (rebased) {
+            global_cfg.has_rebase = 1;
+            global_cfg.rebase_delta = 0x500000;
+            disassembler_clear_cache();
+            ASSERT_EQ(disassemble_block(0x200), EXIT_SUCCESS);
+        }
+        const disassemblerRow *rows = global_cfg.disassembler_buffer;
+        ASSERT(!rebased || rows[0].address == 0x502000);
+        ASSERT(!rows[0].has_branch_target && !rows[0].jump_key);
+        ASSERT(disassembler_operand_name(&rows[0]) != NULL);
+        ASSERT(rows[1].has_branch_target && rows[1].branch_is_indirect);
+        ASSERT_EQ(rows[1].branch_target, (size_t)0x210);
+        close_pe();
+    }
+}
+
+/* A row shows the whole target address or none of it, always the key, and a comment before
+   names. The instruction itself comes first in a narrow window. */
+static void test_indirect_branch_row_keeps_comment_and_key(void) {
+    static const char text[] = "call *0x00000020", address[] = " -> 0x30";
+    static const char note[] = " ; map the shared section";
+    uint8_t raw[0x40] = {0xff, 0x15, 0x20};
+    raw[0x20] = 0x30;
+    append_buffer ab = ABUF_INIT;
+    for (int names = 0; names < 4; ++names) {
+        for (size_t columns = 24; columns <= 200; ++columns) {
+            setup_with_bytes(raw, sizeof(raw));
+            global_cfg.screencols = columns;
+            global_cfg.disassembler_mode = MODE_LONG_COMPAT_32;
+            ASSERT_EQ(disassemble_block(0), EXIT_SUCCESS);
+            if (names & 1)
+                ASSERT(names_set_symbol(0x20, "pointer_to_the_function"));
+            if (names & 2)
+                ASSERT(names_set_symbol(0x30, "function_that_maps"));
+            ASSERT(names_set_comment(0, note + 3));
+            draw_instruction(&ab, &global_cfg.disassembler_buffer[0], 0);
+            ASSERT(ab.len <= columns + 32);             /* The escapes of the cursor row. */
+            append_to_buffer(&ab, "", 1);
+            ASSERT(strstr(ab.buffer, " [1]") != NULL);
+            const char *start = strstr(ab.buffer, text), *arrow = strstr(ab.buffer, " ->");
+            size_t cells = columns - 10 - (columns >= 10 + 56 ? 32 : 0) - 4;
+            size_t used = sizeof(text) - 1 + sizeof(address) - 1;
+            if (cells > sizeof(text) - 1)
+                ASSERT(start != NULL);
+            ASSERT_EQ(arrow != NULL, cells >= used);
+            if (arrow)
+                ASSERT(!strncmp(arrow, address, sizeof(address) - 1));
+            if (cells >= used + sizeof(note) - 1)
+                ASSERT(strstr(ab.buffer, note) != NULL);
+            else if (cells > used + 4)
+                ASSERT(strstr(ab.buffer, " ; ") != NULL);
+            if (columns == 200) {
+                ASSERT_EQ(strstr(ab.buffer, " <pointer_to_the_function> -> 0x30") != NULL, names & 1);
+                ASSERT_EQ(strstr(ab.buffer, " -> 0x30 <function_that_maps>") != NULL, names >> 1);
+            }
+            free_append_buffer(&ab);
+            names_clear();
+            teardown();
+        }
+    }
+}
+
+static void test_indirect_branch_pending_hex_edit(void) {
+    uint8_t raw[0x40];
+    memset(raw, 0x90, sizeof(raw));
+    const uint8_t code[] = { 0xff, 0x15, 0x20, 0x00, 0x00, 0x00 }; /* call [0x20] */
+    memcpy(raw, code, sizeof(code));
+    put32_le_d(raw + 0x20, 0x30);
+    raw[0x30] = 0xc3;
+    raw[0x34] = 0xc3;
+
+    TEST_PATH(raw_path);
+    test_path(raw_path, "indirect_edit.bin");
+    FILE *fp = fopen(raw_path, "wb");
+    ASSERT(fp != NULL);
+    ASSERT_EQ(fwrite(raw, 1, sizeof(raw), fp), sizeof(raw));
+    fclose(fp);
+
+    RESET_GLOBAL_CFG();
+    init_editor(10, 80);
+    ASSERT(open_file(raw_path));
+    global_cfg.disassembler_mode = MODE_LONG_COMPAT_32;
+    ASSERT_EQ(disassemble_block(0), EXIT_SUCCESS);
+    ASSERT_EQ(global_cfg.disassembler_buffer[0].branch_target, (size_t)0x30);
+
+    /* Stage a pending hex edit changing the pointer from 0x30 to 0x34. */
+    ASSERT(hex_edit_preview());
+    ASSERT(hex_edit_set_byte(0x20, 0x34));
+    ASSERT_EQ(disassemble_block(0), EXIT_SUCCESS);
+    ASSERT_EQ(global_cfg.disassembler_buffer[0].branch_target, (size_t)0x34);
+    ASSERT_EQ(global_cfg.disassembler_buffer[0].branch_target_addr, UINT64_C(0x34));
+
+    hex_edit_cancel();
+    ASSERT_EQ(disassemble_block(0), EXIT_SUCCESS);
+    ASSERT_EQ(global_cfg.disassembler_buffer[0].branch_target, (size_t)0x30);
+
+    fclose(global_cfg.fp);
+    global_cfg.fp = NULL;
+    free(global_cfg.filename);
+    global_cfg.filename = NULL;
+    teardown();
+    unlink(raw_path);
+}
+
 int main(void) {
     printf("test_disassembler:\n");
     RUN_TEST(test_disassemble_nops);
@@ -1414,5 +1853,11 @@ int main(void) {
     RUN_TEST(test_long_operand_name_leaves_room_for_the_jump_key);
     RUN_TEST(test_operand_names_pe64_rip_relative_import);
     RUN_TEST(test_operand_names_elf64_symtab_and_rebase);
+    RUN_TEST(test_indirect_branch_rip_relative_x86_64);
+    RUN_TEST(test_indirect_branch_x86_32_absolute_and_guards);
+    RUN_TEST(test_indirect_branch_raw_file_and_pie_null_slot);
+    RUN_TEST(test_import_slots_give_no_branch_target);
+    RUN_TEST(test_indirect_branch_row_keeps_comment_and_key);
+    RUN_TEST(test_indirect_branch_pending_hex_edit);
     TEST_REPORT();
 }

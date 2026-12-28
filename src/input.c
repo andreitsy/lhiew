@@ -354,6 +354,34 @@ static void architecture_menu_keypress(int key) {
     }
 }
 
+static void view_menu_apply(size_t mode) {
+    global_cfg.view_menu = 0;
+    /* Choosing the assembly view again must not jump to the entry point. */
+    if (mode != (size_t)global_cfg.mode)
+        editor_change_mode((editorMode)mode);
+}
+
+static void view_menu_keypress(int key) {
+    global_cfg.view_choice = editor_menu_choice(global_cfg.view_choice, EDITOR_MODE_COUNT, key);
+    switch (key) {
+        case '\x1b':
+            global_cfg.view_menu = 0;
+            return;
+        case '\r':
+        case '\n':
+            view_menu_apply(global_cfg.view_choice);
+            return;
+        case F4_KEY:
+            view_menu_apply(((size_t)global_cfg.mode + 1) % EDITOR_MODE_COUNT);
+            return;
+        case '1':
+        case '2':
+        case '3':
+            view_menu_apply((size_t)(key - '1'));
+            return;
+    }
+}
+
 /* Ctrl-Z returns to the shell; a resize while stopped is picked up on resume. */
 static void suspend_editor(void) {
     terminal_suspend();
@@ -940,6 +968,10 @@ static void dispatch_key_internal(int c, int from_macro) {
         architecture_menu_keypress(c);
         return;
     }
+    if (global_cfg.view_menu) {
+        view_menu_keypress(c);
+        return;
+    }
     if (global_cfg.color_picker) {
         color_picker_keypress(c);
         return;
@@ -1129,7 +1161,11 @@ static void dispatch_key_internal(int c, int from_macro) {
             editor_change_mode(global_cfg.mode == 0 ? DISASSEMBLER_MODE : global_cfg.mode - 1);
             break;
         case 'm':
-            editor_change_mode((global_cfg.mode + 1) % 3);
+            editor_change_mode((global_cfg.mode + 1) % EDITOR_MODE_COUNT);
+            break;
+        case F4_KEY:
+            global_cfg.view_menu = 1;
+            global_cfg.view_choice = (size_t)global_cfg.mode;
             break;
         case SHIFT_F1:
         case 'a':

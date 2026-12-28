@@ -21,8 +21,6 @@ the user's side. For what LHiew already does, see [README.md](README.md),
 
 ## Blocks
 
-- [ ] **Print to the clipboard.** Let the `Shift-F4` prompt send the rows of
-  `block_ops_export_formatted` to `clipboard_copy`, up to a size limit.
 - [ ] **Insert while reading and moving.** `Ins` sets `insert_mode`, but only copying a
   block uses it. Reading a file into the block has to rebuild the file, as
   `block_ops_insert_zeros` does, instead of staging an overwrite.
@@ -39,7 +37,6 @@ the user's side. For what LHiew already does, see [README.md](README.md),
 
 ## Navigation
 
-- [ ] **View-mode menu.** `F4` picks the view from a list.
 - [ ] **32-bit builds.** Offsets are `size_t`, so a 32-bit build refuses files of 4 GiB and
   more. Using `uint64_t` for file offsets would lift that.
 
@@ -62,8 +59,6 @@ the user's side. For what LHiew already does, see [README.md](README.md),
 
 ## Code view
 
-- [ ] **Indirect branches.** Read the pointer behind `call [address]`, and label the branch
-  if the pointer maps into the file. The disassembler needs reads through `file_source`.
 - [ ] **Virtual-address display.** Let `Alt-F1` switch the gutter between file offsets and
   `addressing_offset_to_local`. AGENTS.md now says that the gutter stays a file offset.
 
@@ -108,7 +103,6 @@ the user's side. For what LHiew already does, see [README.md](README.md),
 
 ## Suggested order
 
-1. Indirect branches: the most missed when patching a program.
-2. Text settings on keys and searches in other encodings.
-3. Replace and Crypt in the viewer, which only need prompts.
-4. Several open files, which the navigator, file history and multi-file search wait for.
+1. Text settings on keys and searches in other encodings.
+2. Replace and Crypt in the viewer, which only need prompts.
+3. Several open files, which the navigator, file history and multi-file search wait for.

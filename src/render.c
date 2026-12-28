@@ -214,13 +214,36 @@ void draw_row_hex(size_t y, append_buffer *ab) {
 /* Cells that a long comment leaves for the name of an operand. */
 #define OPERAND_NAME_CELLS_MIN 16
 
-/* Draw an instruction with its label, operand name, jump tag and comment, any of which
-   can be missing. The tag is the key that follows the branch, so it always shows; the
+/* Fewer cells than this do not show enough of a name. */
+#define SHORT_NAME_CELLS_MIN 8
+
+/* The cells of " <name>" in room, or zero if it has to be left out. */
+static size_t name_cells(const char *name, size_t room) {
+    size_t full = name ? strnlen(name, 255) + 3 : 0;
+    if (full <= room)
+        return full;
+    return room < SHORT_NAME_CELLS_MIN ? 0 : room;
+}
+
+static size_t append_name(char *line, size_t length, const char *name, size_t cells) {
+    if (!cells)
+        return length;
+    char text[256 + 4];
+    snprintf(text, sizeof(text), " <%.255s>", name);
+    if (cells < strlen(text))
+        memcpy(text + cells - 2, "~>", 2);
+    memcpy(line + length, text, cells);
+    return length + cells;
+}
+
+/* Draw an instruction with its label, operand name, target, jump tag and comment, any of
+   which can be missing. The tag is the key that follows the branch, so it always shows; a
    name, which can be very long, gives way to it and to the comment. */
 static void append_instruction(append_buffer *ab, const disassemblerRow *row,
-                               const char *label, const char *operand, const char *tag,
+                               const char *label, const char *operand,
+                               const char *target_name, const char *tag,
                                const char *comment, size_t available) {
-    char line[NAMES_INPUT_MAX + DISASSEMBLED_BUFFER_SIZE + 256 + 16];
+    char line[NAMES_INPUT_MAX + DISASSEMBLED_BUFFER_SIZE + 32 + 2 * 260];
     char note[NAMES_INPUT_MAX + 8];
     size_t tag_length = strlen(tag);
     if (available <= tag_length + 1)
@@ -231,24 +254,31 @@ static void append_instruction(append_buffer *ab, const disassemblerRow *row,
     printed = snprintf(line, sizeof(line), "%.*s%s%.*s", NAMES_INPUT_MAX, label ? label : "",
                        label ? ": " : "", DISASSEMBLED_BUFFER_SIZE, row->diss_str);
     size_t length = printed > 0 ? (size_t)printed : 0;
-    if (operand) {
-        char name[256 + 4];
-        printed = snprintf(name, sizeof(name), " <%.255s>", operand);
-        size_t name_length = printed > 0 ? (size_t)printed : 0;
-        size_t others = length + note_length;
-        size_t room = width > others ? width - others : 0;
+    size_t left = width > length ? width - length : 0;
+    char target[32];
+    size_t target_length = 0;
+    if (row->has_branch_target && row->branch_is_indirect) {
+        printed = snprintf(target, sizeof(target), " -> 0x%" PRIx64, row->branch_target_addr);
+        /* Part of an address would be a wrong one. */
+        if (printed > 0 && (size_t)printed <= left)
+            target_length = (size_t)printed;
+    }
+    left -= target_length;
+    size_t room = left > note_length ? left - note_length : 0;
+    if (target_length) {
+        /* The address already says where the branch goes, so names get only what is left. */
+        size_t target_cells = name_cells(target_name, room);
+        length = append_name(line, length, operand, name_cells(operand, room - target_cells));
+        memcpy(line + length, target, target_length);
+        length = append_name(line, length + target_length, target_name, target_cells);
+    } else {
         if (room < OPERAND_NAME_CELLS_MIN)
             room = OPERAND_NAME_CELLS_MIN;
-        if (name_length > room) {
-            memcpy(name + room - 2, "~>", 2);
-            name_length = room;
-        }
-        memcpy(line + length, name, name_length);
-        length += name_length;
+        length = append_name(line, length, operand, name_cells(operand, room));
     }
     append_clipped(ab, line, length, width, 1);
     append_to_buffer(ab, tag, tag_length);
-    if (length < width)
+    if (note_length && length < width)
         append_clipped(ab, note, note_length, width - length, 1);
 }
 
@@ -302,7 +332,8 @@ void draw_instruction(append_buffer *ab, const disassemblerRow *row, size_t curs
     if (viewer && row->has_branch_target && row->jump_key)
         snprintf(tag, sizeof(tag), " [%c]", row->jump_key);
     append_instruction(ab, row, viewer ? names_get_symbol(row->start_byte) : NULL,
-                       disassembler_operand_name(row), tag,
+                       disassembler_operand_name(row),
+                       disassembler_indirect_target_name(row), tag,
                        viewer ? names_get_comment(row->start_byte) : NULL, available);
     if (styled)
         append_to_buffer(ab, "\x1b[m", 3);
@@ -352,25 +383,20 @@ void editor_draw_rows(append_buffer *ab) {
     }
 }
 
-static void draw_architecture_menu(append_buffer *ab) {
-    size_t count = architecture_profile_count();
-    size_t visible = global_cfg.screenrows > 1 ? global_cfg.screenrows - 1 : 1;
-    size_t choice = global_cfg.architecture_choice;
+/* Draw a menu that editor_menu_choice() moves through. A star marks the current item. */
+static void draw_choices(append_buffer *ab, const char *title, size_t count, size_t choice,
+                         size_t current, const char *(*name)(size_t index)) {
     if (count && choice >= count)
         choice = count - 1;
+    size_t visible = global_cfg.screenrows > 1 ? global_cfg.screenrows - 1 : 1;
     size_t first = choice / visible * visible;
-    size_t current = architecture_current_profile();
     for (size_t y = 0; y < global_cfg.screenrows; ++y) {
         append_to_buffer(ab, "\x1b[K", 3);
         if (!y) {
-            char title[160];
-            snprintf(title, sizeof(title), "Architecture %zu/%zu%s%s", choice + 1, count,
-                     global_cfg.screencols >= 64 ? " | " : "",
-                     global_cfg.screencols >= 64 ? architecture_detection_label() : "");
             append_clipped(ab, title, strlen(title), global_cfg.screencols, 1);
         } else if (first + y - 1 < count) {
             size_t index = first + y - 1;
-            const architectureProfile *profile = architecture_profile(index);
+            const char *text = name(index);
             char prefix[] = "   ";
             prefix[0] = index == choice ? '>' : ' ';
             prefix[1] = index == current ? '*' : ' ';
@@ -378,13 +404,40 @@ static void draw_architecture_menu(append_buffer *ab) {
                 append_to_buffer(ab, "\x1b[7m", 4);
             size_t prefix_width = global_cfg.screencols < 3 ? global_cfg.screencols : 3;
             append_clipped(ab, prefix, 3, prefix_width, 0);
-            append_clipped(ab, profile->name, strlen(profile->name),
-                           global_cfg.screencols - prefix_width, 1);
+            append_clipped(ab, text, strlen(text), global_cfg.screencols - prefix_width, 1);
             if (index == choice)
                 append_to_buffer(ab, "\x1b[m", 3);
         }
         append_to_buffer(ab, "\r\n", 2);
     }
+}
+
+static const char *architecture_choice_name(size_t index) {
+    return architecture_profile(index)->name;
+}
+
+static void draw_architecture_menu(append_buffer *ab) {
+    size_t count = architecture_profile_count();
+    size_t choice = global_cfg.architecture_choice;
+    char title[160];
+    snprintf(title, sizeof(title), "Architecture %zu/%zu%s%s",
+             choice < count ? choice + 1 : count, count,
+             global_cfg.screencols >= 64 ? " | " : "",
+             global_cfg.screencols >= 64 ? architecture_detection_label() : "");
+    draw_choices(ab, title, count, choice, architecture_current_profile(),
+                 architecture_choice_name);
+}
+
+static const char *view_choice_name(size_t index) {
+    static const char *const names[EDITOR_MODE_COUNT] = {
+        [TEXT_MODE] = "1 Text", [HEX_MODE] = "2 Hex", [DISASSEMBLER_MODE] = "3 Assembly",
+    };
+    return names[index];
+}
+
+static void draw_view_menu(append_buffer *ab) {
+    draw_choices(ab, "View", EDITOR_MODE_COUNT, global_cfg.view_choice,
+                 (size_t)global_cfg.mode, view_choice_name);
 }
 
 void editor_draw_prompt(append_buffer *ab, const char *title, const char *input,
@@ -670,6 +723,9 @@ void editor_draw_message_bar(append_buffer *ab) {
     } else if (global_cfg.architecture_menu) {
         message = global_cfg.screencols < 64 ? "Enter apply | Esc cancel"
             : "Up/Down j/k | PgUp/PgDn | Enter apply | Esc cancel | Ctrl-Q quit";
+    } else if (global_cfg.view_menu) {
+        message = global_cfg.screencols < 48 ? "Enter | F4 next | Esc cancel"
+            : "1-3 or Enter choose | F4 next view | Esc cancel";
     } else if (global_cfg.color_picker && expired) {
         message = color_picker_message();
     } else if (expired) {
@@ -814,6 +870,8 @@ void editor_draw_screen(append_buffer *ab) {
         analysis_refer_draw(ab);
     } else if (global_cfg.architecture_menu) {
         draw_architecture_menu(ab);
+    } else if (global_cfg.view_menu) {
+        draw_view_menu(ab);
     } else if (global_cfg.color_picker) {
         color_picker_draw(ab);
     } else if (global_cfg.editing && !(edit_view_valid = hex_edit_check_file())) {
@@ -873,7 +931,7 @@ void editor_draw_screen(append_buffer *ab) {
             : editor_offset_width() + 3 + 3 * global_cfg.cx + (size_t)global_cfg.edit_nibble;
         append_position(ab, global_cfg.cy - global_cfg.rowoff + 1, col);
         append_to_buffer(ab, "\x1b[?25h", 6);
-    } else if (!global_cfg.architecture_menu && !global_cfg.color_picker &&
+    } else if (!global_cfg.architecture_menu && !global_cfg.view_menu && !global_cfg.color_picker &&
         !global_cfg.edit_exit_prompt &&
         global_cfg.mode == TEXT_MODE &&
         global_cfg.screenrows && global_cfg.screencols) {

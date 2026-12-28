@@ -32,7 +32,7 @@ same edits.
 
 | In the viewer | On the command line |
 |---|---|
-| Text, hex and assembly views: `m`, `Ctrl-M` | `text`, `hex`, `disasm` |
+| Text, hex and assembly views: `m`, `Ctrl-M`, `F4` | `text`, `hex`, `disasm` |
 | Status bar | `info` |
 | Goto: `F5`, `g` | `--offset 0x100`, `--offset .401000`, `--offset 256t`, `--offset +10` |
 | Rebase address: `Ctrl-F5` | `disasm --base 0x8000` or `disasm --base *0x8000` |
@@ -62,6 +62,7 @@ same edits.
 | Inline x86/AVX assembler: `A` or `F3`, `Tab` in Disassembler mode (`F4` variants) | `patch --asm` (with `--arch`, `--base`) |
 | Block PutBlk: `F2` | `extract --offset --count --output` |
 | Formatted block print/export: `Shift-F4` | `print-block --offset --count --output [--mode hex\|disasm]` |
+| Block to the clipboard: `*` as the path in `Shift-F4` | *(interactive only)*; pipe `hex` or `disasm` to `wl-copy` or `xclip` |
 | Block fill: `Alt-F2` | `fill --hex`, `fill --text`, `fill --nop`, `fill --random` |
 | Insert NUL bytes: `Shift-F3` | `insert --offset --count` |
 | Delete block & truncate: `Shift-F2` | `delete --offset --count` |
@@ -102,7 +103,7 @@ there may be no further match from `next_offset` on.
 | Command | Fields |
 |---|---|
 | `info` | `size`, `detected`, `architecture`, `selection`, `entry` or `null`; plus `slices` array (and selected `slice`) for universal Mach-O |
-| `text`, `hex`, `disasm`, `search` | `rows`, each with `offset`, `bytes`, `text` and, for `disasm`, `address` (plus `target_name` when a call/jump target has a resolved import, export or symbol name); `next_offset` |
+| `text`, `hex`, `disasm`, `search` | `rows`, each with `offset`, `bytes`, `text` and, for `disasm`, `address` (plus `target_name` when a call/jump target has a resolved import, export or symbol name, and `target_address`, `target_offset` and `pointer_name` for a branch through a pointer into the file); `next_offset` |
 | `strings` | `rows`, each with `offset`, `length`, `byte_length`, `encoding` (`ascii` or `utf16le`), `text`; `next_offset` |
 | `xrefs` | `target_offset`, `target_address`, `rows` (`offset`, `address`, `kind` `CALL`/`JMP`/`PTR`, `text`), `truncated` |
 | `offtbl` | `offset`, `pointer_size`, `rows` (`offset`, `value`, `mapped`, `target_offset` or `null`, `kind`, `label`), `next_offset` |
@@ -134,6 +135,12 @@ there may be no further match from `next_offset` on.
 - `address` is the runtime address of the instruction. Branch operands show the
   target's runtime address, or on RISC-V its distance from `address`. A target in
   the same section is at file offset `offset + target - address`.
+- `target_address` and `target_offset` are where an x86 near `call` or `jmp` through
+  `[rip+disp]` or `[addr]` goes, by the pointer stored in the file. `target_name` then
+  names that target and `pointer_name` the pointer, if they have names. They are missing
+  if the pointer is null or leads out of the file, and where the file does not hold the
+  final pointer: import slots, object files, NetWare modules, `fs`, `gs` and 16-bit code.
+  The name of an import slot is in `target_name`.
 - `target_name` in an ELF object file is the symbol that the linker will put into the
   operand. It is missing if the operand refers to a place near a symbol, or if the
   relocations could not all be read. In a Mach-O object file, only names that you add

@@ -18,7 +18,6 @@ Last audited on 2026-12-28.
 
 Marking, coloring, writing, reading, filling, copying, moving and deleting blocks work as in Hiew. These do not:
 
-- **Print to the clipboard** — `Shift-F4` can print the block there. LHiew's `Shift-F4` writes to a file only.
 - **Insert mode** — `Ins` makes copy, move and read insert the block. In LHiew it affects `Shift-F5` only; `Ctrl-F2` always overwrites and stops at the end of the file.
 - **Blocks from other files** — with nothing marked, Hiew uses the last file in its history that has a marked block. LHiew's `Ctrl-F2` asks for a path, offset and length.
 - **Transcoding** *(6.03)* — the write-block dialog has a `Table` (As Is, Windows-1251, Koi-8) that converts the encoding on the way.
@@ -27,10 +26,6 @@ Marking, coloring, writing, reading, filling, copying, moving and deleting block
 
 - **NOP without marking** — while editing code, `Alt-F2` replaces the current instruction. LHiew's `Alt-F2` fills with NOPs too, but needs a marked block.
 - **Timestamp control** — `Esc` leaves without updating the file timestamp, `F10` updates it. LHiew does not manage timestamps.
-
-## Navigation
-
-- **View-mode menu** — `F4` picks hex, code or text from a menu. LHiew only cycles with `m` / `Ctrl-M`.
 
 ## Search
 
@@ -43,7 +38,6 @@ Marking, coloring, writing, reading, filling, copying, moving and deleting block
 
 ## Code view
 
-- **Indirect branches** — Hiew also labels calls and jumps through a pointer, such as `call [12345678]`, when the pointer holds a valid address. LHiew labels direct branches only, on x86, ARM, Thumb, AArch64 and RISC-V.
 - **Virtual-address display** — `Alt-F1` switches the offsets on screen between file and virtual addresses. LHiew's gutter and cursor stay on file offsets, also after `Ctrl-F5`; the calculator shows the cursor's address, and `lhiew disasm --json` shows each instruction's.
 
 ## Executables
@@ -80,10 +74,10 @@ Marking, coloring, writing, reading, filling, copying, moving and deleting block
 The three [workflow scenarios](https://lock.cmpxchg8b.com/hiew.html) show what is left:
 
 - **Exploring an unknown format** works, including names and comments on the fields and the block export.
-- **Patching an executable** works, including the assembler, comments, and import/export/symbol names on call and jump operands. Indirect branches still do not get one-touch jump labels.
+- **Patching an executable** works, including the assembler, comments, import/export/symbol names on call and jump operands, and one-touch jump labels on indirect calls and jumps through mapped pointers.
 - **Repairing a damaged file** has the pieces it needs: a macro can run `Shift-F2` to delete bytes.
 
-Indirect branches therefore come first.
+Text view keys and searches in other encodings therefore come next.
 
 This is a record of gaps, not a plan to reproduce DOS-era behavior, file
 formats or editing constraints.
