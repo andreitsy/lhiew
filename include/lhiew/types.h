@@ -216,6 +216,17 @@ typedef struct editorConfig {
     int               device_write_confirmed;
     int               refer_browser;
     size_t            refer_choice;
+    int               help_viewer;
+    size_t            help_section;
+    size_t            help_line;
+    size_t            help_scroll;
+    size_t            help_link_index;
+    int               mouse_enabled;
+    int               last_mouse_button;
+    int               last_mouse_release;
+    size_t            last_mouse_col;
+    size_t            last_mouse_row;
+    int               clipboard_external;
     size_t            last_break_offset;
     int               has_last_break;
     int               intel_syntax;

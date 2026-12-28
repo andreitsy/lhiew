@@ -48,6 +48,7 @@ static const keyNameEntry special_key_table[] = {
     {PAGE_DOWN,    "PgDn"},
     {INS_KEY,      "Ins"},
     {DEL_KEY,      "Del"},
+    {F1_KEY,       "F1"},
     {SHIFT_F1,     "Shift-F1"},
     {ALT_F1,       "Alt-F1"},
     {F2_KEY,       "F2"},
@@ -116,6 +117,7 @@ static const keyNameEntry special_key_table[] = {
     {CTRL_6,       "Ctrl-6"},
     {CTRL_7,       "Ctrl-7"},
     {CTRL_8,       "Ctrl-8"},
+    {SHIFT_TAB,    "Shift-Tab"},
 };
 
 void macros_reset(void) {

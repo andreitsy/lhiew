@@ -2,6 +2,7 @@
 #include "lhiew/addressing.h"
 #include "lhiew/architecture.h"
 #include "lhiew/binary.h"
+#include "lhiew/clipboard.h"
 #include "lhiew/editor.h"
 #include "lhiew/file_buffer.h"
 #include "lhiew/input.h"
@@ -40,15 +41,13 @@ static int iequals(const char *text, size_t length, const char *literal) {
 }
 
 static int parse_u64_hex(const char *text, size_t length, uint64_t *value) {
-    if (length > 1 && text[0] == '0' && (text[1] == 'x' || text[1] == 'X')) {
-        text += 2;
-        length -= 2;
-    }
-    if (!length)
+    char clean[65];
+    size_t clean_len = clipboard_sanitize_hex_number(text, length, clean, sizeof(clean));
+    if (!clean_len)
         return 0;
     uint64_t result = 0;
-    for (size_t i = 0; i < length; ++i) {
-        int digit = editor_hex_digit((unsigned char)text[i]);
+    for (size_t i = 0; i < clean_len; ++i) {
+        int digit = editor_hex_digit((unsigned char)clean[i]);
         if (digit < 0 || result > (UINT64_MAX - (uint64_t)digit) / 16)
             return 0;
         result = result * 16 + (uint64_t)digit;

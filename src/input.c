@@ -8,6 +8,7 @@
 #include "lhiew/block_ops.h"
 #include "lhiew/bookmarks.h"
 #include "lhiew/calc.h"
+#include "lhiew/clipboard.h"
 #include "lhiew/color_markers.h"
 #include "lhiew/config.h"
 #include "lhiew/device.h"
@@ -15,6 +16,7 @@
 #include "lhiew/editor.h"
 #include "lhiew/executable_browser.h"
 #include "lhiew/file_buffer.h"
+#include "lhiew/help.h"
 #include "lhiew/hex_edit.h"
 #include "lhiew/macros.h"
 #include "lhiew/names.h"
@@ -91,6 +93,23 @@ size_t editor_menu_choice(size_t choice, size_t count, int key) {
     if (choice >= count)
         choice = count - 1;
     size_t page = global_cfg.screenrows > 1 ? global_cfg.screenrows - 1 : 1;
+    if (key == MOUSE_EVENT) {
+        if (global_cfg.last_mouse_release)
+            return choice;
+        int base = global_cfg.last_mouse_button & ~28;
+        if (base == 64)
+            return choice ? choice - 1 : 0;
+        if (base == 65)
+            return choice + (choice < count - 1);
+        if (base == 0 && global_cfg.last_mouse_row >= 2 &&
+            global_cfg.last_mouse_row <= global_cfg.screenrows) {
+            size_t first = (choice / page) * page;
+            size_t clicked = first + (global_cfg.last_mouse_row - 2);
+            if (clicked < count)
+                return clicked;
+        }
+        return choice;
+    }
     switch (key) {
         case ARROW_UP: case 'k':
             return choice ? choice - 1 : 0;
@@ -306,6 +325,126 @@ static void quit_editor(void) {
     exit(0);
 }
 
+static void handle_view_mouse(void) {
+    if (global_cfg.window_too_small || global_cfg.last_mouse_release)
+        return;
+    int base = global_cfg.last_mouse_button & ~28;
+    if (base == 64) {
+        editor_move_cursor(ARROW_UP);
+        return;
+    }
+    if (base == 65) {
+        editor_move_cursor(ARROW_DOWN);
+        return;
+    }
+    if (base != 0 || !global_cfg.num_bytes)
+        return;
+    size_t row = global_cfg.last_mouse_row;
+    size_t col = global_cfg.last_mouse_col;
+    if (!row || !col || row > global_cfg.screenrows || col > global_cfg.screencols)
+        return;
+    size_t y = row - 1;
+    size_t x = col - 1;
+
+    if (global_cfg.mode == TEXT_MODE) {
+        size_t columns = global_cfg.cur_screencols ? global_cfg.cur_screencols : 1;
+        if (y > SIZE_MAX - global_cfg.rowoff)
+            return;
+        size_t file_row = global_cfg.rowoff + y;
+        if (file_row > global_cfg.num_bytes / columns)
+            return;
+        size_t start = file_row * columns;
+        size_t remaining = global_cfg.num_bytes - start;
+        if (!remaining)
+            return;
+        size_t row_len = remaining < columns ? remaining : columns;
+        size_t byte_col = x;
+        if (global_cfg.text_col_offset && byte_col <= SIZE_MAX - global_cfg.text_col_offset)
+            byte_col += global_cfg.text_col_offset;
+        if (byte_col >= row_len)
+            byte_col = row_len - 1;
+        global_cfg.cur_byte = start + byte_col;
+        global_cfg.edit_nibble = 0;
+        switch_mode();
+        return;
+    }
+
+    if (global_cfg.mode == HEX_MODE) {
+        size_t offset_width = editor_offset_width();
+        if (global_cfg.screencols < offset_width + 9)
+            return;
+        size_t columns = (global_cfg.screencols - offset_width - 5) / 4;
+        if (columns > global_cfg.cur_screencols)
+            columns = global_cfg.cur_screencols;
+        if (!columns || y > SIZE_MAX - global_cfg.rowoff)
+            return;
+        size_t file_row = global_cfg.rowoff + y;
+        if (file_row > global_cfg.num_bytes / columns)
+            return;
+        size_t start = file_row * columns;
+        size_t remaining = global_cfg.num_bytes - start;
+        if (!remaining)
+            return;
+        size_t row_len = remaining < columns ? remaining : columns;
+
+        size_t hex_start = offset_width + 2;
+        size_t hex_end = hex_start + 3 * columns;
+        size_t ascii_start = hex_end + 2;
+        size_t ascii_end = ascii_start + columns;
+        size_t j = 0;
+        int clicked_ascii = 0;
+        int clicked_nibble = 0;
+
+        if (x < hex_start) {
+            j = 0;
+        } else if (x < hex_end) {
+            j = (x - hex_start) / 3;
+            clicked_nibble = ((x - hex_start) % 3 == 1) ? 1 : 0;
+        } else if (x >= ascii_start && x < ascii_end) {
+            j = x - ascii_start;
+            clicked_ascii = 1;
+        } else {
+            return;
+        }
+        if (j >= row_len)
+            j = row_len - 1;
+        global_cfg.cur_byte = start + j;
+        if (global_cfg.editing) {
+            global_cfg.edit_ascii = clicked_ascii;
+            global_cfg.edit_nibble = clicked_ascii ? 0 : clicked_nibble;
+        } else {
+            global_cfg.edit_nibble = 0;
+        }
+        switch_mode();
+        return;
+    }
+
+    if (global_cfg.mode == DISASSEMBLER_MODE) {
+        if (!global_cfg.disassembler_buffer)
+            return;
+        if (global_cfg.disassembler_buffer[0].end_byte == 0 &&
+            global_cfg.cur_byte < global_cfg.num_bytes)
+            disassemble_block(global_cfg.cur_byte);
+        const disassemblerRow *ins = &global_cfg.disassembler_buffer[y];
+        if (ins->start_byte >= ins->end_byte || ins->start_byte >= global_cfg.num_bytes)
+            return;
+        size_t target = ins->start_byte;
+        size_t offset_width = editor_offset_width();
+        if (global_cfg.screencols > offset_width + 2) {
+            size_t available = global_cfg.screencols - offset_width - 2;
+            size_t raw_start = offset_width + 2;
+            if (available >= 30 + 2 + 24 && x >= raw_start && x < raw_start + 30) {
+                size_t byte_off = (x - raw_start) / 2;
+                if (byte_off < ins->end_byte - ins->start_byte)
+                    target = ins->start_byte + byte_off;
+            }
+        }
+        global_cfg.cur_byte = target;
+        global_cfg.edit_nibble = 0;
+        switch_mode();
+    }
+}
+
 static void leave_editor(int quit) {
     global_cfg.goto_prompt = 0;
     global_cfg.rebase_prompt = 0;
@@ -315,6 +454,8 @@ static void leave_editor(int quit) {
     global_cfg.block_ops_prompt = 0;
     global_cfg.names_prompt = 0;
     global_cfg.device_write_prompt = 0;
+    if (global_cfg.help_viewer)
+        help_close();
     if (global_cfg.strings_browser)
         strings_browser_close();
     if (global_cfg.names_browser)
@@ -578,6 +719,9 @@ static void edit_keypress(int key) {
         case ARROW_RIGHT:
             editor_move_cursor(key);
             return;
+        case MOUSE_EVENT:
+            handle_view_mouse();
+            return;
     }
     int digit = editor_hex_digit(key);
     if ((global_cfg.edit_ascii && (key < 32 || key >= 127)) ||
@@ -633,6 +777,14 @@ static void dispatch_key_internal(int c, int from_macro) {
         editor_refresh_screen();
     if (!c || global_cfg.window_too_small)
         return;
+    if (global_cfg.help_viewer) {
+        help_keypress(c);
+        return;
+    }
+    if (c == F1_KEY) {
+        help_open();
+        return;
+    }
     /* Ctrl-. toggles macro recording (never recorded itself; ignored in playback). */
     if (c == CTRL_DOT) {
         if (!from_macro) {
@@ -666,7 +818,7 @@ static void dispatch_key_internal(int c, int from_macro) {
         macros_play(slot);
         return;
     }
-    if (!from_macro && macros_is_recording())
+    if (!from_macro && macros_is_recording() && c != MOUSE_EVENT)
         macros_record_key(c);
     if (global_cfg.goto_prompt) {
         goto_keypress(c);
@@ -784,6 +936,12 @@ static void dispatch_key_internal(int c, int from_macro) {
             break;
         case ';':
             names_open_comment_prompt();
+            break;
+        case '$':
+            clipboard_copy_current_offset();
+            break;
+        case MOUSE_EVENT:
+            handle_view_mouse();
             break;
         case ALT_F8:
             xlat_cycle();

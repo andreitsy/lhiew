@@ -15,6 +15,7 @@
 #include "lhiew/executable.h"
 #include "lhiew/executable_browser.h"
 #include "lhiew/file_buffer.h"
+#include "lhiew/help.h"
 #include "lhiew/hex_edit.h"
 #include "lhiew/macros.h"
 #include "lhiew/names.h"
@@ -518,9 +519,42 @@ static void draw_edit_prompt(append_buffer *ab) {
     }
 }
 
+static unsigned int status_file_percentage(size_t cur, size_t total) {
+    if (!total)
+        return 0;
+    if (cur >= total)
+        return 100;
+    if (cur <= SIZE_MAX / 100)
+        return (unsigned int)((cur * 100) / total);
+    size_t step = total / 100;
+    if (!step)
+        return 100;
+    size_t pct = cur / step;
+    return pct > 100 ? 100u : (unsigned int)pct;
+}
+
+static const char *status_container_badge(void) {
+    const binaryInfo *info = architecture_binary_info();
+    if (!info || (info->status != BINARY_DETECTED && info->status != BINARY_UNSUPPORTED))
+        return NULL;
+    switch (info->format) {
+        case BINARY_FORMAT_ELF:       return "ELF";
+        case BINARY_FORMAT_PE:        return "PE";
+        case BINARY_FORMAT_TE:        return "TE";
+        case BINARY_FORMAT_MACHO:
+        case BINARY_FORMAT_MACHO_FAT: return "Mach-O";
+        case BINARY_FORMAT_MZ:        return "MZ";
+        case BINARY_FORMAT_NE:        return "NE";
+        case BINARY_FORMAT_LE:        return "LE";
+        case BINARY_FORMAT_LX:        return "LX";
+        case BINARY_FORMAT_NLM:       return "NLM";
+        default:                      return NULL;
+    }
+}
+
 void editor_draw_status_bar(append_buffer *ab) {
     size_t width = global_cfg.screencols;
-    char mode[48], status[192];
+    char mode[48], status[256];
     int compact = width < 64;
     if (global_cfg.editing) {
         const char *pane = global_cfg.mode == DISASSEMBLER_MODE ? "ASM"
@@ -619,6 +653,47 @@ void editor_draw_status_bar(append_buffer *ab) {
         status[BOOKMARK_COUNT] = ' ';
         status_len += BOOKMARK_COUNT + 1;
     }
+
+    /* Enriched status bar fields when terminal width permits, preserving at
+       least 16 columns for filename and spacing. */
+    const size_t filename_reserve = 16;
+    {
+        char pct_buf[16];
+        unsigned int pct = status_file_percentage(global_cfg.cur_byte, global_cfg.num_bytes);
+        snprintf(pct_buf, sizeof(pct_buf), " %u%%", pct);
+        size_t add_len = strlen(pct_buf);
+        if (status_len + add_len + filename_reserve <= width &&
+            status_len + add_len < sizeof(status)) {
+            memcpy(status + status_len, pct_buf, add_len + 1);
+            status_len += add_len;
+        }
+    }
+    {
+        char file_state = global_cfg.editing
+            ? (hex_edit_dirty_count() ? 'U' : 'W') : 'R';
+        char dir_flag = global_cfg.search_backward ? '<' : '>';
+        char scope_flag = global_cfg.search_block_only ? 'B' : 'F';
+        char flags_buf[16];
+        snprintf(flags_buf, sizeof(flags_buf), " [%c %c%c]",
+                 file_state, dir_flag, scope_flag);
+        size_t add_len = strlen(flags_buf);
+        if (status_len + add_len + filename_reserve <= width &&
+            status_len + add_len < sizeof(status)) {
+            memcpy(status + status_len, flags_buf, add_len + 1);
+            status_len += add_len;
+        }
+    }
+    const char *badge = status_container_badge();
+    if (badge) {
+        char badge_buf[24];
+        snprintf(badge_buf, sizeof(badge_buf), " [%s]", badge);
+        size_t add_len = strlen(badge_buf);
+        if (status_len + add_len + filename_reserve <= width &&
+            status_len + add_len < sizeof(status)) {
+            memcpy(status + status_len, badge_buf, add_len + 1);
+            status_len += add_len;
+        }
+    }
     if (status_len > width)
         status_len = width;
 
@@ -644,6 +719,8 @@ void editor_draw_message_bar(append_buffer *ab) {
     if (global_cfg.edit_exit_prompt) {
         message = global_cfg.screencols < 40 ? "s save d discard Esc stay"
             : "s save | d discard | Esc continue editing";
+    } else if (global_cfg.help_viewer && expired) {
+        message = help_message();
     } else if (global_cfg.goto_prompt && expired) {
         message = global_cfg.screencols < 48 ? "Enter go | Up/PgDn hist | Esc cancel"
             : "Enter go | Up/Down/PgDn history | Esc cancel";
@@ -692,9 +769,12 @@ void editor_draw_message_bar(append_buffer *ab) {
             message = "^Q quit m F3 edit g goto s find";
         } else if (global_cfg.screencols < 72) {
             message = "^Q quit | m mode | F3 edit | g goto | s find | a arch";
-        } else {
+        } else if (global_cfg.screencols < 90) {
             message = "^Q quit | m mode | F3 edit | F5/g goto | F7/s find n/N next"
                 " | F8/b imports | a arch | e entry";
+        } else {
+            message = "F1 help | ^Q quit | m mode | F3 edit | F5/g goto | F7/s find"
+                " | F8/b exe | a arch | e entry";
         }
     }
     append_clipped(ab, message, strlen(message), global_cfg.screencols, 1);
@@ -760,7 +840,11 @@ void editor_draw_screen(append_buffer *ab) {
     }
     file_refresh();
     int edit_view_valid = 1;
-    if (global_cfg.goto_prompt || global_cfg.rebase_prompt || global_cfg.edit_exit_prompt) {
+    if (global_cfg.edit_exit_prompt) {
+        draw_edit_prompt(ab);
+    } else if (global_cfg.help_viewer) {
+        help_draw(ab);
+    } else if (global_cfg.goto_prompt || global_cfg.rebase_prompt) {
         draw_edit_prompt(ab);
     } else if (global_cfg.search_prompt) {
         search_draw_prompt(ab);
@@ -808,7 +892,9 @@ void editor_draw_screen(append_buffer *ab) {
     }
     editor_draw_status_bar(ab);
     editor_draw_message_bar(ab);
-    if (!global_cfg.edit_exit_prompt && (global_cfg.goto_prompt || global_cfg.rebase_prompt ||
+    if (global_cfg.help_viewer && !global_cfg.edit_exit_prompt) {
+        append_position(ab, 1, 1);
+    } else if (!global_cfg.edit_exit_prompt && (global_cfg.goto_prompt || global_cfg.rebase_prompt ||
         global_cfg.search_prompt || global_cfg.asm_prompt || global_cfg.calc_prompt ||
         global_cfg.block_ops_prompt ||
         global_cfg.names_prompt ||

@@ -58,12 +58,39 @@ int terminal_write(const char *data, size_t length) {
 
 /* Set once the viewer owns the terminal; command-line output is never cleared. */
 static int raw_mode;
+static int mouse_active;
+
+static void write_mouse_enable(void) {
+    if (!mouse_active && terminal_write("\x1b[?1000h\x1b[?1006h", 16))
+        mouse_active = 1;
+}
+
+static void write_mouse_disable(void) {
+    if (mouse_active || global_cfg.mouse_enabled) {
+        (void)terminal_write("\x1b[?1000l\x1b[?1006l", 16);
+        mouse_active = 0;
+    }
+}
+
+void terminal_set_mouse(int enabled) {
+    global_cfg.mouse_enabled = enabled ? 1 : 0;
+    if (!raw_mode)
+        return;
+    if (global_cfg.mouse_enabled) {
+        write_mouse_enable();
+    } else if (mouse_active) {
+        (void)terminal_write("\x1b[?1000l\x1b[?1006l", 16);
+        mouse_active = 0;
+    }
+}
 
 _Noreturn void die_safely(const char *s) {
     int error = errno;
     /* Clearing a failing terminal is best effort; report the original error. */
-    if (raw_mode)
+    if (raw_mode) {
+        write_mouse_disable();
         (void)terminal_write("\x1b[2J\x1b[H", 7);
+    }
     errno = error;
     perror(s);
     exit(EXIT_FAILURE);
@@ -72,6 +99,7 @@ _Noreturn void die_safely(const char *s) {
 void disable_raw_mode(void) {
     if (!set_terminal_mode(&global_cfg.orig_termios))
         die_safely("tcsetattr");
+    write_mouse_disable();
     /* Compact/too-small views also hide the cursor. Always restore it. */
     (void)terminal_write("\x1b[m\x1b[?25h", 9);
     if (global_cfg.fp != NULL)
@@ -91,6 +119,8 @@ static void apply_raw_mode(void) {
     if (!set_terminal_mode(&raw))
         die_safely("tcsetattr");
     raw_mode = 1;
+    if (global_cfg.mouse_enabled)
+        write_mouse_enable();
 }
 
 void enable_raw_mode(void) {
@@ -103,6 +133,7 @@ void enable_raw_mode(void) {
 void terminal_suspend(void) {
     if (!set_terminal_mode(&global_cfg.orig_termios))
         die_safely("tcsetattr");
+    write_mouse_disable();
     /* Hand a cooked terminal and a clean screen back to the shell. */
     (void)terminal_write("\x1b[m\x1b[2J\x1b[H\x1b[?25h", 16);
     /* Default SIGTSTP disposition stops the process here. A stop signal sent
@@ -110,6 +141,51 @@ void terminal_suspend(void) {
        once; either way the editor continues in raw mode. */
     raise(SIGTSTP);
     apply_raw_mode();
+}
+
+static int parse_u32_field(const char **p, char expected_end, uint32_t max_val, uint32_t *out) {
+    const char *s = *p;
+    if (*s < '0' || *s > '9')
+        return 0;
+    uint32_t val = 0;
+    while (*s >= '0' && *s <= '9') {
+        uint32_t digit = (uint32_t)(*s - '0');
+        if (val > (max_val - digit) / 10u)
+            return 0;
+        val = val * 10u + digit;
+        s++;
+    }
+    if (expected_end) {
+        if (*s != expected_end)
+            return 0;
+        s++;
+    }
+    *p = s;
+    *out = val;
+    return 1;
+}
+
+int terminal_parse_sgr_mouse(const char *seq, int *button, size_t *col,
+                             size_t *row, int *release) {
+    if (!seq || seq[0] != '<')
+        return 0;
+    const char *p = seq + 1;
+    uint32_t btn = 0, c = 0, r = 0;
+    if (!parse_u32_field(&p, ';', 1024u, &btn) ||
+        !parse_u32_field(&p, ';', 65535u, &c) ||
+        !parse_u32_field(&p, '\0', 65535u, &r))
+        return 0;
+    if ((*p != 'M' && *p != 'm') || p[1] != '\0')
+        return 0;
+    if (button)
+        *button = (int)btn;
+    if (col)
+        *col = (size_t)c;
+    if (row)
+        *row = (size_t)r;
+    if (release)
+        *release = (*p == 'm') ? 1 : 0;
+    return 1;
 }
 
 /* Wait up to delay_ms milliseconds while polling STDIN_FILENO for an interrupt
@@ -239,6 +315,21 @@ int editor_read_key(void) {
         /* Consume unknown and oversized sequences in full, without stray keys. */
         if (overflow)
             return 0;
+        if (introducer == '[' && seq[0] == '<') {
+            int btn = 0;
+            size_t mcol = 0, mrow = 0;
+            int rel = 0;
+            if (!terminal_parse_sgr_mouse(seq, &btn, &mcol, &mrow, &rel))
+                return 0;
+            global_cfg.last_mouse_button = btn;
+            global_cfg.last_mouse_col = mcol;
+            global_cfg.last_mouse_row = mrow;
+            global_cfg.last_mouse_release = rel;
+            return MOUSE_EVENT;
+        }
+        if ((introducer == 'O' && !strcmp(seq, "P")) ||
+            (introducer == '[' && (!strcmp(seq, "11~") || !strcmp(seq, "1;1P"))))
+            return F1_KEY;
         if ((introducer == '[' && (!strcmp(seq, "1;2P") || !strcmp(seq, "11;2~"))) ||
             (introducer == 'O' && !strcmp(seq, "2P")))
             return SHIFT_F1;
@@ -265,6 +356,7 @@ int editor_read_key(void) {
         if ((introducer == '[' && (!strcmp(seq, "1;3S") || !strcmp(seq, "14;3~"))) ||
             (introducer == 'O' && !strcmp(seq, "3S"))) return ALT_F4;
         if (introducer == '[') {
+            if (!strcmp(seq, "Z")) return SHIFT_TAB;
             if (!strcmp(seq, "15~")) return F5_KEY;
             if (!strcmp(seq, "15;2~") || !strcmp(seq, "15$") || !strcmp(seq, "28~")) return SHIFT_F5;
             if (!strcmp(seq, "15;5~") || !strcmp(seq, "15^")) return CTRL_F5;

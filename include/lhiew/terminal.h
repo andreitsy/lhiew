@@ -11,6 +11,7 @@ enum editorKey {
     PAGE_DOWN,
     INS_KEY,
     DEL_KEY,
+    F1_KEY,
     SHIFT_F1,
     ALT_F1,
     F2_KEY,
@@ -82,6 +83,8 @@ enum editorKey {
     CTRL_6,
     CTRL_7,
     CTRL_8,
+    SHIFT_TAB,
+    MOUSE_EVENT,
 };
 
 _Noreturn void die_safely(const char *s);
@@ -93,6 +96,12 @@ void disable_raw_mode(void);
 /* Restore the saved terminal settings and stop the process under job control,
    then re-enter raw mode once the shell resumes it. The open file is retained. */
 void terminal_suspend(void);
+/* Enable or disable SGR terminal mouse tracking (\x1b[?1000h\x1b[?1006h). */
+void terminal_set_mouse(int enabled);
+/* Parse the payload of an SGR mouse sequence ("<button;col;rowM" or "...m").
+   Returns 1 on valid input, 0 otherwise. */
+int  terminal_parse_sgr_mouse(const char *seq, int *button, size_t *col,
+                              size_t *row, int *release);
 int  editor_read_key(void);
 int  get_cursor_position(size_t *rows, size_t *cols);
 int  get_window_size(size_t *rows, size_t *cols);

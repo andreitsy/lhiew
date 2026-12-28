@@ -7,6 +7,7 @@
 #include "lhiew/input.h"
 #include "lhiew/macros.h"
 #include "lhiew/render.h"
+#include "lhiew/terminal.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -136,6 +137,12 @@ static void apply_ini_kv(const char *key, const char *val) {
     } else if (!strcasecmp(key, "SaveEditUndo")) {
         if (parse_bool(val, &flag))
             global_cfg.save_edit_undo = flag;
+    } else if (!strcasecmp(key, "Mouse")) {
+        if (parse_bool(val, &flag))
+            terminal_set_mouse(flag);
+    } else if (!strcasecmp(key, "ClipboardExternal")) {
+        if (parse_bool(val, &flag))
+            global_cfg.clipboard_external = flag;
     }
 }
 
