@@ -555,9 +555,10 @@ int analysis_find_xrefs(uint64_t target_addr, size_t target_offset,
             be = global_cfg.big_endian != 0;
         }
 
-        if (ptr_size == 8 || effective_addr <= UINT32_MAX) {
+        uint64_t stored = addressing_local_to_stored(effective_addr);
+        if (ptr_size == 8 || stored <= UINT32_MAX) {
             uint8_t needle[8] = {0};
-            encode_ptr(effective_addr, ptr_size, be, needle);
+            encode_ptr(stored, ptr_size, be, needle);
             uint8_t *buf = malloc(PTR_SCAN_CHUNK);
             if (!buf) {
                 ok = 0;
@@ -593,17 +594,17 @@ int analysis_find_xrefs(uint64_t target_addr, size_t target_offset,
                             if (ptr_size == 8) {
                                 if (sym)
                                     snprintf(desc, sizeof(desc), "ptr64 0x%016" PRIx64 " (%.80s)",
-                                             effective_addr, sym);
+                                             stored, sym);
                                 else
                                     snprintf(desc, sizeof(desc), "ptr64 0x%016" PRIx64,
-                                             effective_addr);
+                                             stored);
                             } else {
                                 if (sym)
                                     snprintf(desc, sizeof(desc), "ptr32 0x%08" PRIx64 " (%.80s)",
-                                             effective_addr, sym);
+                                             stored, sym);
                                 else
                                     snprintf(desc, sizeof(desc), "ptr32 0x%08" PRIx64,
-                                             effective_addr);
+                                             stored);
                             }
                             if (!xref_list_append(out, hit_off, hit_addr, XREF_PTR, desc)) {
                                 ok = 0;
@@ -804,16 +805,14 @@ int analysis_inspect_offtbl(size_t start, size_t count, offTblList *out) {
         int mapped = 0;
         if (container) {
             if (value != 0) {
-                uint64_t target_va = global_cfg.has_rebase
-                    ? value - (uint64_t)global_cfg.rebase_delta : value;
-                if (binary_address_to_offset(&src, info, target_va, &target_offset) &&
+                if (binary_address_to_offset(&src, info, value, &target_offset) &&
                     target_offset < global_cfg.num_bytes) {
                     mapped = 1;
                 } else if ((info->format == BINARY_FORMAT_PE ||
                             info->format == BINARY_FORMAT_TE) &&
-                           info->image_base && target_va < info->image_base &&
-                           target_va <= UINT64_MAX - info->image_base &&
-                           binary_address_to_offset(&src, info, info->image_base + target_va,
+                           info->image_base && value < info->image_base &&
+                           value <= UINT64_MAX - info->image_base &&
+                           binary_address_to_offset(&src, info, info->image_base + value,
                                                     &target_offset) &&
                            target_offset < global_cfg.num_bytes) {
                     mapped = 1;

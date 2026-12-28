@@ -1,5 +1,6 @@
 #include "lhiew/types.h"
 #include "lhiew/disassembler.h"
+#include "lhiew/addressing.h"
 #include "lhiew/architecture.h"
 #include "lhiew/editor.h"
 #include "lhiew/executable.h"
@@ -573,24 +574,27 @@ static size_t decode_instruction(instructionDecoder *decoder, size_t offset,
             if (operands[op_i].type != ZYDIS_OPERAND_TYPE_MEMORY)
                 continue;
             ZyanU64 mem_addr = 0;
-            int has_addr = 0;
+            int has_addr = 0, mapped = 1;
             if (operands[op_i].mem.base == ZYDIS_REGISTER_RIP ||
                 operands[op_i].mem.base == ZYDIS_REGISTER_EIP) {
                 has_addr = ZYAN_SUCCESS(ZydisCalcAbsoluteAddress(&instruction, &operands[op_i],
                                                                  row->address, &mem_addr));
-            } else if (is_ctrl_xfer &&
+            } else if (is_ctrl_xfer && instruction.stack_width != 16 &&
+                       operands[op_i].mem.segment != ZYDIS_REGISTER_FS &&
+                       operands[op_i].mem.segment != ZYDIS_REGISTER_GS &&
                        operands[op_i].mem.base == ZYDIS_REGISTER_NONE &&
                        operands[op_i].mem.index == ZYDIS_REGISTER_NONE &&
                        operands[op_i].mem.disp.size > 0) {
+                /* Nothing says where FS, GS and the segments of 16-bit code start. */
                 uint64_t raw = (uint64_t)operands[op_i].mem.disp.value;
                 if (instruction.address_width == 16)
                     raw &= UINT16_MAX;
                 else if (instruction.address_width == 32)
                     raw &= UINT32_MAX;
-                if (global_cfg.has_rebase)
-                    raw += (uint64_t)global_cfg.rebase_delta;
-                mem_addr = raw;
+                mem_addr = addressing_stored_to_local(raw);
                 has_addr = 1;
+                /* The linker has yet to fill in an address in an object file. */
+                mapped = !architecture_is_object_file();
             }
             if (has_addr) {
                 size_t mem_off = SIZE_MAX;
@@ -599,7 +603,7 @@ static size_t decode_instruction(instructionDecoder *decoder, size_t offset,
                 row->mem_is_jump = (instruction.meta.category == ZYDIS_CATEGORY_COND_BR ||
                                     instruction.meta.category == ZYDIS_CATEGORY_UNCOND_BR);
                 row->mem_target_addr = (uint64_t)mem_addr;
-                if (resolve_disasm_target((uint64_t)mem_addr, offset, &mem_off))
+                if (mapped && resolve_disasm_target((uint64_t)mem_addr, offset, &mem_off))
                     row->mem_target_offset = mem_off;
                 break;
             }
@@ -735,35 +739,29 @@ int disassembler_jump_back(void) {
 const char *disassembler_operand_name(const disassemblerRow *row) {
     if (!row)
         return NULL;
+    size_t offset = SIZE_MAX;
+    uint64_t address;
     if (row->has_branch_target || row->has_branch_addr) {
-        if (row->has_branch_target) {
-            const char *user = names_get_symbol(row->branch_target);
-            if (user)
-                return user;
-        }
-        if (architecture_is_object_file())
-            return row->has_branch_target
-                ? executable_symbol_at((uint64_t)row->branch_target) : NULL;
-        uint64_t addr = global_cfg.has_rebase
-            ? row->branch_target_addr - (uint64_t)global_cfg.rebase_delta
-            : row->branch_target_addr;
-        return executable_symbol_at(addr);
+        if (row->has_branch_target)
+            offset = row->branch_target;
+        address = row->branch_target_addr;
+    } else if (row->has_mem_target && (row->mem_is_call || row->mem_is_jump)) {
+        offset = row->mem_target_offset;
+        address = row->mem_target_addr;
+    } else {
+        return NULL;
     }
-    if (row->has_mem_target && (row->mem_is_call || row->mem_is_jump)) {
-        if (row->mem_target_offset != SIZE_MAX) {
-            const char *user = names_get_symbol(row->mem_target_offset);
-            if (user)
-                return user;
-        }
-        if (architecture_is_object_file())
-            return row->mem_target_offset != SIZE_MAX
-                ? executable_symbol_at((uint64_t)row->mem_target_offset) : NULL;
-        uint64_t addr = global_cfg.has_rebase
-            ? row->mem_target_addr - (uint64_t)global_cfg.rebase_delta
-            : row->mem_target_addr;
-        return executable_symbol_at(addr);
-    }
-    return NULL;
+    int object = architecture_is_object_file();
+    const char *name;
+    if (object && executable_relocation_name(row->start_byte, row->end_byte, &name))
+        return name;
+    if (offset != SIZE_MAX && (name = names_get_symbol(offset)))
+        return name;
+    if (object)
+        return offset != SIZE_MAX ? executable_symbol_at((uint64_t)offset) : NULL;
+    if (global_cfg.has_rebase)
+        address -= (uint64_t)global_cfg.rebase_delta;
+    return executable_symbol_at(address);
 }
 
 void free_disassembler_buffer(void) {

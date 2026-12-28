@@ -14,6 +14,7 @@ import lzma
 import os
 from pathlib import Path
 import re
+import struct
 import subprocess
 import tarfile
 import tempfile
@@ -2097,7 +2098,6 @@ class UniversalMachOAndHybridPeTests(CliTestCase):
             self.assertIn(f"{subtype} v{version} i386", hdr["rows"][0]["text"])
 
     def test_disasm_operand_names(self):
-        import struct
         # Minimal ELF64 with .symtab symbol "helper" at 0x401010 and a call to it at 0x401000.
         elf = bytearray(0x500)
         elf[0:7] = b"\x7fELF\x02\x01\x01"
@@ -2134,6 +2134,181 @@ class UniversalMachOAndHybridPeTests(CliTestCase):
         data = self.json("disasm", path, "--count", "2")
         self.assertEqual(data["rows"][0]["target_name"], "helper")
         self.assertNotIn("target_name", data["rows"][1])
+
+
+FUNC, SECTION = 2, 3            # Symbol types; add GLOBAL to bind one globally.
+GLOBAL = 0x10
+CODE = 0x100                    # File offset of .text in symbol_elf.
+
+
+def symbol_elf(machine, code, symbols, relocations=None, address=0x401000, tables=1,
+               relocation_tables=1):
+    """A little-endian ELF with .text and .symtab: ELF32 for i386 and ARM, else ELF64.
+
+    symbols holds (name, info, value) in .text. relocations holds (field, symbol number,
+    type, addend) and makes this an object file, whose symbol values are offsets.
+    tables and relocation_tables are how many section headers share those tables.
+    """
+    wide = machine not in (3, 40)
+    linked = relocations is None
+    names, table = b"\0", bytes(24 if wide else 16)
+    for name, info, value in symbols:
+        at = len(names) if name else 0
+        table += (struct.pack("<IBBHQQ", at, info, 0, 1, value, 0) if wide
+                  else struct.pack("<IIIBBH", at, value, 0, info, 0, 1))
+        names += name.encode() + b"\0"
+    entries = b"".join(
+        struct.pack("<QQq", field, symbol << 32 | kind, addend) if wide
+        else struct.pack("<II", field, symbol << 8 | kind)
+        for field, symbol, kind, addend in relocations or ())
+
+    body = bytearray(code)
+    spans = []
+    for part in (table, names, entries):
+        body += bytes(-len(body) % 8)
+        spans.append((CODE + len(body), len(part)))
+        body += part
+    body += bytes(-len(body) % 8)
+    sections = [(0,) * 7, (1, 6, address if linked else 0, CODE, len(code), 0, 0)]
+    sections += [(3, 0, 0, *spans[1], 0, 0)]
+    sections += [(2, 0, 0, *spans[0], 2, 0)] * tables
+    if relocations:
+        sections += [(4 if wide else 9, 0, 0, *spans[2], 3, 1)] * relocation_tables
+    headers = b"".join(
+        struct.pack("<IIQQQQIIQQ" if wide else "<10I", 0, *section, 1, 0)
+        for section in sections)
+    segment = b""
+    if linked:
+        size = len(code)
+        segment = (struct.pack("<IIQQQQQQ", 1, 5, CODE, address, address, size, size, 1) if wide
+                   else struct.pack("<8I", 1, CODE, address, address, size, size, 5, 1))
+    size, segment_size, section_size = (64, 56, 64) if wide else (52, 32, 40)
+    header = struct.pack(
+        "<16sHHIQQQIHHHHHH" if wide else "<16sHHIIIIIHHHHHH",
+        b"\x7fELF" + bytes((2 if wide else 1, 1, 1)), 2 if linked else 1, machine, 1,
+        address if linked else 0, size if linked else 0, CODE + len(body), 0, size,
+        segment_size, 1 if linked else 0, section_size, len(sections), 0)
+    return (header + segment).ljust(CODE, b"\0") + bytes(body) + headers
+
+
+class OperandNameTests(CliTestCase):
+    def names(self, data, *arguments, offset=CODE, count=1):
+        """The name on each instruction, or None."""
+        rows = self.json("disasm", self.file(data), "--offset", hex(offset), "--count", count,
+                         *arguments)["rows"]
+        return [row.get("target_name") for row in rows]
+
+    def references(self, data, offset, *arguments):
+        rows = self.json("xrefs", self.file(data), "--offset", hex(offset), *arguments)["rows"]
+        return [(row["offset"], row["kind"]) for row in rows]
+
+    def test_object_file_calls_take_the_name_from_their_relocation(self):
+        # Each operand is a placeholder for the next instruction, where a function starts.
+        code = b"\xe8\0\0\0\0" * 4 + b"\xe8\xe7\xff\xff\xff" + b"\xff\x15\0\0\0\0"
+        symbols = [("next%d" % i, FUNC, 5 * i) for i in range(6)]
+        symbols += [("", SECTION, 0), ("other", GLOBAL, 0), ("pointer", GLOBAL, 0)]
+        section, other, pointer = 7, 8, 9
+        relocations = [
+            (1, other, 4, -4),              # call other@PLT
+            (6, other, 4, 4),               # call other+8
+            (11, section, 2, -4),           # call .text
+            (16, other, 2, -4),             # call other
+            (27, pointer, 41, -4),          # call *pointer@GOTPCREL(%rip)
+        ]
+        self.assertEqual(self.names(symbol_elf(62, code, symbols, relocations), count=6),
+                         ["other", None, None, "other", "next0", "pointer"])
+
+        # SHT_REL keeps the addend in the code; -4 stands for the symbol itself.
+        code = (b"\xe8\xfc\xff\xff\xff" + b"\xe8\0\0\0\0" + b"\xff\x15\0\0\0\0")
+        relocations = [(1, other, 4, 0), (6, other, 2, 0), (12, pointer, 1, 0)]
+        elf = symbol_elf(3, code, symbols, relocations)
+        self.assertEqual(self.names(elf, count=3), ["other", None, "pointer"])
+        # The unfilled address of that pointer is not the start of the section.
+        self.assertNotIn(("0x10a", "CALL"), self.references(elf, CODE))
+
+    def test_object_file_with_too_many_relocations_shows_no_names(self):
+        # One that was not looked at could apply to any call, so a name may be wrong.
+        symbols = [("start", FUNC, 0), ("next", FUNC, 5)]
+        code = b"\xe8\0\0\0\0\xc3"
+        relocations = [(5, 0, 4, 0)] * 1000
+        self.assertEqual(self.names(symbol_elf(62, code, symbols, relocations)), ["next"])
+        elf = symbol_elf(62, code, symbols, relocations, relocation_tables=300)
+        self.assertEqual(self.names(elf), [None])
+
+    def test_mapping_symbols_and_labels_do_not_hide_functions(self):
+        for machine, call, mapping in ((183, 0x94000004, "$x"), (183, 0x94000004, "$d.12"),
+                                       (243, 0x010000ef, "$x"),
+                                       (243, 0x010000ef, "$xrv64i2p1_c2p0")):
+            code = struct.pack("<I", call) + bytes(16)
+            with self.subTest(machine=machine, mapping=mapping):
+                target = 0x401010
+                symbols = [(mapping, 0, target)]
+                self.assertEqual(self.names(symbol_elf(machine, code, symbols)), [None])
+                symbols += [("label", 0, target), ("local", FUNC, target),
+                            ("helper", GLOBAL | FUNC, target), ("late", GLOBAL, target)]
+                self.assertEqual(self.names(symbol_elf(machine, code, symbols)), ["helper"])
+        # Elsewhere the same name is an ordinary one.
+        code = b"\xe8\x0b\0\0\0" + bytes(16)
+        self.assertEqual(self.names(symbol_elf(62, code, [("$x", 0, 0x401010)])), ["$x"])
+
+    def test_thread_local_offsets_are_not_addresses(self):
+        code = b"\xe8\x0b\0\0\0" + bytes(16)
+        self.assertEqual(self.names(symbol_elf(62, code, [("tls", GLOBAL | 6, 0x401010)])), [None])
+
+    def test_thumb_functions_have_names(self):
+        symbols = [("helper", GLOBAL | FUNC, 0x8011), ("odd", GLOBAL | 1, 0x8013)]
+        for arch, code in (("thumb-le", b"\x00\xf0\x06\xf8"),     # bl 0x8010
+                           ("arm-le", b"\x02\x00\x00\xfa")):      # blx 0x8010
+            elf = symbol_elf(40, code + bytes(32), symbols, address=0x8000)
+            with self.subTest(arch=arch):
+                self.assertEqual(self.names(elf, "--arch", arch), ["helper"])
+        # The browser goes to the function too, and still shows the stored value.
+        rows = self.json("imports", self.file(elf))["rows"]
+        row = next(row for row in rows if "helper" in row["text"])
+        self.assertEqual(row["offset"], hex(CODE + 0x10))
+        self.assertIn("val=8011", row["text"])
+
+    def test_absolute_operand_in_a_raw_file_includes_the_base(self):
+        data = bytearray(b"\x90" * 0x1100)
+        data[:6] = b"\xff\x15\x10\x10\0\0"                      # call *0x1010
+        (self.directory / "sample.bin.names").write_text("00000010 right\n00001010 wrong\n")
+        base = ("--arch", "x86-32", "--base", "0x1000")
+        self.assertEqual(self.names(data, *base, offset=0), ["right"])
+        self.assertEqual(self.references(data, 0x10, *base), [("0x0", "CALL")])
+        self.assertEqual(self.references(data, 0x1010, *base), [])
+        self.assertEqual(self.names(data, "--arch", "x86-32", offset=0), ["wrong"])
+
+    def test_a_base_does_not_change_what_a_linked_file_refers_to(self):
+        code = bytearray(0x20)
+        code[:6] = b"\xff\x15" + struct.pack("<I", 0x40101c)      # call *slot
+        code[0x1c:] = struct.pack("<I", 0x401010)
+        elf = symbol_elf(3, code, [("slot", GLOBAL | 1, 0x40101c), ("f", FUNC, 0x401010)])
+        path = self.file(elf)
+        for base in ((), ("--base", "0x10000000")):
+            with self.subTest(base=base):
+                self.assertEqual(self.names(elf, *base), ["slot"])
+                self.assertEqual(self.references(elf, CODE + 0x1c, *base), [("0x100", "CALL")])
+                self.assertEqual(self.references(elf, CODE + 0x10, *base), [("0x11c", "PTR")])
+                row = self.json("offtbl", path, "--offset", "0x11c", "--count", 1, *base)["rows"][0]
+                self.assertEqual((row["mapped"], row["target_offset"]), (True, "0x110"))
+
+    def test_unknown_segment_bases_give_no_target(self):
+        for arch, code in (("x86-32", b"\x65\xff\x15\x10\0\0\0"),     # call *%gs:0x10
+                           ("x86-32", b"\x64\xff\x25\x10\0\0\0"),     # jmp *%fs:0x10
+                           ("x86-16", b"\xff\x16\x10\0")):             # call *0x10
+            data = code.ljust(64, b"\x90")
+            with self.subTest(code=code.hex()):
+                (self.directory / "sample.bin.names").write_text("00000010 wrong\n")
+                self.assertEqual(self.names(data, "--arch", arch, offset=0), [None])
+                self.assertNotIn(("0x0", "CALL"), self.references(data, 0x10, "--arch", arch))
+                self.assertNotIn(("0x0", "JMP"), self.references(data, 0x10, "--arch", arch))
+
+    def test_shared_symbol_tables_do_not_multiply_the_work(self):
+        unnamed = [("", 0, 0)] * 1000
+        elf = symbol_elf(62, b"\xe8\0\0\0\0\xc3", unnamed, tables=300)
+        found = self.json("imports", self.file(elf), status=2)
+        self.assertEqual(found["status"], "limit")
+        self.assertIn("symbol inspection limit", found["message"])
 
 
 def main():

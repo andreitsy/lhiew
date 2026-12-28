@@ -29,6 +29,9 @@ int file_read_saved(size_t offset, void *bytes, size_t length);
 uint8_t file_byte(size_t offset);
 /* The viewed file with pending edits, for parsers and searches. */
 byteSource file_source(void);
+/* The same for data that only adds to what is shown, such as names. Its read errors
+   are left out of file_report_error, so the reader must not show failed bytes. */
+byteSource file_source_optional(void);
 /* Forget what was read, so that later reads see changes made to the file. */
 void file_refresh(void);
 /* Nonzero, after setting a status message, if a read failed since the refresh. */

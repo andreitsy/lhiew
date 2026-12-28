@@ -405,6 +405,14 @@ static void test_macho64_and_macho32(void) {
             const executableRow *sputs = find_label(&info, EXE_IMPORT, "[symtab] _puts");
             ASSERT(sputs != NULL);
             ASSERT_EQ(sputs->offset, (size_t)(0x300 + nlist_sz));
+            /* Calls can take the name in a program, but not in an object file (MH_OBJECT),
+               where they are placeholders. */
+            ASSERT(smain->has_address);
+            put32(buf + 12, 1u, be);
+            executable_parse(memory_source(buf, sizeof(buf)), &info);
+            smain = find_label(&info, EXE_IMPORT, "[symtab] _main");
+            ASSERT(smain != NULL);
+            ASSERT(!smain->has_address);
             executable_free(&info);
         }
     }

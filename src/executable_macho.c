@@ -320,7 +320,9 @@ int exe_parse_macho_at(byteSource *file, size_t base_offset, size_t slice_size,
                     ok = 0;
                     break;
                 }
-                if ((n_type & 0xe0u) == 0 && (n_type & 0x0eu) == 0x0eu) {
+                /* In an object file (MH_OBJECT), calls hold placeholders until it is
+                   linked, so an address there does not say what they call. */
+                if (filetype != 1 && (n_type & 0xe0u) == 0 && (n_type & 0x0eu) == 0x0eu) {
                     row->address = n_value;
                     row->has_address = 1;
                 }

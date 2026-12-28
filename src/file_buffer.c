@@ -50,6 +50,7 @@ static uint64_t reads;
 /* The last sector that failed. Rows are read byte by byte, and retrying a bad disk
    for each one would take minutes. */
 static size_t bad_sector = SIZE_MAX;
+static int bad_sector_error;     /* Its errno. */
 static int read_error;           /* errno of the first failed read, or zero. */
 static size_t read_error_offset;
 
@@ -149,6 +150,15 @@ static int window_holds(const fileWindow *window, size_t offset) {
     return offset >= window->start && offset - window->start < window->length;
 }
 
+/* Keep the error of a byte in bad_sector, unless there was one before. */
+static const fileWindow *unreadable(size_t offset) {
+    if (!read_error) {
+        read_error = bad_sector_error;
+        read_error_offset = offset;
+    }
+    return NULL;
+}
+
 /* The window holding offset, read if necessary; NULL if that byte is unreadable. */
 static const fileWindow *window_at(size_t offset) {
     if (window_holds(latest, offset))
@@ -164,7 +174,7 @@ static const fileWindow *window_at(size_t offset) {
             oldest = &windows[i];
     }
     if (offset / SECTOR_SIZE == bad_sector)
-        return NULL;
+        return unreadable(offset);
     latest = oldest;
     latest->used = ++reads;
     /* An unreadable sector must not hide the rest of its window. */
@@ -176,12 +186,9 @@ static const fileWindow *window_at(size_t offset) {
         if (window_holds(latest, offset))
             return latest;
     }
+    bad_sector_error = errno;
     bad_sector = offset / SECTOR_SIZE;
-    if (!read_error) {
-        read_error = errno;
-        read_error_offset = offset;
-    }
-    return NULL;
+    return unreadable(offset);
 }
 
 int file_read_saved(size_t offset, void *bytes, size_t length) {
@@ -224,6 +231,19 @@ byteSource file_source(void) {
     return (byteSource){.size = global_cfg.num_bytes, .read = file_read};
 }
 
+static int file_read_optional(size_t offset, void *bytes, size_t length) {
+    int error = read_error;
+    size_t error_offset = read_error_offset;
+    int readable = file_read(offset, bytes, length);
+    read_error = error;
+    read_error_offset = error_offset;
+    return readable;
+}
+
+byteSource file_source_optional(void) {
+    return (byteSource){.size = global_cfg.num_bytes, .read = file_read_optional};
+}
+
 int file_is_open_file(const char *path) {
     struct stat open_file_state, named;
     return global_cfg.fp && fstat(fileno(global_cfg.fp), &open_file_state) == 0 &&
@@ -240,7 +260,7 @@ int reload_file_in_editor(void) {
     global_cfg.binary_detected = 0;
     file_refresh();
     executable_fixups_refresh();
-    executable_symbols_refresh();
+    executable_symbols_clear();
     return 1;
 }
 
@@ -299,7 +319,6 @@ int open_file(const char *filename) {
     architecture_detect_file();
     architecture_report_archive();
     executable_fixups_refresh();
-    executable_symbols_refresh();
     /* Names can use addresses, which need the detected format. */
     color_markers_load(NULL);
     names_load_file(NULL);

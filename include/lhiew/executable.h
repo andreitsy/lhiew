@@ -44,6 +44,7 @@ typedef struct executableRow {
     uint64_t field_max;          /* Upper bound for an editable hex header field. */
     uint64_t address;            /* Runtime address (or ET_REL file offset) for operand names. */
     int has_address;             /* Nonzero when address identifies an import, export or symbol. */
+    uint8_t name_rank;           /* Which of several symbols at one address names it: the highest. */
     int has_ordinal;             /* Nonzero when ordinal metadata is populated. */
     int is_hex_field;            /* Nonzero when ordinal_offset holds a hex header field. */
     int is_slice;                /* Nonzero for a universal Mach-O slice row. */
@@ -128,7 +129,11 @@ int executable_collect_symbols(const executableInfo *info, executableSymbols *sy
 void executable_symbols_free(executableSymbols *symbols);
 const char *executable_symbols_find(const executableSymbols *symbols, uint64_t address);
 
-/* Active-file symbol cache populated from executable_parse for the open file. */
-void executable_symbols_refresh(void);
+/* Names in the open file. The first lookup parses its tables, so opening a file does
+   not pay for them. Clear after any change to the bytes, format or slice shown; the
+   next lookup then parses them again. */
 void executable_symbols_clear(void);
 const char *executable_symbol_at(uint64_t address);
+/* Nonzero if a relocation covers part of a file span in an object file, so that the
+   operand there is a placeholder. *name is the symbol it refers to, or NULL. */
+int executable_relocation_name(size_t start, size_t end, const char **name);

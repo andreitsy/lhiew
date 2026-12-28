@@ -17,7 +17,9 @@
 static executableFixups active_fixups;
 static int fixups_atexit_registered;
 static executableSymbols active_symbols;
-static FILE *active_symbols_file;
+static executableSymbols active_relocations;
+static int active_relocations_complete;
+static FILE *active_symbols_file;    /* NULL until the first lookup. */
 static size_t active_symbols_size;
 static int symbols_atexit_registered;
 
@@ -859,6 +861,37 @@ void executable_symbols_free(executableSymbols *symbols) {
     *symbols = (executableSymbols){0};
 }
 
+int exe_symbols_add(executableSymbols *symbols, executableSymbol symbol) {
+    if (symbols->count == symbols->capacity) {
+        size_t capacity = symbols->capacity ? symbols->capacity * 2 : 64;
+        executableSymbol *items = realloc(symbols->items, capacity * sizeof(*items));
+        if (!items) {
+            free(symbol.name);
+            return 0;
+        }
+        symbols->items = items;
+        symbols->capacity = capacity;
+    }
+    symbols->items[symbols->count++] = symbol;
+    return 1;
+}
+
+/* Sort by address and keep the best symbol at each. */
+static void sort_symbols(executableSymbols *symbols) {
+    if (symbols->count < 2)
+        return;
+    qsort(symbols->items, symbols->count, sizeof(symbols->items[0]),
+          compare_executable_symbols);
+    size_t write = 1;
+    for (size_t i = 1; i < symbols->count; ++i) {
+        if (symbols->items[i].address == symbols->items[write - 1].address)
+            free(symbols->items[i].name);
+        else
+            symbols->items[write++] = symbols->items[i];
+    }
+    symbols->count = write;
+}
+
 int executable_collect_symbols(const executableInfo *info, executableSymbols *symbols) {
     if (!symbols) return 0;
     executable_symbols_free(symbols);
@@ -867,50 +900,26 @@ int executable_collect_symbols(const executableInfo *info, executableSymbols *sy
     for (size_t i = 0; i < info->count; ++i) {
         const executableRow *row = &info->rows[i];
         char name[256];
-        uint8_t prio = 0;
-        if (!extract_symbol_name(row, name, sizeof(name), &prio))
+        uint8_t table = 0;
+        if (!extract_symbol_name(row, name, sizeof(name), &table))
             continue;
-        if (symbols->count == symbols->capacity) {
-            size_t cap = symbols->capacity ? symbols->capacity * 2 : 64;
-            executableSymbol *items = realloc(symbols->items, cap * sizeof(*items));
-            if (!items) {
-                executable_symbols_free(symbols);
-                return 0;
-            }
-            symbols->items = items;
-            symbols->capacity = cap;
-        }
-        char *dup = strdup(name);
-        if (!dup) {
+        executableSymbol symbol = {
+            .address = row->address,
+            .name = strdup(name),
+            .priority = (uint8_t)(table * 16 + row->name_rank),
+            .order = i,
+        };
+        if (!symbol.name || !exe_symbols_add(symbols, symbol)) {
             executable_symbols_free(symbols);
             return 0;
         }
-        symbols->items[symbols->count++] = (executableSymbol){
-            .address = row->address,
-            .name = dup,
-            .priority = prio,
-            .order = i,
-        };
     }
-
-    if (symbols->count > 1) {
-        qsort(symbols->items, symbols->count, sizeof(symbols->items[0]),
-              compare_executable_symbols);
-        size_t write = 1;
-        for (size_t i = 1; i < symbols->count; ++i) {
-            if (symbols->items[i].address == symbols->items[write - 1].address) {
-                free(symbols->items[i].name);
-            } else {
-                symbols->items[write++] = symbols->items[i];
-            }
-        }
-        symbols->count = write;
-    }
+    sort_symbols(symbols);
     return 1;
 }
 
-const char *executable_symbols_find(const executableSymbols *symbols, uint64_t address) {
-    if (!symbols || !symbols->count) return NULL;
+/* The first symbol at or after an address, or the count. */
+static size_t symbols_lower_bound(const executableSymbols *symbols, uint64_t address) {
     size_t low = 0, high = symbols->count;
     while (low < high) {
         size_t mid = low + (high - low) / 2;
@@ -919,43 +928,63 @@ const char *executable_symbols_find(const executableSymbols *symbols, uint64_t a
         else
             high = mid;
     }
-    if (low < symbols->count && symbols->items[low].address == address)
-        return symbols->items[low].name;
-    return NULL;
+    return low;
+}
+
+const char *executable_symbols_find(const executableSymbols *symbols, uint64_t address) {
+    if (!symbols) return NULL;
+    size_t found = symbols_lower_bound(symbols, address);
+    return found < symbols->count && symbols->items[found].address == address
+        ? symbols->items[found].name : NULL;
 }
 
 void executable_symbols_clear(void) {
     executable_symbols_free(&active_symbols);
+    executable_symbols_free(&active_relocations);
     active_symbols_file = NULL;
-    active_symbols_size = 0;
 }
 
-void executable_symbols_refresh(void) {
+/* Parse the tables of the open file unless that is done; zero without a file. */
+static int load_active_symbols(void) {
+    if (!global_cfg.fp || !global_cfg.num_bytes)
+        return 0;
+    if (active_symbols_file == global_cfg.fp && active_symbols_size == global_cfg.num_bytes)
+        return 1;
     executable_symbols_clear();
     if (!symbols_atexit_registered) {
         atexit(executable_symbols_clear);
         symbols_atexit_registered = 1;
     }
-    if (!global_cfg.fp || !global_cfg.num_bytes)
-        return;
-    byteSource file = file_source();
+    byteSource file = file_source_optional();
     executableInfo info = {0};
     if (global_cfg.macho_slice_selected)
         executable_parse_slice(&file, global_cfg.macho_slice, &info);
     else
         executable_parse(&file, &info);
-    if (info.count)
-        executable_collect_symbols(&info, &active_symbols);
+    executable_collect_symbols(&info, &active_symbols);
     executable_free(&info);
+    active_relocations_complete = exe_collect_elf_relocations(&file, &active_relocations);
+    sort_symbols(&active_relocations);
     active_symbols_file = global_cfg.fp;
     active_symbols_size = global_cfg.num_bytes;
+    return 1;
 }
 
 const char *executable_symbol_at(uint64_t address) {
-    if (!global_cfg.fp || active_symbols_file != global_cfg.fp ||
-        active_symbols_size != global_cfg.num_bytes)
-        return NULL;
-    return executable_symbols_find(&active_symbols, address);
+    return load_active_symbols() ? executable_symbols_find(&active_symbols, address) : NULL;
+}
+
+int executable_relocation_name(size_t start, size_t end, const char **name) {
+    *name = NULL;
+    if (!load_active_symbols())
+        return 0;
+    size_t found = symbols_lower_bound(&active_relocations, start);
+    if (found < active_relocations.count && active_relocations.items[found].address < end) {
+        *name = active_relocations.items[found].name;
+        return 1;
+    }
+    /* A relocation that could not be read may cover any operand. */
+    return !active_relocations_complete;
 }
 
 /* --- Format dispatcher --- */

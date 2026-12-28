@@ -7,6 +7,7 @@
 #include "lhiew/editor.h"
 #include "lhiew/executable.h"
 #include "lhiew/file_buffer.h"
+#include "lhiew/hex_edit.h"
 #include "lhiew/names.h"
 #include "lhiew/architecture.h"
 #include "lhiew/render.h"
@@ -1046,6 +1047,124 @@ static void test_operand_names_pe32_import_export_and_user_override(void) {
     unlink(raw_path);
 }
 
+/* View a PE file in assembly mode; close_pe removes it and its backup. */
+TEST_PATH(edited_path);
+
+static int open_pe(const uint8_t *pe, size_t size, size_t columns) {
+    test_path(edited_path, "opnames_edit.exe");
+    FILE *file = fopen(edited_path, "wb");
+    if (!file || fwrite(pe, 1, size, file) != size || fclose(file) != 0)
+        return 0;
+    RESET_GLOBAL_CFG();
+    init_editor(12, columns);
+    if (!open_file(edited_path))
+        return 0;
+    global_cfg.mode = DISASSEMBLER_MODE;
+    return disassemble_block(0x200) == EXIT_SUCCESS;
+}
+
+static void close_pe(void) {
+    char backup[sizeof(edited_path) + 8];
+    hex_edit_cancel();
+    names_clear();
+    fclose(global_cfg.fp);
+    global_cfg.fp = NULL;
+    free(global_cfg.filename);
+    global_cfg.filename = NULL;
+    teardown();
+    unlink(edited_path);
+    snprintf(backup, sizeof(backup), "%s.backup", edited_path);
+    unlink(backup);
+}
+
+/* The name on the call at the start of the code. */
+static const char *first_operand_name(void) {
+    disassemble_block(0x200);
+    const char *name = disassembler_operand_name(&global_cfg.disassembler_buffer[0]);
+    return name ? name : "";
+}
+
+static void test_operand_names_follow_edits(void) {
+    const char *old_name = "KERNEL32.dll!ExitProcess", *new_name = "KERNEL32.dll!BeepProcess";
+    const hexPatch rename = {.offset = 0x482, .bytes = (const uint8_t *)"Beep", .length = 4};
+    uint8_t pe[0x800];
+    build_test_pe32(pe, sizeof(pe));
+    ASSERT(open_pe(pe, sizeof(pe), 120));
+    ASSERT_STR_EQ(first_operand_name(), old_name);
+
+    ASSERT(hex_edit_begin());
+    ASSERT(hex_edit_patch(&rename, 1));
+    ASSERT_STR_EQ(first_operand_name(), new_name);
+    ASSERT(hex_edit_undo());
+    ASSERT_STR_EQ(first_operand_name(), old_name);
+    ASSERT(hex_edit_redo());
+    ASSERT_STR_EQ(first_operand_name(), new_name);
+    hex_edit_cancel();
+    ASSERT_STR_EQ(first_operand_name(), old_name);
+
+    ASSERT(hex_edit_begin());
+    ASSERT(hex_edit_patch(&rename, 1));
+    ASSERT(hex_edit_save());
+    ASSERT(global_cfg.editing);
+    ASSERT_STR_EQ(first_operand_name(), new_name);
+    hex_edit_cancel();
+    ASSERT_STR_EQ(first_operand_name(), new_name);
+    close_pe();
+}
+
+static void test_arm_exports_name_thumb_code(void) {
+    uint8_t pe[0x800];
+    build_test_pe32(pe, sizeof(pe));
+    put16_le_d(pe + 0x84, 0x01c4);              /* IMAGE_FILE_MACHINE_ARMNT */
+    put32_le_d(pe + 0x550, 0x1011);             /* Exported with the Thumb bit set. */
+    ASSERT(open_pe(pe, sizeof(pe), 120));
+    ASSERT_STR_EQ(executable_symbol_at(0x401010), "app.dll!MyExport");
+    ASSERT(executable_symbol_at(0x401011) == NULL);
+    close_pe();
+}
+
+static void test_long_operand_name_leaves_room_for_the_jump_key(void) {
+    uint8_t pe[0x800];
+    build_test_pe32(pe, sizeof(pe));
+    memset(pe + 0x580, 'M', 200);
+    memcpy(pe + 0x580, "?Long", 5);
+    append_buffer ab = ABUF_INIT;
+    for (size_t columns = 24; columns <= 300; ++columns) {
+        ASSERT(open_pe(pe, sizeof(pe), columns));
+        const disassemblerRow *call = &global_cfg.disassembler_buffer[1];
+        ASSERT_EQ(call->start_byte, (size_t)0x206);
+        ASSERT_EQ(call->jump_key, '1');
+        draw_instruction(&ab, call, 0);
+        ASSERT(ab.len <= columns);
+        ASSERT(!memcmp(ab.buffer + ab.len - 4, " [1]", 4));
+        free_append_buffer(&ab);
+        close_pe();
+    }
+
+    ASSERT(open_pe(pe, sizeof(pe), 120));
+    const disassemblerRow *call = &global_cfg.disassembler_buffer[1];
+    ASSERT(names_set_comment(0x206, "frees it"));
+    draw_instruction(&ab, call, 0);
+    ASSERT_EQ(ab.len, (size_t)120);
+    append_to_buffer(&ab, "", 1);
+    ASSERT(strstr(ab.buffer, "0x00401010 <app.dll!?LongM") != NULL);
+    ASSERT(strstr(ab.buffer, "M~> [1] ; frees it") != NULL);
+    free_append_buffer(&ab);
+
+    /* A long comment must not hide the name or the key either. */
+    char comment[200];
+    memset(comment, 'c', sizeof(comment) - 1);
+    comment[sizeof(comment) - 1] = '\0';
+    ASSERT(names_set_comment(0x206, comment));
+    draw_instruction(&ab, call, 0);
+    ASSERT_EQ(ab.len, (size_t)120);
+    append_to_buffer(&ab, "", 1);
+    ASSERT(strstr(ab.buffer, " <app.dll!?Lon~> [1] ; ccc") != NULL);
+    ASSERT_EQ(ab.buffer[119], '~');
+    free_append_buffer(&ab);
+    close_pe();
+}
+
 static void test_operand_names_pe64_rip_relative_import(void) {
     uint8_t pe[0x800] = {0};
     pe[0] = 'M'; pe[1] = 'Z';
@@ -1236,6 +1355,9 @@ int main(void) {
     RUN_TEST(test_object_file_branches_stay_in_their_section);
     RUN_TEST(test_executable_collect_symbols_priority_and_lookup);
     RUN_TEST(test_operand_names_pe32_import_export_and_user_override);
+    RUN_TEST(test_operand_names_follow_edits);
+    RUN_TEST(test_arm_exports_name_thumb_code);
+    RUN_TEST(test_long_operand_name_leaves_room_for_the_jump_key);
     RUN_TEST(test_operand_names_pe64_rip_relative_import);
     RUN_TEST(test_operand_names_elf64_symtab_and_rebase);
     TEST_REPORT();

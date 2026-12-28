@@ -149,7 +149,7 @@ int architecture_select_slice(size_t index) {
         architectureSpec unknown = {ARCH_UNKNOWN, MODE_LONG_COMPAT_32, 0};
         apply_spec(unknown);
     }
-    executable_symbols_refresh();
+    executable_symbols_clear();
     editor_set_status_message("Slice %zu/%zu: %s",
                               index, detected.slice_count, architecture_current_name());
     return 1;
@@ -253,7 +253,7 @@ int architecture_toggle_mz_header(void) {
     global_cfg.prefer_mz_header = !global_cfg.prefer_mz_header;
     architecture_detect_file();
     executable_fixups_refresh();
-    executable_symbols_refresh();
+    executable_symbols_clear();
     editor_set_status_message("Active header: %s (%s)",
                               architecture_detection_label(),
                               architecture_current_name());

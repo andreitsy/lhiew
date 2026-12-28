@@ -10,6 +10,12 @@ int addressing_offset_to_local(size_t offset, uint64_t *local);
    or rebased raw offset) to a file offset. Returns 1 on success, 0 if unmapped. */
 int addressing_local_to_offset(uint64_t local, size_t *offset);
 
+/* Convert an address stored in the file, such as a pointer or an absolute operand,
+   to a local one and back. A container holds the addresses it was linked for, which a
+   manual base moves; the code of a raw file already uses the base it runs at. */
+uint64_t addressing_stored_to_local(uint64_t stored);
+uint64_t addressing_local_to_stored(uint64_t local);
+
 /* Parse a rich F5 goto expression (hex, 0x, Nt decimal, +/- relative, .local,
    OEP/entry, END). On failure writes a diagnostic to error and returns 0. */
 int addressing_parse_goto(const char *text, size_t length, size_t *target,

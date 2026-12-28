@@ -84,7 +84,9 @@ the last byte, also work. The first row starts exactly at `--offset`.
 
 `disasm --base ADDR` rebases disassembly addresses (including branch targets and
 JSON `address` fields): pass a hexadecimal base at offset 0 (`--base 0x8000`) or
-`*ADDR` to map `--offset` to `ADDR` (`--offset 0x10 --base *0x8000`).
+`*ADDR` to map `--offset` to `ADDR` (`--offset 0x10 --base *0x8000`). Pointers and
+absolute operands in an executable stay as linked and are found with any base; those
+in a raw file are taken to include the base already.
 
 A listing stops after a default number of bytes, instructions or matches. The
 JSON field `next_offset`, or a note on stderr with text output, says where the
@@ -132,6 +134,11 @@ there may be no further match from `next_offset` on.
 - `address` is the runtime address of the instruction. Branch operands show the
   target's runtime address, or on RISC-V its distance from `address`. A target in
   the same section is at file offset `offset + target - address`.
+- `target_name` in an ELF object file is the symbol that the linker will put into the
+  operand. It is missing if the operand refers to a place near a symbol, or if the
+  relocations could not all be read. In a Mach-O object file, only names that you add
+  appear. A call through an absolute address in `fs`, `gs` or 16-bit code has none,
+  because the segment base is unknown.
 
 ## Archives
 
