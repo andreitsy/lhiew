@@ -1,6 +1,7 @@
 #include "lhiew/types.h"
 #include "test_harness.h"
 #include "test_bytes.h"
+#include "lhiew/block_ops.h"
 #include "lhiew/executable.h"
 #include "lhiew/disassembler.h"
 
@@ -283,6 +284,20 @@ static void test_unreadable_sector_hides_only_itself(void) {
     ASSERT_EQ(file_byte(bad), pattern_byte(bad));
 }
 
+/* Of two reasons not to copy a block, the unreadable bytes matter more. */
+static void test_unreadable_block_is_not_just_too_long(void) {
+    static uint8_t data[3 * 64 * 1024];
+    ASSERT(open_bytes(data, sizeof(data), 16));
+    global_cfg.screencols = 80;
+    bad_offset = SECTOR;
+    ASSERT(!block_ops_copy_formatted(0, sizeof(data) - 1, HEX_MODE));
+    ASSERT(strstr(global_cfg.statusmsg, strerror(EIO)) != NULL);
+    /* Rows after the limit are not even read. */
+    bad_offset = 2 * WINDOW;
+    ASSERT(!block_ops_copy_formatted(0, sizeof(data) - 1, HEX_MODE));
+    ASSERT(strstr(global_cfg.statusmsg, "too long for the clipboard") != NULL);
+}
+
 static void test_interrupted_and_short_reads_continue(void) {
     static uint8_t bytes[2 * 64 * 1024];
     ASSERT(open_pattern(3 * WINDOW));
@@ -463,6 +478,7 @@ int main(void) {
     RUN_TEST(test_a_large_file_is_read_through_few_windows);
     RUN_TEST(test_refresh_shows_external_changes);
     RUN_TEST(test_unreadable_sector_hides_only_itself);
+    RUN_TEST(test_unreadable_block_is_not_just_too_long);
     RUN_TEST(test_symbols_are_read_when_a_name_is_needed);
     RUN_TEST(test_unreadable_symbols_are_no_error_of_the_view);
     RUN_TEST(test_unreadable_indirect_pointer_is_no_error_of_the_view);

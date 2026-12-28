@@ -6,6 +6,7 @@ a pseudo-terminal and compare its rows with what the commands print.
 """
 
 import argparse
+import base64
 import bz2
 import gzip
 import io
@@ -18,6 +19,7 @@ import struct
 import subprocess
 import tarfile
 import tempfile
+import time
 import unittest
 import zipfile
 
@@ -121,6 +123,58 @@ class ViewerParityTests(CliTestCase):
                     self.assertEqual(self.lines(command, path), rows)
                     viewer.press(b"\t")
                 viewer.quit()
+
+    def printed_to_clipboard(self, viewer, keys):
+        """The text that the viewer copies for keys, which the OSC 52 sequence carries."""
+        viewer.press(keys)
+        received, deadline = b"", time.monotonic() + 5
+        while time.monotonic() < deadline:
+            try:
+                received += os.read(viewer.master, 65536)
+            except BlockingIOError:
+                time.sleep(0.01)
+            sequence = re.search(rb"\x1b\]52;c;([^\x07]*)\x07", received)
+            if sequence:
+                viewer.buffer = received[sequence.end():]    # The next frame may be in it.
+                return base64.b64decode(sequence[1]).decode()
+        self.fail("nothing was copied")
+
+    def test_print_block_to_clipboard(self):
+        path = ARCHITECTURES / "elf_x86_64_branch.bin"
+        size = path.stat().st_size
+        print_block, mark_all = b"\x1b[1;2S", b"\x01"
+        with Viewer(self.binary, path, 80, 24, cwd=self.directory) as viewer:
+            viewer.expect_mode("text", 0, size)
+            viewer.press(b"m")
+            viewer.expect_mode("hex", 0, size)
+            copied = self.printed_to_clipboard(viewer, mark_all + print_block + b"*\r")
+            self.assertEqual(copied.splitlines(),
+                             self.lines("hex", path, "--width", 80, "--count", size))
+            viewer.expect(lambda frame: f"Printed {size} bytes (HEX) to the clipboard"
+                          in frame.lines[-1], "report")
+            copied = self.printed_to_clipboard(viewer, print_block + b"\t*\r")
+            self.assertEqual(copied.splitlines(),
+                             self.lines("disasm", path, "--offset", "0", "--count", size))
+            viewer.quit()
+
+        # A row of 16 bytes takes 78 characters, so 840 rows are the most that 64 KiB hold.
+        # One byte more is refused, with nothing copied or written.
+        path = self.file(bytes(840 * 16 + 1), "long.bin")
+        size = path.stat().st_size
+        with Viewer(self.binary, path, 80, 24, cwd=self.directory) as viewer:
+            viewer.expect_mode("text", 0, size)
+            viewer.press(b"m" + mark_all + print_block + b"*\r")
+            viewer.expect(lambda frame: "too long for the clipboard" in frame.lines[-1], "refusal")
+            self.assertNotIn(b"\x1b]52", viewer.buffer)
+            viewer.press(b"\x1b")
+            viewer.expect_mode("hex", 0, size)
+            # Alt-* moves the end of the block to the cursor.
+            viewer.press(b"g%x\r" % (size - 2))
+            viewer.expect_mode("hex", size - 2, size)
+            copied = self.printed_to_clipboard(viewer, b"\x1b*" + print_block + b"*\r")
+            self.assertEqual(len(copied), 840 * 78)
+            viewer.quit()
+        self.assertFalse((self.directory / "*").exists())
 
     def test_search_positions(self):
         path = self.file(b"PK..PKPK" + bytes(40) + b"PK")

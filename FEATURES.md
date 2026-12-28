@@ -18,7 +18,6 @@ Last audited on 2026-12-28.
 
 Marking, coloring, writing, reading, filling, copying, moving and deleting blocks work as in Hiew. These do not:
 
-- **Print to the clipboard** — `Shift-F4` can print the block there. LHiew's `Shift-F4` writes to a file only.
 - **Insert mode** — `Ins` makes copy, move and read insert the block. In LHiew it affects `Shift-F5` only; `Ctrl-F2` always overwrites and stops at the end of the file.
 - **Blocks from other files** — with nothing marked, Hiew uses the last file in its history that has a marked block. LHiew's `Ctrl-F2` asks for a path, offset and length.
 - **Transcoding** *(6.03)* — the write-block dialog has a `Table` (As Is, Windows-1251, Koi-8) that converts the encoding on the way.
