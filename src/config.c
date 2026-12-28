@@ -457,6 +457,7 @@ int config_is_viewer_flag(const char *arg) {
     return match_long_option(arg, "--mode", &attached) ||
            match_long_option(arg, "--offset", &attached) ||
            match_long_option(arg, "--arch", &attached) ||
+           !strcmp(arg, "--mz") ||
            match_long_option(arg, "--ini", &attached) ||
            match_long_option(arg, "--sav", &attached) ||
            match_long_option(arg, "--macro", &attached);
@@ -514,6 +515,10 @@ int config_parse_viewer_args(int argc, char *argv[], viewerStartupOptions *out,
                 return 0;
             }
             out->offset = val;
+            continue;
+        }
+        if (!positional_only && !strcmp(arg, "--mz")) {
+            out->prefer_mz = 1;
             continue;
         }
         if (!positional_only && match_long_option(arg, "--arch", &attached)) {
@@ -602,6 +607,16 @@ int config_apply_startup(const viewerStartupOptions *opts,
             if (!open_file(opts->file_path)) {
                 set_error(error, error_size, "cannot open '%s': %s", opts->file_path,
                           errno == EINVAL ? "Not a regular file or block device" : strerror(errno));
+                return 0;
+            }
+        }
+    }
+
+    if (opts->prefer_mz) {
+        const binaryInfo *info = architecture_binary_info();
+        if (!info || info->format != BINARY_FORMAT_MZ) {
+            if (!architecture_toggle_mz_header()) {
+                set_error(error, error_size, "%s", global_cfg.statusmsg);
                 return 0;
             }
         }

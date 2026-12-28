@@ -29,6 +29,9 @@ void architecture_select(size_t index);
 /* Select a 0-based slice in a universal Mach-O binary. Nonzero on success. */
 int architecture_select_slice(size_t index);
 void architecture_detect_file(void);
+/* Toggle between DOS MZ stub and PE/NE/LE/LX active header on dual-header files.
+   Returns nonzero on success, zero with a status message if not dual-header. */
+int architecture_toggle_mz_header(void);
 /* Nonzero after moving the cursor to the detected entry. */
 int architecture_jump_to_entry(void);
 const binaryInfo *architecture_binary_info(void);

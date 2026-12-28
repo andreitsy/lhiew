@@ -7,6 +7,7 @@
 typedef struct viewerStartupOptions {
     int has_mode;
     editorMode mode;
+    int prefer_mz;               /* --mz: inspect DOS MZ stub of dual-header EXE. */
     const char *offset;          /* --offset or /O[thc]=... value, or NULL. */
     const char *arch;            /* --arch ID, or NULL. */
     const char *ini_path;        /* --ini PATH, or NULL. */

@@ -271,6 +271,7 @@ int open_file(const char *filename) {
     global_cfg.is_block_device = is_block;
     global_cfg.device_write_confirmed = 0;
     global_cfg.device_write_prompt = 0;
+    global_cfg.prefer_mz_header = 0;
     global_cfg.disasm_sync_active = 0;
     global_cfg.jump_stack_count = 0;
     global_cfg.macho_slice = 0;

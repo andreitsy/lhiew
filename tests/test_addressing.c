@@ -348,6 +348,184 @@ static void test_goto_history_and_jump_return_stack(void) {
     free_disassembler_buffer();
 }
 
+static void make_ne_two_segments(uint8_t data[1024]) {
+    memset(data, 0, 1024);
+    data[0] = 'M';
+    data[1] = 'Z';
+    put16_le(data + 2, 0x80);
+    put16_le(data + 4, 1);
+    put16_le(data + 8, 4);
+    put16_le(data + 20, 0x08);
+    put16_le(data + 22, 0);
+    put32_le(data + 60, 0x80);
+    data[0x80] = 'N';
+    data[0x81] = 'E';
+    put16_le(data + 0x80 + 20, 0x04); /* IP */
+    put16_le(data + 0x80 + 22, 1);    /* CS = seg 1 */
+    put16_le(data + 0x80 + 28, 2);    /* 2 segments */
+    put16_le(data + 0x80 + 34, 0x40); /* segtab at 0xc0 */
+    put16_le(data + 0x80 + 50, 4);    /* shift 4 */
+    data[0x80 + 54] = 2;
+    /* Seg 1: offset 0x200, len 0x40, code */
+    put16_le(data + 0xc0, 0x20);
+    put16_le(data + 0xc2, 0x40);
+    put16_le(data + 0xc4, 0x0000);
+    put16_le(data + 0xc6, 0x40);
+    /* Seg 2: offset 0x250, len 0x30, data */
+    put16_le(data + 0xc8, 0x25);
+    put16_le(data + 0xca, 0x30);
+    put16_le(data + 0xcc, 0x0001);
+    put16_le(data + 0xce, 0x30);
+    memset(data + 0x200, 0x90, 0x40);
+}
+
+static void test_ne_segment_offset_and_current_segment_goto(void) {
+    uint8_t data[1024];
+    make_ne_two_segments(data);
+    setup_bytes(data, sizeof(data));
+
+    uint64_t local = 0;
+    size_t off = 0;
+    ASSERT(addressing_offset_to_local(0x204, &local));
+    ASSERT_EQ(local, UINT64_C(0x00010004));
+    ASSERT(addressing_offset_to_local(0x260, &local));
+    ASSERT_EQ(local, UINT64_C(0x00020010));
+
+    /* From header (not in any segment): .OOOO fails, .SSSSOOOO succeeds. */
+    ASSERT(!editor_goto(".10", 3));
+    ASSERT_STR_EQ(global_cfg.statusmsg, "Incorrect jump calculation");
+    ASSERT(editor_goto(".10010", 6));
+    ASSERT_EQ(global_cfg.cur_byte, (size_t)0x210);
+
+    /* Inside Segment 1: .OOOO addresses Segment 1. */
+    ASSERT(editor_goto(".30", 3));
+    ASSERT_EQ(global_cfg.cur_byte, (size_t)0x230);
+    ASSERT(!editor_goto(".40", 3)); /* Past Segment 1 end */
+    ASSERT_STR_EQ(global_cfg.statusmsg, "Incorrect jump calculation");
+
+    /* Switch to Segment 2 via .SSSSOOOO, then use current-segment .OOOO. */
+    ASSERT(editor_goto(".00020015", 9));
+    ASSERT_EQ(global_cfg.cur_byte, (size_t)0x265);
+    ASSERT(editor_goto(".20", 3));
+    ASSERT_EQ(global_cfg.cur_byte, (size_t)0x270);
+    ASSERT(!editor_goto(".35", 3)); /* Past Segment 2 end */
+    ASSERT_STR_EQ(global_cfg.statusmsg, "Incorrect jump calculation");
+
+    ASSERT(editor_goto("OEP", 3));
+    ASSERT_EQ(global_cfg.cur_byte, (size_t)0x204);
+    ASSERT(addressing_local_to_offset(0x0002002f, &off));
+    ASSERT_EQ(off, (size_t)0x27f);
+    free_disassembler_buffer();
+}
+
+static void test_le_and_lx_va_goto_large_object(void) {
+    const size_t pages = 20; /* 80 KiB > 64 KiB */
+    const size_t page_size = 4096;
+    const size_t datapage = 0x400;
+    const size_t total = datapage + pages * page_size;
+    uint8_t *data = calloc(total, 1);
+    ASSERT_NE(data, NULL);
+
+    for (int is_lx = 0; is_lx <= 1; ++is_lx) {
+        memset(data, 0, total);
+        data[0] = 'M';
+        data[1] = 'Z';
+        put32_le(data + 60, 0x80);
+        uint8_t *h = data + 0x80;
+        h[0] = 'L';
+        h[1] = is_lx ? 'X' : 'E';
+        put16_le(h + 8, 2);
+        put32_le(h + 0x14, (uint32_t)pages);
+        put32_le(h + 0x18, 1);
+        put32_le(h + 0x1c, 0x12345);
+        put32_le(h + 0x28, (uint32_t)page_size);
+        put32_le(h + 0x2c, is_lx ? 0 : (uint32_t)page_size);
+        put32_le(h + 0x40, 0xb0);
+        put32_le(h + 0x44, 1);
+        put32_le(h + 0x48, 0xc8);
+        put32_le(h + 0x80, (uint32_t)datapage);
+        put32_le(h + 0xb0, (uint32_t)(pages * page_size));
+        put32_le(h + 0xb4, 0x10000);
+        put32_le(h + 0xb8, 0x2005);
+        put32_le(h + 0xbc, 1);
+        put32_le(h + 0xc0, (uint32_t)pages);
+        for (size_t k = 0; k < pages; ++k) {
+            if (is_lx) {
+                uint8_t *pg = h + 0xc8 + k * 8;
+                put32_le(pg, (uint32_t)(k * page_size));
+                put16_le(pg + 4, (uint16_t)page_size);
+            } else {
+                uint8_t *pg = h + 0xc8 + k * 4;
+                uint32_t phys = (uint32_t)(k + 1);
+                pg[0] = (uint8_t)(phys >> 16);
+                pg[1] = (uint8_t)(phys >> 8);
+                pg[2] = (uint8_t)phys;
+            }
+        }
+        setup_bytes(data, total);
+
+        uint64_t local = 0;
+        ASSERT(addressing_offset_to_local(datapage + 0x12345, &local));
+        ASSERT_EQ(local, UINT64_C(0x22345));
+        ASSERT(editor_goto(".22345", 6));
+        ASSERT_EQ(global_cfg.cur_byte, datapage + 0x12345);
+        ASSERT(editor_goto("OEP", 3));
+        ASSERT_EQ(global_cfg.cur_byte, datapage + 0x12345);
+        ASSERT(!editor_goto(".30000", 6));
+        ASSERT_STR_EQ(global_cfg.statusmsg, "Incorrect jump calculation");
+        free_disassembler_buffer();
+    }
+    free(data);
+}
+
+static void test_dual_exe_mz_toggle_addressing(void) {
+    uint8_t data[1024];
+    make_pe32(data);
+    /* Populate a valid DOS MZ stub before e_lfanew = 0x80 (code at 0x40..0x80, CS:IP = 0:0x08). */
+    put16_le(data + 2, 0x80);
+    put16_le(data + 4, 2); /* Larger than e_lfanew to verify stub bound clamping. */
+    put16_le(data + 8, 4);
+    put16_le(data + 20, 0x08);
+    put16_le(data + 22, 0);
+    setup_bytes(data, sizeof(data));
+
+    ASSERT_EQ(global_cfg.prefer_mz_header, 0);
+    ASSERT_EQ(global_cfg.disassembler_mode, MODE_LONG_COMPAT_32);
+    ASSERT(editor_goto("OEP", 3));
+    ASSERT_EQ(global_cfg.cur_byte, (size_t)0x210);
+    ASSERT(editor_goto(".401010", 7));
+    ASSERT_EQ(global_cfg.cur_byte, (size_t)0x210);
+
+    /* Toggle to DOS MZ header */
+    ASSERT(architecture_toggle_mz_header());
+    ASSERT_EQ(global_cfg.prefer_mz_header, 1);
+    ASSERT_EQ(global_cfg.disassembler_mode, REAL);
+    ASSERT_STR_EQ(architecture_detection_label(), "DOS MZ");
+    ASSERT(editor_goto("OEP", 3));
+    ASSERT_EQ(global_cfg.cur_byte, (size_t)0x48);
+    ASSERT(editor_goto(".08", 3));
+    ASSERT_EQ(global_cfg.cur_byte, (size_t)0x48);
+    ASSERT(!editor_goto(".40", 3)); /* Past e_lfanew (0x80) */
+    ASSERT(!editor_goto(".401010", 7));
+
+    /* Toggle back to PE32 header */
+    ASSERT(architecture_toggle_mz_header());
+    ASSERT_EQ(global_cfg.prefer_mz_header, 0);
+    ASSERT_EQ(global_cfg.disassembler_mode, MODE_LONG_COMPAT_32);
+    ASSERT_STR_EQ(architecture_detection_label(), "PE");
+    ASSERT(editor_goto("OEP", 3));
+    ASSERT_EQ(global_cfg.cur_byte, (size_t)0x210);
+
+    /* Non-dual ELF rejects toggle cleanly */
+    free_disassembler_buffer();
+    uint8_t elf[512];
+    make_elf64(elf);
+    setup_bytes(elf, sizeof(elf));
+    ASSERT(!architecture_toggle_mz_header());
+    ASSERT_EQ(global_cfg.prefer_mz_header, 0);
+    free_disassembler_buffer();
+}
+
 int main(void) {
     printf("test_addressing:\n");
     RUN_TEST(test_elf_va_roundtrip_and_unmapped);
@@ -356,5 +534,8 @@ int main(void) {
     RUN_TEST(test_rich_goto_expressions);
     RUN_TEST(test_manual_rebase_and_disasm_address);
     RUN_TEST(test_goto_history_and_jump_return_stack);
+    RUN_TEST(test_ne_segment_offset_and_current_segment_goto);
+    RUN_TEST(test_le_and_lx_va_goto_large_object);
+    RUN_TEST(test_dual_exe_mz_toggle_addressing);
     TEST_REPORT();
 }

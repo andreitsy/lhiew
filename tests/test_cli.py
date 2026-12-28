@@ -1905,6 +1905,87 @@ class UniversalMachOAndHybridPeTests(CliTestCase):
         self.assertTrue(any("DVRT v1" in t and "[ARM64X]" in t for t in ax_texts))
         self.assertTrue(any("ARM64X Dynamic Relocation (symbol=6)" in t for t in ax_texts))
 
+    def test_ne_le_dual_mz_vxd_and_netware_subtypes_cli(self):
+        from import_fixtures import linear_fixture, ne_fixture, nlm_fixture, u16, u32
+
+        # NE automatic 16-bit detection + SSSSOOOO local offset
+        ne_data = bytearray(ne_fixture().data)
+        u16(ne_data, 0x80 + 20, 0x02)  # IP = 2
+        u16(ne_data, 0x80 + 22, 1)     # CS = seg 1
+        ne_data[0x200:0x206] = b"\x90\x90\xb8\x34\x12\xc3"
+        ne_path = self.file(bytes(ne_data), "sample_ne.exe")
+        ne_info = self.json("info", ne_path)
+        self.assertEqual((ne_info["detected"], ne_info["architecture"], ne_info["entry"]),
+                         ("NE", "x86-16", "0x202"))
+        ne_dis = self.json("disasm", ne_path, "--offset", ".10002", "--count", "2")
+        self.assertEqual(ne_dis["rows"][0]["offset"], "0x202")
+        self.assertEqual(ne_dis["rows"][0]["address"], "0x10002")
+        self.assertIn("0x1234", ne_dis["rows"][0]["text"])
+
+        # LE automatic 32-bit detection + VMMcall/VxDcall decoding + --mz dual-EXE toggle
+        le_data = bytearray(linear_fixture(lx=False).data)
+        u16(le_data, 20, 0x04)  # MZ stub IP = 4
+        le_data[0x40:0x47] = b"\x90\x90\x90\x90\xcd\x20\xc3"
+        # Put VMMcall Get_VMM_Version + VxDcall IFSMgr.InstallFileSystemApiHook + ret at datapage
+        le_data[0x280:0x28d] = (
+            b"\xcd\x20\x00\x00\x01\x00"
+            b"\xcd\x20\x67\x00\x40\x00"
+            b"\xc3"
+        )
+        le_path = self.file(bytes(le_data), "driver.vxd")
+        le_info = self.json("info", le_path)
+        self.assertEqual((le_info["detected"], le_info["architecture"], le_info["entry"]),
+                         ("LE", "x86-32", "0x280"))
+        le_dis = self.json("disasm", le_path, "--count", "3")
+        self.assertEqual([r["text"] for r in le_dis["rows"]],
+                         ["VMMcall Get_VMM_Version", "VxDcall IFSMgr.InstallFileSystemApiHook", "ret"])
+        self.assertEqual(le_dis["rows"][0]["address"], "0x1000")
+
+        # --mz switches dual-header LE to DOS MZ real16 stub (entry 0x44, ordinary int $0x20)
+        mz_info = self.json("info", le_path, "--mz")
+        self.assertEqual((mz_info["detected"], mz_info["architecture"], mz_info["entry"]),
+                         ("DOS MZ", "x86-real16", "0x44"))
+        mz_hdr = self.json("headers", le_path, "--mz")
+        self.assertEqual((mz_hdr["format"], mz_hdr["status"]), ("MZ", "ok"))
+        mz_dis = self.json("disasm", le_path, "--mz", "--count", "2")
+        self.assertEqual(mz_dis["rows"][0]["offset"], "0x44")
+        self.assertEqual(mz_dis["rows"][0]["bytes"], "cd20")
+        self.assertIn("int", mz_dis["rows"][0]["text"])
+        self.assertIn("Not a dual-header", self.error("info", ELF, "--mz"))
+
+        # Interactive F8 'H' toggles between LE and DOS MZ headers
+        F8 = b"\x1b[19~"
+        with Viewer(self.binary, le_path, 100, 24) as viewer:
+            viewer.expect_mode("text", 0, len(le_data))
+            viewer.press(F8)
+            viewer.expect(lambda f: "LE Imports" in f.lines[0], "LE browser open")
+            viewer.press(b"H")
+            viewer.expect(lambda f: "MZ Headers/regions" in f.lines[0]
+                          and "Active header: DOS MZ" in f.lines[-1],
+                          "H switched dual-header LE to DOS MZ")
+            viewer.press(b"H")
+            viewer.expect(lambda f: "LE Headers/regions" in f.lines[0]
+                          and "Active header: LE" in f.lines[-1],
+                          "H switched back to LE")
+            viewer.quit()
+
+        # NetWare DSK and LAN v3/v4 subtypes in lhiew info and lhiew headers
+        for version, mtype, modname, subtype in (
+            (4, 2, b"IDE.DSK", "DSK"),
+            (3, 1, b"NIC.LAN", "LAN"),
+        ):
+            nlm = bytearray(nlm_fixture().data)
+            u32(nlm, 24, version)
+            nlm[28:42] = bytes([len(modname)]) + modname + b"\x00" * (13 - len(modname))
+            u32(nlm, 122, mtype)
+            p = self.file(bytes(nlm), f"mod_{subtype.lower()}.bin")
+            info = self.json("info", p)
+            self.assertEqual((info["detected"], info["architecture"], info["entry"]),
+                             (subtype, "x86-32", "0x104"))
+            hdr = self.json("headers", p)
+            self.assertEqual((hdr["format"], hdr["status"]), (subtype, "ok"))
+            self.assertIn(f"{subtype} v{version} i386", hdr["rows"][0]["text"])
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

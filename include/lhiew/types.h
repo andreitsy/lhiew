@@ -132,6 +132,7 @@ typedef struct editorConfig {
     int               binary_detected;
     size_t            macho_slice;
     int               macho_slice_selected;
+    int               prefer_mz_header;
     int               editing;
     int               insert_mode;
     int               edit_ascii;

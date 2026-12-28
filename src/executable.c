@@ -659,8 +659,9 @@ static void merge_fixups(executableFixups *fixups) {
 
 int exe_collect_mz_fixups(byteSource *file, executableFixups *fixups) {
     size_t size = file->size;
-    uint8_t hdr[28];
-    if (size < 28 || !source_read(file, 0, hdr, sizeof(hdr)) || memcmp(hdr, "MZ", 2) != 0)
+    uint8_t hdr[64] = {0};
+    size_t head = size < sizeof(hdr) ? size : sizeof(hdr);
+    if (size < 28 || !source_read(file, 0, hdr, head) || memcmp(hdr, "MZ", 2) != 0)
         return 1;
     uint16_t last_page = read_le16(hdr + 2);
     uint16_t pages = read_le16(hdr + 4);
@@ -670,8 +671,22 @@ int exe_collect_mz_fixups(byteSource *file, executableFixups *fixups) {
     size_t header_bytes = (size_t)header_paras * 16;
     if (!pages || last_page >= 512 || header_bytes < 28)
         return 1;
+    size_t mz_limit = size;
+    if (size >= 64) {
+        size_t e_lfanew = read_le32(hdr + 60);
+        if (e_lfanew >= 64 && byte_span(size, e_lfanew, 2)) {
+            uint8_t sig[4] = {0};
+            size_t left = size - e_lfanew;
+            source_read(file, e_lfanew, sig, left < sizeof(sig) ? left : sizeof(sig));
+            if ((left >= 4 && !memcmp(sig, "PE\0\0", 4)) ||
+                !memcmp(sig, "NE", 2) || !memcmp(sig, "LE", 2) || !memcmp(sig, "LX", 2))
+                mz_limit = e_lfanew;
+        }
+    }
     size_t image_size = (size_t)(pages - 1) * 512 + (last_page ? last_page : 512);
-    if (image_size > size || header_bytes > image_size)
+    if (mz_limit < size && image_size > mz_limit)
+        image_size = mz_limit;
+    if (image_size > mz_limit || header_bytes > image_size)
         return 1;
     if (!relocs || reloc_off > header_bytes || relocs > (header_bytes - reloc_off) / 4)
         return 1;
@@ -706,7 +721,7 @@ int executable_collect_fixups(byteSource *file, executableFixups *fixups) {
         return 0;
 
     if (file->size >= 2 && !memcmp(data, "MZ", 2)) {
-        if (file->size >= 64) {
+        if (!global_cfg.prefer_mz_header && file->size >= 64) {
             size_t header = read_le32(data + 60);
             if (header >= 64 && byte_span(file->size, header, 2)) {
                 uint8_t sig[4] = {0};
@@ -823,7 +838,7 @@ void executable_parse(byteSource *file, executableInfo *info) {
         }
     }
     if (size >= 2 && !memcmp(data, "MZ", 2)) {
-        if (size >= 64) {
+        if (!global_cfg.prefer_mz_header && size >= 64) {
             size_t header = read_le32(data + 60);
             if (header >= 64 && byte_span(size, header, 2)) {
                 size_t left = size - header;

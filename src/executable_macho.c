@@ -422,8 +422,9 @@ int exe_parse_te(byteSource *file, executableInfo *info) {
 int exe_parse_mz(byteSource *file, executableInfo *info) {
     snprintf(info->format, sizeof(info->format), "MZ");
     size_t size = file->size;
-    uint8_t hdr[28];
-    if (size < 28 || !source_read(file, 0, hdr, 28))
+    uint8_t hdr[64] = {0};
+    size_t head = size < sizeof(hdr) ? size : sizeof(hdr);
+    if (size < 28 || !source_read(file, 0, hdr, head))
         return exe_error(info, EXE_MALFORMED, "Truncated DOS header");
 
     uint16_t last_page = read_le16(hdr + 2);
@@ -439,8 +440,22 @@ int exe_parse_mz(byteSource *file, executableInfo *info) {
     size_t header_bytes = (size_t)header_paras * 16;
     if (!pages || last_page >= 512 || header_bytes < 28)
         return exe_error(info, EXE_MALFORMED, "Invalid DOS MZ header");
+    size_t mz_limit = size;
+    if (size >= 64) {
+        size_t e_lfanew = read_le32(hdr + 60);
+        if (e_lfanew >= 64 && byte_span(size, e_lfanew, 2)) {
+            uint8_t sig[4] = {0};
+            size_t left = size - e_lfanew;
+            source_read(file, e_lfanew, sig, left < sizeof(sig) ? left : sizeof(sig));
+            if ((left >= 4 && !memcmp(sig, "PE\0\0", 4)) ||
+                !memcmp(sig, "NE", 2) || !memcmp(sig, "LE", 2) || !memcmp(sig, "LX", 2))
+                mz_limit = e_lfanew;
+        }
+    }
     size_t image_size = (size_t)(pages - 1) * 512 + (last_page ? last_page : 512);
-    if (image_size > size || header_bytes > image_size)
+    if (mz_limit < size && image_size > mz_limit)
+        image_size = mz_limit;
+    if (image_size > mz_limit || header_bytes > image_size)
         return exe_error(info, EXE_MALFORMED, "DOS MZ image extends past file");
     if (relocs && (reloc_off > header_bytes || relocs > (header_bytes - reloc_off) / 4))
         return exe_error(info, EXE_MALFORMED, "Invalid DOS MZ relocation table");

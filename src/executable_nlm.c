@@ -146,13 +146,17 @@ int exe_parse_nlm(byteSource *file, executableInfo *info) {
     source_read(file, 0, data, size < sizeof(data) ? size : sizeof(data));
     if (size < 24) return nlm_bad(info);
     if (memcmp(data, NLM_SIGNATURE, 24))
-        return exe_error(info, EXE_UNSUPPORTED, "Only i386 NLM v4 import tables are supported");
+        return exe_error(info, EXE_UNSUPPORTED, "Only i386 NLM v3/v4 import tables are supported");
     if (size < NLM_HEADER_SIZE) return nlm_bad(info);
-    if (read_le32(data + 24) != 4)
-        return exe_error(info, EXE_UNSUPPORTED, "Only i386 NLM v4 import tables are supported");
+    uint32_t version = read_le32(data + 24);
+    if (!nlm_version_supported(version))
+        return exe_error(info, EXE_UNSUPPORTED, "Only i386 NLM v3/v4 import tables are supported");
     size_t module_length = data[28];
     size_t header_end;
     if (!nlm_header_end(file, data, &header_end)) return nlm_bad(info);
+    const char *subtype = nlm_module_subtype(data);
+    uint32_t module_type = read_le32(data + NLM_MODULE_TYPE_OFFSET);
+    snprintf(info->format, sizeof(info->format), "%s", subtype);
     size_t code_offset = read_le32(data + 42), code_size = read_le32(data + 46);
     size_t data_offset = read_le32(data + 50), data_size = read_le32(data + 54);
     size_t bss_size = read_le32(data + 58);
@@ -165,8 +169,9 @@ int exe_parse_nlm(byteSource *file, executableInfo *info) {
     }
     char module[256] = {0};
     source_read(file, 29, module, module_length);
-    if (!exe_add(info, EXE_HEADER, 0, header_end, "NLM v4 i386: %s | entry code+0x%X",
-                 module, read_le32(data + 110))) return 0;
+    if (!exe_add(info, EXE_HEADER, 0, header_end,
+                 "%s v%" PRIu32 " i386: %s (type %" PRIu32 ") | entry code+0x%X",
+                 subtype, version, module, module_type, read_le32(data + 110))) return 0;
     if (code_size && !exe_add(info, EXE_REGION, code_offset, code_size,
                              "Code image: %zu bytes; entry file 0x%zX",
                              code_size, code_offset + read_le32(data + 110))) return 0;
@@ -195,6 +200,8 @@ int exe_parse_nlm(byteSource *file, executableInfo *info) {
             if (byte_overlap(ranges[i].start, ranges[i].length,
                              ranges[j].start, ranges[j].length)) return nlm_bad(info);
     }
-    snprintf(info->message, sizeof(info->message), "Primary i386 NLM image; import names require equal-length replacements");
+    snprintf(info->message, sizeof(info->message),
+             "Primary i386 %s v%" PRIu32 " image; import names require equal-length replacements",
+             subtype, version);
     return 1;
 }

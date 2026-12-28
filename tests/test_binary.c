@@ -341,7 +341,8 @@ static void test_mz_and_extended_dos_formats(void) {
     for (size_t i = 0; i < 3; ++i) {
         memcpy(data + 96, signatures[i], 2);
         binary_detect(memory_source(data, sizeof(data)), &info);
-        ASSERT_EQ(info.status, BINARY_UNSUPPORTED);
+        /* Only 32 bytes remain at offset 96: NE (64B) and LE/LX (176B) headers are truncated. */
+        ASSERT_EQ(info.status, BINARY_MALFORMED);
         ASSERT_EQ(info.architecture.id, ARCH_UNKNOWN);
         ASSERT(!info.has_entry);
     }
@@ -922,6 +923,329 @@ static void test_hybrid_pe_arm64ec_and_arm64x(void) {
     ASSERT_STR_EQ(binary_info_format_label(&info), "PE");
 }
 
+static void make_ne_image(uint8_t data[1024]) {
+    memset(data, 0, 1024);
+    memcpy(data, "MZ", 2);
+    put16(data + 2, 0x80, 0);
+    put16(data + 4, 1, 0);
+    put16(data + 8, 4, 0);
+    put16(data + 20, 0x08, 0);
+    put16(data + 22, 0, 0);
+    put32(data + 60, 0x80, 0);
+    memcpy(data + 0x80, "NE", 2);
+    put16(data + 0x80 + 20, 0x06, 0); /* initial IP */
+    put16(data + 0x80 + 22, 1, 0);    /* initial CS (1-based seg 1) */
+    put16(data + 0x80 + 28, 2, 0);    /* 2 segments */
+    put16(data + 0x80 + 34, 0x40, 0); /* segment table at 0xc0 */
+    put16(data + 0x80 + 50, 4, 0);    /* align shift 4 (16-byte sectors) */
+    data[0x80 + 54] = 2;              /* Windows */
+    /* Segment 1: code at 0x20 << 4 = 0x200, len 0x40 */
+    put16(data + 0xc0, 0x20, 0);
+    put16(data + 0xc2, 0x40, 0);
+    put16(data + 0xc4, 0x0000, 0);
+    put16(data + 0xc6, 0x40, 0);
+    /* Segment 2: data at 0x25 << 4 = 0x250, len 0x20 */
+    put16(data + 0xc8, 0x25, 0);
+    put16(data + 0xca, 0x20, 0);
+    put16(data + 0xcc, 0x0001, 0);
+    put16(data + 0xce, 0x20, 0);
+    memset(data + 0x200, 0x90, 0x40);
+}
+
+static void test_ne_detection_entry_and_segments(void) {
+    uint8_t data[1024];
+    make_ne_image(data);
+    binaryInfo info;
+    binaryRegion region;
+    size_t offset = 0;
+
+    binary_detect(memory_source(data, sizeof(data)), &info);
+    ASSERT_EQ(info.status, BINARY_DETECTED);
+    ASSERT_EQ(info.format, BINARY_FORMAT_NE);
+    ASSERT_STR_EQ(binary_format_name(info.format), "NE");
+    ASSERT_EQ(info.architecture.id, ARCH_X86);
+    ASSERT_EQ(info.architecture.x86_mode, MODE_LONG_COMPAT_16);
+    ASSERT(!info.architecture.big_endian);
+    ASSERT(info.is_dual_header);
+    ASSERT(info.has_entry);
+    ASSERT_EQ(info.entry_offset, (size_t)0x206);
+
+    /* Hiew SSSSOOOO segment addressing */
+    ASSERT(binary_region_at(memory_source(data, sizeof(data)), &info, 0x206, &region));
+    ASSERT_EQ(region.offset, (size_t)0x200);
+    ASSERT_EQ(region.size, (size_t)0x40);
+    ASSERT_EQ(region.address, UINT64_C(0x00010000));
+    ASSERT(region.executable);
+    ASSERT(binary_region_at(memory_source(data, sizeof(data)), &info, 0x255, &region));
+    ASSERT_EQ(region.offset, (size_t)0x250);
+    ASSERT_EQ(region.size, (size_t)0x20);
+    ASSERT_EQ(region.address, UINT64_C(0x00020000));
+    ASSERT(!region.executable);
+    ASSERT(!binary_region_at(memory_source(data, sizeof(data)), &info, 0x240, &region));
+
+    ASSERT(binary_address_to_offset(memory_source(data, sizeof(data)), &info, 0x00010006, &offset));
+    ASSERT_EQ(offset, (size_t)0x206);
+    ASSERT(binary_address_to_offset(memory_source(data, sizeof(data)), &info, 0x00020010, &offset));
+    ASSERT_EQ(offset, (size_t)0x260);
+    ASSERT(!binary_address_to_offset(memory_source(data, sizeof(data)), &info, 0x00010040, &offset));
+    ASSERT(!binary_address_to_offset(memory_source(data, sizeof(data)), &info, 0x00030000, &offset));
+    ASSERT(!binary_address_to_offset(memory_source(data, sizeof(data)), &info, 0x00000006, &offset));
+
+    /* CS=0 falls back to first executable segment */
+    put16(data + 0x80 + 22, 0, 0);
+    binary_detect(memory_source(data, sizeof(data)), &info);
+    ASSERT_EQ(info.status, BINARY_DETECTED);
+    ASSERT(info.has_entry);
+    ASSERT_EQ(info.entry_offset, (size_t)0x200);
+
+    /* Align shift 0 defaults to 9 (512-byte sectors) */
+    make_ne_image(data);
+    put16(data + 0x80 + 50, 0, 0);
+    put16(data + 0xc0, 1, 0); /* 1 << 9 = 0x200 */
+    put16(data + 0xc8, 0, 0); /* zero-fill seg 2 */
+    binary_detect(memory_source(data, sizeof(data)), &info);
+    ASSERT_EQ(info.status, BINARY_DETECTED);
+    ASSERT_EQ(info.entry_offset, (size_t)0x206);
+
+    /* Self-loading Windows NE is explicitly unsupported */
+    make_ne_image(data);
+    put16(data + 0x80 + 12, 0x0800, 0);
+    binary_detect(memory_source(data, sizeof(data)), &info);
+    ASSERT_EQ(info.status, BINARY_UNSUPPORTED);
+    ASSERT_EQ(info.architecture.id, ARCH_UNKNOWN);
+
+    /* Malformed cases */
+    make_ne_image(data);
+    put16(data + 0x80 + 22, 5, 0); /* CS > segments */
+    binary_detect(memory_source(data, sizeof(data)), &info);
+    ASSERT_EQ(info.status, BINARY_MALFORMED);
+    make_ne_image(data);
+    put16(data + 0x80 + 50, 32, 0); /* shift >= 32 */
+    binary_detect(memory_source(data, sizeof(data)), &info);
+    ASSERT_EQ(info.status, BINARY_MALFORMED);
+    make_ne_image(data);
+    put16(data + 0xc0, 0x100, 0); /* segment past EOF */
+    binary_detect(memory_source(data, sizeof(data)), &info);
+    ASSERT_EQ(info.status, BINARY_MALFORMED);
+}
+
+static uint8_t *make_linear_image(int is_lx, uint32_t obj_flags, size_t pages,
+                                  uint32_t eip, size_t *out_size) {
+    size_t hdr = 0x80;
+    size_t datapage = 0x400;
+    size_t page_size = 4096;
+    size_t total = datapage + pages * page_size;
+    uint8_t *data = calloc(total, 1);
+    if (!data) return NULL;
+    memcpy(data, "MZ", 2);
+    put16(data + 2, 0x80, 0);
+    put16(data + 4, 3, 0); /* Intentionally larger than e_lfanew to test clamping. */
+    put16(data + 8, 4, 0);
+    put16(data + 20, 0x0a, 0);
+    put16(data + 22, 0, 0);
+    put32(data + 60, (uint32_t)hdr, 0);
+    uint8_t *h = data + hdr;
+    memcpy(h, is_lx ? "LX" : "LE", 2);
+    put16(h + 8, 2, 0); /* 386 */
+    put16(h + 10, 1, 0);
+    put32(h + 0x14, (uint32_t)pages, 0);
+    put32(h + 0x18, 1, 0); /* start_obj = 1 */
+    put32(h + 0x1c, eip, 0);
+    put32(h + 0x28, (uint32_t)page_size, 0);
+    put32(h + 0x2c, is_lx ? 0 : (uint32_t)page_size, 0);
+    put32(h + 0x40, 0xb0, 0); /* objtab */
+    put32(h + 0x44, 1, 0);    /* 1 object */
+    put32(h + 0x48, 0xc8, 0); /* objmap */
+    put32(h + 0x80, (uint32_t)datapage, 0);
+    /* Object 1: virtual_size = pages * 4096, reloc_base_addr = 0x10000 */
+    put32(h + 0xb0, (uint32_t)(pages * page_size), 0);
+    put32(h + 0xb4, 0x10000, 0);
+    put32(h + 0xb8, obj_flags, 0);
+    put32(h + 0xbc, 1, 0);
+    put32(h + 0xc0, (uint32_t)pages, 0);
+    for (size_t k = 0; k < pages; ++k) {
+        if (is_lx) {
+            uint8_t *pg = h + 0xc8 + k * 8;
+            put32(pg, (uint32_t)(k * page_size), 0);
+            put16(pg + 4, (uint16_t)page_size, 0);
+            put16(pg + 6, 0, 0);
+        } else {
+            uint8_t *pg = h + 0xc8 + k * 4;
+            uint32_t phys = (uint32_t)(k + 1);
+            pg[0] = (uint8_t)(phys >> 16);
+            pg[1] = (uint8_t)(phys >> 8);
+            pg[2] = (uint8_t)phys;
+            pg[3] = 0;
+        }
+    }
+    *out_size = total;
+    return data;
+}
+
+static void test_le_and_lx_detection_va_and_large_objects(void) {
+    /* 20 pages = 80 KiB (> 64 KiB!) in both LE and LX, 32-bit and 16-bit objects. */
+    for (int is_lx = 0; is_lx <= 1; ++is_lx) {
+        size_t size = 0;
+        uint8_t *data = make_linear_image(is_lx, 0x2005, 20, 0x12345, &size);
+        ASSERT_NE(data, NULL);
+        binaryInfo info;
+        binaryRegion region;
+        size_t offset = 0;
+
+        binary_detect(memory_source(data, size), &info);
+        ASSERT_EQ(info.status, BINARY_DETECTED);
+        ASSERT_EQ(info.format, is_lx ? BINARY_FORMAT_LX : BINARY_FORMAT_LE);
+        ASSERT_EQ(info.architecture.id, ARCH_X86);
+        ASSERT_EQ(info.architecture.x86_mode, MODE_LONG_COMPAT_32);
+        ASSERT(info.is_dual_header);
+        ASSERT(info.has_entry);
+        ASSERT_EQ(info.entry_offset, (size_t)(0x400 + 0x12345));
+
+        /* Contiguous 80 KiB object coalesces into a single region > 64 KiB. */
+        ASSERT(binary_region_at(memory_source(data, size), &info, 0x400 + 0x12345, &region));
+        ASSERT_EQ(region.offset, (size_t)0x400);
+        ASSERT_EQ(region.size, (size_t)(20 * 4096));
+        ASSERT_EQ(region.address, UINT64_C(0x10000));
+        ASSERT(region.executable);
+
+        ASSERT(binary_address_to_offset(memory_source(data, size), &info, 0x22345, &offset));
+        ASSERT_EQ(offset, (size_t)(0x400 + 0x12345));
+        ASSERT(!binary_address_to_offset(memory_source(data, size), &info, 0x24000, &offset));
+        ASSERT(!binary_address_to_offset(memory_source(data, size), &info, 0x0ffff, &offset));
+
+        /* 16-bit entry object (OBJBIGDEF = 0x2000 cleared) selects 16-bit mode. */
+        put32(data + 0x80 + 0xb8, 0x0005, 0);
+        binary_detect(memory_source(data, size), &info);
+        ASSERT_EQ(info.status, BINARY_DETECTED);
+        ASSERT_EQ(info.architecture.x86_mode, MODE_LONG_COMPAT_16);
+
+        /* Non-contiguous page (page 1 zero-filled) splits mapped runs cleanly. */
+        if (is_lx) put16(data + 0x80 + 0xc8 + 8 + 6, 3, 0);
+        else data[0x80 + 0xc8 + 4 + 3] = 3;
+        binary_detect(memory_source(data, size), &info);
+        ASSERT_EQ(info.status, BINARY_DETECTED);
+        ASSERT(binary_region_at(memory_source(data, size), &info, 0x400, &region));
+        ASSERT_EQ(region.size, (size_t)4096);
+        ASSERT(!binary_address_to_offset(memory_source(data, size), &info, 0x11000, &offset));
+        ASSERT(binary_address_to_offset(memory_source(data, size), &info, 0x12000, &offset));
+        ASSERT_EQ(offset, (size_t)(0x400 + 2 * 4096));
+
+        /* Malformed / unsupported checks */
+        put32(data + 0x80 + 0x28, 0, 0); /* page_size == 0 */
+        binary_detect(memory_source(data, size), &info);
+        ASSERT_EQ(info.status, BINARY_MALFORMED);
+        put32(data + 0x80 + 0x28, 4096, 0);
+        put16(data + 0x80 + 8, 0x20, 0); /* i860 CPU */
+        binary_detect(memory_source(data, size), &info);
+        ASSERT_EQ(info.status, BINARY_UNSUPPORTED);
+        free(data);
+    }
+}
+
+static void test_dual_exe_prefer_mz_header(void) {
+    uint8_t pe[1024];
+    make_pe(pe, 0, 0x14c);
+    put16(pe + 2, 0x80, 0);
+    put16(pe + 4, 3, 0); /* Exceeds e_lfanew (0x40 -> bump to 0x80 below) */
+    put16(pe + 8, 4, 0); /* 0x40 header */
+    put16(pe + 20, 0x0c, 0);
+    put16(pe + 22, 0, 0);
+    /* Rebuild PE at e_lfanew = 0x80 so DOS stub sits cleanly at 0x40..0x80. */
+    memmove(pe + 0x80, pe + 0x40, 24 + 96 + 40);
+    memset(pe + 0x40, 0x90, 0x40);
+    put32(pe + 60, 0x80, 0);
+
+    binaryInfo info;
+    binaryRegion region;
+    global_cfg.prefer_mz_header = 0;
+    binary_detect(memory_source(pe, sizeof(pe)), &info);
+    ASSERT_EQ(info.status, BINARY_DETECTED);
+    ASSERT_EQ(info.format, BINARY_FORMAT_PE);
+    ASSERT(info.is_dual_header);
+    ASSERT_EQ(info.architecture.x86_mode, MODE_LONG_COMPAT_32);
+    ASSERT_EQ(info.entry_offset, (size_t)516);
+
+    global_cfg.prefer_mz_header = 1;
+    binary_detect(memory_source(pe, sizeof(pe)), &info);
+    ASSERT_EQ(info.status, BINARY_DETECTED);
+    ASSERT_EQ(info.format, BINARY_FORMAT_MZ);
+    ASSERT(info.is_dual_header);
+    ASSERT_EQ(info.architecture.id, ARCH_X86);
+    ASSERT_EQ(info.architecture.x86_mode, REAL);
+    ASSERT(info.has_entry);
+    ASSERT_EQ(info.entry_offset, (size_t)0x4c);
+    ASSERT_EQ(info.data_offset, (size_t)0x40);
+    ASSERT_EQ(info.data_size, (size_t)0x40); /* Bounded strictly before e_lfanew (0x80). */
+    ASSERT(binary_region_at(memory_source(pe, sizeof(pe)), &info, 0x4c, &region));
+    ASSERT_EQ(region.offset, (size_t)0x40);
+    ASSERT_EQ(region.size, (size_t)0x40);
+    ASSERT(!binary_region_at(memory_source(pe, sizeof(pe)), &info, 0x80, &region));
+
+    /* Same check on dual-header NE and LE files */
+    uint8_t ne[1024];
+    make_ne_image(ne);
+    binary_detect(memory_source(ne, sizeof(ne)), &info);
+    ASSERT_EQ(info.status, BINARY_DETECTED);
+    ASSERT_EQ(info.format, BINARY_FORMAT_MZ);
+    ASSERT(info.is_dual_header);
+    ASSERT_EQ(info.entry_offset, (size_t)0x48);
+    ASSERT_EQ(info.data_size, (size_t)0x40);
+
+    size_t le_size = 0;
+    uint8_t *le = make_linear_image(0, 0x2005, 2, 0x10, &le_size);
+    ASSERT_NE(le, NULL);
+    binary_detect(memory_source(le, le_size), &info);
+    ASSERT_EQ(info.status, BINARY_DETECTED);
+    ASSERT_EQ(info.format, BINARY_FORMAT_MZ);
+    ASSERT(info.is_dual_header);
+    ASSERT_EQ(info.entry_offset, (size_t)0x4a);
+    ASSERT_EQ(info.data_size, (size_t)0x40);
+    free(le);
+    global_cfg.prefer_mz_header = 0;
+}
+
+static void test_nlm_versions_and_subtypes(void) {
+    uint8_t data[512];
+    binaryInfo info;
+    const struct {
+        uint32_t version;
+        uint32_t module_type;
+        const char *name;
+        const char *expected;
+    } cases[] = {
+        {3, 0, "CORE.NLM", "NLM"},
+        {4, 1, "NE2000.NLM", "LAN"},
+        {4, 2, "IDEATA.NLM", "DSK"},
+        {3, 3, "LONG.NLM", "NAM"},
+        {4, 14, "AHA2940.NLM", "HAM"},
+        {4, 15, "IDEHD.NLM", "CDM"},
+        {4, 5, "MIRROR.NLM", "MSL"},
+        {4, 20, "MIR2.NLM", "MSL"},
+        {4, 0, "IDE.DSK", "DSK"},
+        {3, 0, "NIC.LAN", "LAN"},
+        {4, 0, "MAC.NAM", "NAM"},
+        {4, 0, "SCSI.HAM", "HAM"},
+        {4, 0, "TAPE.CDM", "CDM"},
+        {4, 0, "SFT3.MSL", "MSL"},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        make_nlm_image(data);
+        put32(data + 24, cases[i].version, 0);
+        memset(data + 28, 0, 14);
+        size_t len = strlen(cases[i].name);
+        data[28] = (uint8_t)len;
+        memcpy(data + 29, cases[i].name, len);
+        put32(data + 122, cases[i].module_type, 0);
+        binary_detect(memory_source(data, sizeof(data)), &info);
+        ASSERT_EQ(info.status, BINARY_DETECTED);
+        ASSERT_EQ(info.format, BINARY_FORMAT_NLM);
+        ASSERT_EQ(info.architecture.id, ARCH_X86);
+        ASSERT_EQ(info.architecture.x86_mode, MODE_LONG_COMPAT_32);
+        ASSERT_NE(info.subtype, NULL);
+        ASSERT_STR_EQ(info.subtype, cases[i].expected);
+    }
+}
+
 int main(void) {
     RUN_TEST(test_elf_architectures_and_addresses);
     RUN_TEST(test_elf_machine_modes);
@@ -940,5 +1264,9 @@ int main(void) {
     RUN_TEST(test_truncated_headers_and_raw_bytes);
     RUN_TEST(test_nlm_i386_images_and_entry);
     RUN_TEST(test_nlm_malformed_and_unsupported_headers);
+    RUN_TEST(test_ne_detection_entry_and_segments);
+    RUN_TEST(test_le_and_lx_detection_va_and_large_objects);
+    RUN_TEST(test_dual_exe_prefer_mz_header);
+    RUN_TEST(test_nlm_versions_and_subtypes);
     TEST_REPORT();
 }

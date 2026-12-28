@@ -569,6 +569,170 @@ static void test_disassemble_direct_branch_arm_aarch64_riscv(void) {
     teardown();
 }
 
+static void put16_le_d(uint8_t *p, uint16_t v) {
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)(v >> 8);
+}
+
+static void put32_le_d(uint8_t *p, uint32_t v) {
+    for (size_t i = 0; i < 4; ++i)
+        p[i] = (uint8_t)(v >> (8 * i));
+}
+
+static void test_le_vxdcall_and_vmmcall_decoding(void) {
+    /* Minimal LE executable (e_lfanew = 0x80, 1 page at datapage = 0x200). */
+    const size_t datapage = 0x200;
+    const size_t total = datapage + 0x100;
+    uint8_t *le = calloc(total, 1);
+    ASSERT_NE(le, NULL);
+    memcpy(le, "MZ", 2);
+    put16_le_d(le + 2, 0x80);
+    put16_le_d(le + 4, 1);
+    put16_le_d(le + 8, 4);
+    put16_le_d(le + 20, 0);
+    put16_le_d(le + 22, 0);
+    put32_le_d(le + 60, 0x80);
+    /* Put CD 20 00 00 01 00 inside the DOS MZ stub at 0x40 to verify MZ keeps int $0x20. */
+    const uint8_t stub_int20[] = {0xCD, 0x20, 0x00, 0x00, 0x01, 0x00};
+    memcpy(le + 0x40, stub_int20, sizeof(stub_int20));
+
+    uint8_t *h = le + 0x80;
+    memcpy(h, "LE", 2);
+    put16_le_d(h + 8, 2);      /* 386 */
+    put32_le_d(h + 0x14, 1);   /* 1 page */
+    put32_le_d(h + 0x18, 1);   /* start_obj = 1 */
+    put32_le_d(h + 0x1c, 0);   /* eip = 0 */
+    put32_le_d(h + 0x28, 4096);
+    put32_le_d(h + 0x2c, 0x100); /* last_page_size */
+    put32_le_d(h + 0x40, 0xb0);
+    put32_le_d(h + 0x44, 1);
+    put32_le_d(h + 0x48, 0xc8);
+    put32_le_d(h + 0x80, (uint32_t)datapage);
+    put32_le_d(h + 0xb0, 0x50); /* virtual_size = 0x50 */
+    put32_le_d(h + 0xb4, 0x10000);
+    put32_le_d(h + 0xb8, 0x2005);
+    put32_le_d(h + 0xbc, 1);
+    put32_le_d(h + 0xc0, 1);
+    h[0xca] = 1; /* LE page 1 */
+
+    const uint8_t vxd_code[] = {
+        0xCD, 0x20, 0x00, 0x00, 0x01, 0x00, /* VMMcall Get_VMM_Version */
+        0xCD, 0x20, 0x53, 0x00, 0x01, 0x00, /* VMMcall _PageAllocate */
+        0xCD, 0x20, 0x55, 0x80, 0x01, 0x00, /* VMMjmp _PageFree */
+        0xCD, 0x20, 0x67, 0x00, 0x40, 0x00, /* VxDcall IFSMgr.InstallFileSystemApiHook */
+        0xCD, 0x20, 0x00, 0x00, 0x0A, 0x00, /* VxDcall VDD.Get_Version */
+        0xCD, 0x20, 0x01, 0x00, 0x0D, 0x00, /* VxDcall VKD.Define_Hot_Key */
+        0xCD, 0x20, 0x00, 0x00, 0x0C, 0x00, /* VxDcall VMD.Get_Version */
+        0xCD, 0x20, 0x04, 0x00, 0x10, 0x00, /* VxDcall IOS.SendCommand */
+        0xCD, 0x20, 0x99, 0x00, 0x0A, 0x00, /* VxDcall VDD.0099h */
+        0xCD, 0x20, 0x01, 0x00, 0x56, 0x04, /* VxDcall 0456h.0001h */
+        0xCD, 0x20, 0xFF, 0x01, 0x01, 0x00, /* VMMcall 01FFh */
+        0xC3,                               /* ret */
+    };
+    memcpy(le + datapage, vxd_code, sizeof(vxd_code));
+    /* Place a truncated 4-byte CD 20 at end of object (0x4c..0x50). */
+    le[datapage + 0x4c] = 0xCD;
+    le[datapage + 0x4d] = 0x20;
+    le[datapage + 0x4e] = 0x00;
+    le[datapage + 0x4f] = 0x00;
+
+    setup_with_bytes(le, total);
+    free_disassembler_buffer();
+    global_cfg.screenrows = 16;
+    global_cfg.disassembler_buffer = calloc(global_cfg.screenrows, sizeof(disassemblerRow));
+    architecture_detect_file();
+    ASSERT_EQ(global_cfg.architecture, ARCH_X86);
+    ASSERT_EQ(global_cfg.disassembler_mode, MODE_LONG_COMPAT_32);
+
+    ASSERT_EQ(disassemble_block(datapage), EXIT_SUCCESS);
+    const char *expected[] = {
+        "VMMcall Get_VMM_Version",
+        "VMMcall _PageAllocate",
+        "VMMjmp _PageFree",
+        "VxDcall IFSMgr.InstallFileSystemApiHook",
+        "VxDcall VDD.Get_Version",
+        "VxDcall VKD.Define_Hot_Key",
+        "VxDcall VMD.Get_Version",
+        "VxDcall IOS.SendCommand",
+        "VxDcall VDD.0099h",
+        "VxDcall 0456h.0001h",
+        "VMMcall 01FFh",
+    };
+    for (size_t i = 0; i < sizeof(expected) / sizeof(expected[0]); ++i) {
+        const disassemblerRow *row = &global_cfg.disassembler_buffer[i];
+        ASSERT_EQ(row->start_byte, datapage + i * 6);
+        ASSERT_EQ(row->end_byte, datapage + (i + 1) * 6);
+        ASSERT_STR_EQ(row->diss_str, expected[i]);
+    }
+    ASSERT_EQ(global_cfg.disassembler_buffer[11].start_byte, datapage + 66);
+    ASSERT_EQ(global_cfg.disassembler_buffer[11].end_byte, datapage + 67);
+    ASSERT_STR_EQ(global_cfg.disassembler_buffer[11].diss_str, "ret");
+
+    /* Truncated <6 bytes at region end stays ordinary 2-byte int 0x20. */
+    disassemblerRow trunc_row = {0};
+    disassemble_from(datapage + 0x4c, keep_row, &trunc_row);
+    ASSERT_EQ(trunc_row.start_byte, datapage + 0x4c);
+    ASSERT_EQ(trunc_row.end_byte, datapage + 0x4e);
+    ASSERT(strstr(trunc_row.diss_str, "int") != NULL);
+    ASSERT(strstr(trunc_row.diss_str, "VMM") == NULL);
+
+    /* Toggling to DOS MZ stub keeps int $0x20 100% ordinary 2-byte decoding. */
+    ASSERT(architecture_toggle_mz_header());
+    disassemblerRow mz_row = {0};
+    disassemble_from(0x40, keep_row, &mz_row);
+    ASSERT_EQ(mz_row.start_byte, (size_t)0x40);
+    ASSERT_EQ(mz_row.end_byte, (size_t)0x42);
+    ASSERT(strstr(mz_row.diss_str, "int") != NULL);
+    ASSERT(strstr(mz_row.diss_str, "VMM") == NULL);
+    teardown();
+    free(le);
+
+    /* Raw x86-32 file leaves int $0x20 100% unchanged (2 bytes). */
+    setup_with_bytes(stub_int20, sizeof(stub_int20));
+    global_cfg.disassembler_mode = MODE_LONG_COMPAT_32;
+    architecture_detect_file();
+    ASSERT_EQ(disassemble_block(0), EXIT_SUCCESS);
+    ASSERT_EQ(global_cfg.disassembler_buffer[0].start_byte, (size_t)0);
+    ASSERT_EQ(global_cfg.disassembler_buffer[0].end_byte, (size_t)2);
+    ASSERT(strstr(global_cfg.disassembler_buffer[0].diss_str, "int") != NULL);
+    ASSERT(strstr(global_cfg.disassembler_buffer[0].diss_str, "VMM") == NULL);
+    teardown();
+}
+
+static void test_ne_16bit_branch_target_uses_segment_address(void) {
+    uint8_t ne[1024];
+    memset(ne, 0, sizeof(ne));
+    memcpy(ne, "MZ", 2);
+    put32_le_d(ne + 60, 0x80);
+    memcpy(ne + 0x80, "NE", 2);
+    put16_le_d(ne + 0x80 + 20, 0);
+    put16_le_d(ne + 0x80 + 22, 1);
+    put16_le_d(ne + 0x80 + 28, 1);
+    put16_le_d(ne + 0x80 + 34, 0x40);
+    put16_le_d(ne + 0x80 + 50, 4);
+    ne[0x80 + 54] = 2;
+    put16_le_d(ne + 0xc0, 0x20);
+    put16_le_d(ne + 0xc2, 0x10);
+    put16_le_d(ne + 0xc4, 0x0000);
+    put16_le_d(ne + 0xc6, 0x10);
+    /* 0x200: eb 04 (jmp +4 -> seg1:0006 at file 0x206), 0x202..0x205: nop, 0x206: ret */
+    ne[0x200] = 0xeb;
+    ne[0x201] = 0x04;
+    memset(ne + 0x202, 0x90, 4);
+    ne[0x206] = 0xc3;
+
+    setup_with_bytes(ne, sizeof(ne));
+    architecture_detect_file();
+    ASSERT_EQ(global_cfg.disassembler_mode, MODE_LONG_COMPAT_16);
+    ASSERT_EQ(disassemble_block(0x200), EXIT_SUCCESS);
+    ASSERT_EQ(global_cfg.disassembler_buffer[0].address, UINT64_C(0x00010000));
+    ASSERT_EQ(global_cfg.disassembler_buffer[0].has_branch_target, 1);
+    ASSERT_EQ(global_cfg.disassembler_buffer[0].branch_target, (size_t)0x206);
+    ASSERT_EQ(global_cfg.disassembler_buffer[0].branch_target_addr, UINT64_C(0x00010006));
+    ASSERT_EQ(global_cfg.disassembler_buffer[0].jump_key, '1');
+    teardown();
+}
+
 int main(void) {
     printf("test_disassembler:\n");
     RUN_TEST(test_disassemble_nops);
@@ -595,5 +759,7 @@ int main(void) {
     RUN_TEST(test_disassemble_pack_nops_and_int3);
     RUN_TEST(test_disassemble_direct_branch_x86_and_jump_stack);
     RUN_TEST(test_disassemble_direct_branch_arm_aarch64_riscv);
+    RUN_TEST(test_le_vxdcall_and_vmmcall_decoding);
+    RUN_TEST(test_ne_16bit_branch_target_uses_segment_address);
     TEST_REPORT();
 }

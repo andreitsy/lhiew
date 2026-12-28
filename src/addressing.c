@@ -134,6 +134,18 @@ int addressing_local_to_offset(uint64_t local, size_t *offset) {
                 return 1;
             return 0;
         }
+        if (info->format == BINARY_FORMAT_NE) {
+            /* Hiew NE local addressing: .SSSSOOOO selects segment SSSS (1-based)
+               at offset OOOO; .OOOO (high word 0) addresses the current segment. */
+            if (target <= 0xFFFFu) {
+                binaryRegion current;
+                if (!architecture_region(global_cfg.cur_byte, &current))
+                    return 0;
+                uint64_t seg_addr = (current.address & ~UINT64_C(0xFFFF)) | target;
+                return binary_address_to_offset(&file, info, seg_addr, offset);
+            }
+            return binary_address_to_offset(&file, info, target, offset);
+        }
         return binary_address_to_offset(&file, info, target, offset);
     }
 

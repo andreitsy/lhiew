@@ -46,7 +46,7 @@
 enum { CLI_OK = 0, CLI_NO_MATCH = 1, CLI_ERROR = 2 };
 
 typedef enum cliArgument {
-    OPT_OFFSET = 0, OPT_AROUND, OPT_COUNT, OPT_ARCH, OPT_BASE, OPT_SYNTAX, OPT_SLICE, OPT_WIDTH, OPT_HEX, OPT_TEXT,
+    OPT_OFFSET = 0, OPT_AROUND, OPT_COUNT, OPT_ARCH, OPT_MZ, OPT_BASE, OPT_SYNTAX, OPT_SLICE, OPT_WIDTH, OPT_HEX, OPT_TEXT,
     OPT_ASM, OPT_REPLACE_HEX, OPT_REPLACE_TEXT, OPT_IGNORE_CASE,
     OPT_BACKWARD, OPT_NAME, OPT_ORDINAL, OPT_EXPR, OPT_PROGRAM, OPT_SCRIPT, OPT_XOR,
     OPT_OUTPUT, OPT_DEST_OFFSET, OPT_EXTRACT_OFFSET, OPT_MODE, OPT_INSERT, OPT_NOP, OPT_RANDOM,
@@ -66,6 +66,7 @@ static const cliOption option_table[OPT_LIMIT] = {
     [OPT_AROUND] = {"--around", "OFFSET", "Center the rows on the instruction holding OFFSET"},
     [OPT_COUNT] = {"--count", "N", "Bytes, instructions, matches or max replacements"},
     [OPT_ARCH] = {"--arch", "ID", "Decode for this architecture, not the detected one"},
+    [OPT_MZ] = {"--mz", NULL, "Use the DOS MZ header on a dual-header PE/NE/LE/LX file"},
     [OPT_BASE] = {"--base", "ADDR", "Rebase disassembly addresses (hex or *ADDR for cursor)"},
     [OPT_SYNTAX] = {"--syntax", "STYLE", "x86 disassembly syntax: att (default) or intel"},
     [OPT_SLICE] = {"--slice", "N", "Select 0-based slice index in a universal Mach-O binary"},
@@ -1605,14 +1606,14 @@ static int run_devices(const cliOptions *options) {
 #define EDITING (BIT(OPT_OFFSET) | BIT(OPT_DRY_RUN) | BIT(OPT_JSON))
 
 static const cliCommand commands[] = {
-    {"info", run_info, HEX_MODE, BIT(OPT_SLICE) | BIT(OPT_JSON), 0,
+    {"info", run_info, HEX_MODE, BIT(OPT_MZ) | BIT(OPT_SLICE) | BIT(OPT_JSON), 0,
      "Show the size, detected format, architecture and entry point"},
-    {"hex", run_bytes, HEX_MODE, LISTING, 256,
+    {"hex", run_bytes, HEX_MODE, LISTING | BIT(OPT_MZ), 256,
      "Show bytes in hexadecimal and as text"},
-    {"text", run_bytes, TEXT_MODE, LISTING, 1024,
+    {"text", run_bytes, TEXT_MODE, LISTING | BIT(OPT_MZ), 1024,
      "Show bytes as text"},
     {"disasm", run_disasm, DISASSEMBLER_MODE,
-     LISTING | BIT(OPT_AROUND) | BIT(OPT_ARCH) | BIT(OPT_BASE) | BIT(OPT_SYNTAX) | BIT(OPT_SLICE), 32,
+     LISTING | BIT(OPT_AROUND) | BIT(OPT_ARCH) | BIT(OPT_MZ) | BIT(OPT_BASE) | BIT(OPT_SYNTAX) | BIT(OPT_SLICE), 32,
      "Show instructions, by default from the entry point"},
     {"search", run_search, HEX_MODE,
      LISTING | BIT(OPT_HEX) | BIT(OPT_TEXT) | BIT(OPT_BACKWARD) | BIT(OPT_IGNORE_CASE), 100,
@@ -1626,29 +1627,29 @@ static const cliCommand commands[] = {
          BIT(OPT_UTF16) | BIT(OPT_JSON),
      100, "Extract printable ASCII or UTF-16LE strings"},
     {"xrefs", run_xrefs, DISASSEMBLER_MODE,
-     BIT(OPT_OFFSET) | BIT(OPT_COUNT) | BIT(OPT_ARCH) | BIT(OPT_BASE) |
+     BIT(OPT_OFFSET) | BIT(OPT_COUNT) | BIT(OPT_ARCH) | BIT(OPT_MZ) | BIT(OPT_BASE) |
          BIT(OPT_SYNTAX) | BIT(OPT_JSON),
      100, "Find calls, jumps and pointer references to --offset"},
     {"offtbl", run_offtbl, HEX_MODE,
-     BIT(OPT_OFFSET) | BIT(OPT_COUNT) | BIT(OPT_BASE) | BIT(OPT_JSON),
+     BIT(OPT_OFFSET) | BIT(OPT_COUNT) | BIT(OPT_MZ) | BIT(OPT_BASE) | BIT(OPT_JSON),
      16, "Inspect consecutive 32/64-bit pointer slots starting at --offset"},
     {"disasm-search", run_disasm_search, DISASSEMBLER_MODE,
-     BIT(OPT_PATTERN) | BIT(OPT_OFFSET) | BIT(OPT_COUNT) | BIT(OPT_ARCH) |
+     BIT(OPT_PATTERN) | BIT(OPT_OFFSET) | BIT(OPT_COUNT) | BIT(OPT_ARCH) | BIT(OPT_MZ) |
          BIT(OPT_BASE) | BIT(OPT_SYNTAX) | BIT(OPT_JSON),
      100, "Search instructions for a / wildcard sequence (1..16 instructions)"},
-    {"imports", run_imports, HEX_MODE, BIT(OPT_FILTER) | BIT(OPT_SLICE) | BIT(OPT_JSON), 0,
+    {"imports", run_imports, HEX_MODE, BIT(OPT_MZ) | BIT(OPT_FILTER) | BIT(OPT_SLICE) | BIT(OPT_JSON), 0,
      "List imported modules and symbols (ELF, PE, TE, Mach-O, NE, LE, LX, MZ, NLM)"},
-    {"headers", run_headers, HEX_MODE, BIT(OPT_FILTER) | BIT(OPT_SLICE) | BIT(OPT_JSON), 0,
+    {"headers", run_headers, HEX_MODE, BIT(OPT_MZ) | BIT(OPT_FILTER) | BIT(OPT_SLICE) | BIT(OPT_JSON), 0,
      "List headers, sections and segments (ELF, PE, TE, Mach-O, NE, LE, LX, MZ, NLM)"},
-    {"exports", run_exports, HEX_MODE, BIT(OPT_FILTER) | BIT(OPT_JSON), 0,
+    {"exports", run_exports, HEX_MODE, BIT(OPT_MZ) | BIT(OPT_FILTER) | BIT(OPT_JSON), 0,
      "List exported symbols (PE, NE, LE, LX)"},
     {"resources", run_resources, HEX_MODE,
-     BIT(OPT_EXTRACT_OFFSET) | BIT(OPT_OUTPUT) | BIT(OPT_FILTER) | BIT(OPT_JSON), 0,
+     BIT(OPT_EXTRACT_OFFSET) | BIT(OPT_OUTPUT) | BIT(OPT_MZ) | BIT(OPT_FILTER) | BIT(OPT_JSON), 0,
      "List PE resources or extract one with --extract-offset and --output"},
-    {"exceptions", run_exceptions, HEX_MODE, BIT(OPT_FILTER) | BIT(OPT_JSON), 0,
+    {"exceptions", run_exceptions, HEX_MODE, BIT(OPT_MZ) | BIT(OPT_FILTER) | BIT(OPT_JSON), 0,
      "List PE exception handler records (.pdata RUNTIME_FUNCTION)"},
     {"patch", run_patch, HEX_MODE,
-     EDITING | BIT(OPT_HEX) | BIT(OPT_TEXT) | BIT(OPT_ASM) | BIT(OPT_ARCH) | BIT(OPT_BASE), 0,
+     EDITING | BIT(OPT_HEX) | BIT(OPT_TEXT) | BIT(OPT_ASM) | BIT(OPT_ARCH) | BIT(OPT_MZ) | BIT(OPT_BASE), 0,
      "Overwrite bytes; repeat --offset, --hex, --text and --asm to write more"},
     {"edit-import", run_edit_import, HEX_MODE, EDITING | BIT(OPT_NAME) | BIT(OPT_ORDINAL), 0,
      "Rename or renumber the import that 'imports' lists at --offset"},
@@ -1875,6 +1876,15 @@ static int open_view(const cliOptions *options, const char *file) {
         if (!architecture_select_slice(slice_index)) {
             report("--slice %zu: %s", slice_index, global_cfg.statusmsg);
             return 0;
+        }
+    }
+    if (options->values[OPT_MZ]) {
+        const binaryInfo *info = architecture_binary_info();
+        if (!info || info->format != BINARY_FORMAT_MZ) {
+            if (!architecture_toggle_mz_header()) {
+                report("%s", global_cfg.statusmsg);
+                return 0;
+            }
         }
     }
     if (architecture)

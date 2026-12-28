@@ -2,6 +2,7 @@
 #include "lhiew/architecture.h"
 #include "lhiew/archive.h"
 #include "lhiew/editor.h"
+#include "lhiew/executable.h"
 #include "lhiew/file_buffer.h"
 #include "lhiew/render.h"
 
@@ -49,6 +50,7 @@ static const architectureProfile profiles[] = {
 static binaryInfo detected;
 static const FILE *detected_file;
 static size_t detected_size;
+static int detected_prefer_mz;
 
 size_t architecture_profile_count(void) {
     return sizeof(profiles) / sizeof(profiles[0]);
@@ -74,7 +76,8 @@ int architecture_find(const char *id, size_t *index) {
 
 const binaryInfo *architecture_binary_info(void) {
     return global_cfg.binary_detected && detected_file == global_cfg.fp &&
-           detected_size == global_cfg.num_bytes ? &detected : NULL;
+           detected_size == global_cfg.num_bytes &&
+           detected_prefer_mz == global_cfg.prefer_mz_header ? &detected : NULL;
 }
 
 static void apply_spec(architectureSpec spec) {
@@ -101,6 +104,7 @@ void architecture_detect_file(void) {
     }
     detected_file = global_cfg.fp;
     detected_size = global_cfg.num_bytes;
+    detected_prefer_mz = global_cfg.prefer_mz_header;
     global_cfg.binary_detected = 1;
     global_cfg.architecture_manual = 0;
     global_cfg.architecture_menu = 0;
@@ -199,6 +203,8 @@ const char *architecture_detection_label(void) {
     }
     if (info->status == BINARY_ARCHIVE)
         return info->archive;
+    if (info->subtype && info->subtype[0])
+        return info->subtype;
     return binary_info_format_label(info);
 }
 
@@ -231,6 +237,25 @@ void architecture_select(size_t index) {
     }
     editor_set_status_message("%s: %s (%s)", index ? "Manual" : "Auto",
                               architecture_current_name(), architecture_detection_label());
+}
+
+int architecture_toggle_mz_header(void) {
+    const binaryInfo *info = architecture_binary_info();
+    if (!info) {
+        architecture_detect_file();
+        info = architecture_binary_info();
+    }
+    if (!info || !info->is_dual_header) {
+        editor_set_status_message("Not a dual-header MZ executable");
+        return 0;
+    }
+    global_cfg.prefer_mz_header = !global_cfg.prefer_mz_header;
+    architecture_detect_file();
+    executable_fixups_refresh();
+    editor_set_status_message("Active header: %s (%s)",
+                              architecture_detection_label(),
+                              architecture_current_name());
+    return 1;
 }
 
 int architecture_jump_to_entry(void) {

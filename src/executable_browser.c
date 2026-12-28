@@ -469,6 +469,15 @@ void executable_browser_keypress(int key) {
         case F3_KEY:
             start_edit();
             return;
+        case 'H':
+            if (architecture_toggle_mz_header()) {
+                global_cfg.executable_choice = 0;
+                refresh();
+                if (browser.status == EXE_OK && !tab_count() &&
+                    tab_row_count(EXE_TAB_HEADERS) > 0)
+                    global_cfg.executable_imports = EXE_TAB_HEADERS;
+            }
+            return;
         case F9_KEY:
             if (global_cfg.editing) {
                 if (hex_edit_save() && file_ready()) refresh();
@@ -648,6 +657,10 @@ const char *executable_browser_message(void) {
     if (global_cfg.editing)
         return global_cfg.screencols < 48 ? "Tab view F3 edit F9 save Esc back"
             : "Tab view | F7 filter | Enter hex | F3 edit | F9 save | Esc back";
+    const binaryInfo *bin = architecture_binary_info();
+    if (bin && bin->is_dual_header)
+        return global_cfg.screencols < 48 ? "Tab H hdr F7 filter F3 edit Esc"
+            : "Tab view | H MZ/hdr | F9 exp | F12 rsrc | Alt-F4 pdata | F7 filter | F3 edit | Esc back";
     return global_cfg.screencols < 48 ? "Tab view F7 filter F3 edit Esc back"
         : "Tab view | F9 exp | F12 rsrc | Alt-F4 pdata | F7 filter | F3 edit | Esc back";
 }

@@ -53,6 +53,7 @@ same edits.
 | Extract strings: `Alt-F6`, `Tab`, `f`/`/` | `strings --min-len`, `strings --utf16`, `strings --filter` |
 | Executable browser: `F8`, `b`, then `Tab` / `F9` / `F12` / `Alt-F4` | `imports`, `headers`, `exports`, `resources`, `exceptions` |
 | Universal Mach-O slice chooser: `Enter` (decode) / `s` (inspect) on a slice row in `F8` | `info`, `disasm`, `headers`, `imports` with `--slice N` (0-based) |
+| Dual-header MZ stub toggle: `H` in `F8` browser | `--mz` (with `info`, `disasm`, `headers`, etc.) |
 | Filter browser rows: `F7`, `/` in the browser | `imports --filter`, `headers --filter`, `exports --filter`, `resources --filter`, `exceptions --filter` |
 | Extract PE resource: `F2` in Resources tab | `resources --extract-offset OFF --output PATH` |
 | Bytes of a record: `Enter` in the browser | `hex --offset` with the record's offset |

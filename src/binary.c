@@ -475,11 +475,278 @@ static int detect_te(byteSource *file, binaryInfo *info) {
     return validate_pe_sections(file, info, info->image_base + entry);
 }
 
-static int detect_mz(byteSource *file, binaryInfo *info) {
+static int ne_segment(byteSource *file, const binaryInfo *info,
+                      size_t index, binaryRegion *region) {
+    uint8_t p[8];
+    if (!source_read(file, info->table_offset + index * 8, p, sizeof(p))) return 0;
+    uint16_t sector = read_le16(p);
+    uint32_t length = read_le16(p + 2);
+    uint16_t flags = read_le16(p + 4);
+    if (!sector || info->page_shift >= 32u) return 0;
+    uint64_t offset = (uint64_t)sector << info->page_shift;
+    if (!length) length = 65536u;
+    uint64_t address = ((uint64_t)(index + 1) << 16);
+    return set_region(file->size, offset, length, address, !(flags & 1u), region);
+}
+
+static int detect_ne(byteSource *file, size_t offset, binaryInfo *info) {
+    info->format = BINARY_FORMAT_NE;
+    size_t size = file->size;
+    uint8_t h[64];
+    if (!byte_span(size, offset, sizeof(h)) ||
+        !source_read(file, offset, h, sizeof(h))) return 0;
+    if ((read_le16(h + 12) & 0x0800u) && (h[54] == 2 || h[54] == 4))
+        return 1; /* Self-loading Windows NE remains unsupported. */
+    uint16_t init_ip = read_le16(h + 20);
+    uint16_t init_cs = read_le16(h + 22);
+    size_t segments = read_le16(h + 28);
+    size_t seg_table = read_le16(h + 34);
+    unsigned align = read_le16(h + 50);
+    unsigned shift = align ? align : 9u;
+    size_t remaining = size - offset;
+    if (shift >= 32u ||
+        (segments && (seg_table < 64 || !table_span(remaining, seg_table, segments, 8, 8))) ||
+        init_cs > segments) return 0;
+    info->header_offset = offset;
+    info->table_offset = segments ? offset + seg_table : 0;
+    info->table_count = segments;
+    info->table_stride = 8;
+    info->page_shift = shift;
+    set_architecture(info, ARCH_X86, 0);
+    info->architecture.x86_mode = MODE_LONG_COMPAT_16;
+    int exact = 0;
+    for (size_t i = 0; i < segments; ++i) {
+        uint8_t p[8];
+        if (!source_read(file, info->table_offset + i * 8, p, sizeof(p))) return 0;
+        uint16_t sector = read_le16(p);
+        if (!sector) continue;
+        uint64_t seg_off = (uint64_t)sector << shift;
+        uint64_t length = read_le16(p + 2);
+        if (!length) length = 65536u;
+        if (seg_off < offset + 64 || !byte_span(size, seg_off, length)) return 0;
+        binaryRegion region;
+        if (ne_segment(file, info, i, &region)) {
+            if (init_cs && i + 1 == init_cs && init_ip < region.size) {
+                info->has_entry = 1;
+                info->entry_offset = region.offset + init_ip;
+                exact = 1;
+            } else if (!exact) {
+                choose_entry(info, &region, 0, &exact);
+            }
+        }
+    }
+    return 1;
+}
+
+#define LINEAR_HEADER_SIZE 0xb0u
+#define LINEAR_TABLE_LIMIT 1000000u
+
+static int linear_page_info(byteSource *file, const binaryInfo *info, size_t page_index,
+                            uint64_t *file_offset, uint64_t *file_len, int *physical) {
+    *file_offset = 0;
+    *file_len = 0;
+    *physical = 0;
+    if (page_index >= info->secondary_count || !info->page_size) return 0;
+    uint8_t pg[8];
+    if (!source_read(file, info->secondary_offset + page_index * info->secondary_stride,
+                     pg, info->secondary_stride)) return 0;
+    if (info->format == BINARY_FORMAT_LX) {
+        uint32_t data_off = read_le32(pg);
+        uint16_t data_size = read_le16(pg + 4);
+        uint16_t flags = read_le16(pg + 6);
+        if (flags != 0) return 1;
+        if (data_size > info->page_size || info->page_shift >= 32u) return 0;
+        uint64_t shifted = (uint64_t)data_off << info->page_shift;
+        if (shifted > UINT64_MAX - info->data_offset) return 0;
+        uint64_t off = (uint64_t)info->data_offset + shifted;
+        if (!byte_span(file->size, off, data_size)) return 0;
+        *physical = 1;
+        *file_offset = off;
+        *file_len = data_size;
+        return 1;
+    }
+    /* LE: 24-bit big-endian 1-based physical page index + 1-byte flags. */
+    uint32_t phys_page = ((uint32_t)pg[0] << 16) | ((uint32_t)pg[1] << 8) | (uint32_t)pg[2];
+    uint8_t flags = pg[3];
+    if (flags != 0) return 1;
+    if (!phys_page || phys_page > info->secondary_count) return 0;
+    uint64_t index0 = (uint64_t)(phys_page - 1);
+    if (index0 > (UINT64_MAX - info->data_offset) / info->page_size) return 0;
+    uint64_t off = (uint64_t)info->data_offset + index0 * (uint64_t)info->page_size;
+    uint64_t len = (phys_page == info->secondary_count && info->last_page_size)
+        ? info->last_page_size : info->page_size;
+    if (!byte_span(file->size, off, len)) return 0;
+    *physical = 1;
+    *file_offset = off;
+    *file_len = len;
+    return 1;
+}
+
+static int linear_visit_object_runs(byteSource *file, const binaryInfo *info, size_t obj_index,
+                                    int (*visit)(const binaryRegion *region, void *ctx),
+                                    void *ctx) {
+    uint8_t p[24];
+    if (!source_read(file, info->table_offset + obj_index * 24, p, sizeof(p))) return 1;
+    uint64_t vsize = read_le32(p);
+    uint64_t vbase = read_le32(p + 4);
+    uint32_t flags = read_le32(p + 8);
+    uint32_t pagemap = read_le32(p + 12);
+    uint32_t mapsize = read_le32(p + 16);
+    if (!vsize || !mapsize || !pagemap || pagemap > info->secondary_count ||
+        mapsize > info->secondary_count - (pagemap - 1)) return 1;
+    int executable = !!(flags & 4u);
+    binaryRegion run = {0};
+    int has_run = 0;
+    for (uint32_t k = 0; k < mapsize; ++k) {
+        uint64_t v_off = (uint64_t)k * info->page_size;
+        if (v_off >= vsize) break;
+        uint64_t pg_off = 0, pg_len = 0;
+        int physical = 0;
+        if (!linear_page_info(file, info, (size_t)(pagemap - 1) + k,
+                              &pg_off, &pg_len, &physical)) {
+            has_run = 0;
+            break;
+        }
+        uint64_t avail = vsize - v_off;
+        uint64_t mapped_len = pg_len < avail ? pg_len : avail;
+        if (!physical || !mapped_len) {
+            if (has_run) {
+                if (!visit(&run, ctx)) return 0;
+                has_run = 0;
+            }
+            continue;
+        }
+        binaryRegion page_reg;
+        if (!set_region(file->size, pg_off, mapped_len, vbase + v_off, executable, &page_reg)) {
+            if (has_run) {
+                if (!visit(&run, ctx)) return 0;
+                has_run = 0;
+            }
+            continue;
+        }
+        if (has_run &&
+            page_reg.offset == run.offset + run.size &&
+            page_reg.address == run.address + run.size &&
+            page_reg.size <= SIZE_MAX - run.size &&
+            run.size <= UINT64_MAX - run.address &&
+            page_reg.size <= UINT64_MAX - (run.address + run.size)) {
+            run.size += page_reg.size;
+        } else {
+            if (has_run && !visit(&run, ctx)) return 0;
+            run = page_reg;
+            has_run = 1;
+        }
+    }
+    if (has_run && !visit(&run, ctx)) return 0;
+    return 1;
+}
+
+static int detect_linear(byteSource *file, size_t offset, int is_lx, binaryInfo *info) {
+    info->format = is_lx ? BINARY_FORMAT_LX : BINARY_FORMAT_LE;
+    size_t size = file->size;
+    uint8_t h[LINEAR_HEADER_SIZE];
+    if (!byte_span(size, offset, sizeof(h)) ||
+        !source_read(file, offset, h, sizeof(h))) return 0;
+    if (h[2] || h[3] || read_le32(h + 4))
+        return 1; /* Non-LE byte/word order or format level != 0 is unsupported. */
+    uint16_t cpu = read_le16(h + 8);
+    uint32_t mpages = read_le32(h + 0x14);
+    uint32_t start_obj = read_le32(h + 0x18);
+    uint32_t start_eip = read_le32(h + 0x1c);
+    uint32_t page_size = read_le32(h + 0x28);
+    uint32_t field_2c = read_le32(h + 0x2c);
+    uint32_t objtab_rel = read_le32(h + 0x40);
+    uint32_t objcnt = read_le32(h + 0x44);
+    uint32_t objmap_rel = read_le32(h + 0x48);
+    uint32_t datapage = read_le32(h + 0x80);
+    size_t page_stride = is_lx ? 8 : 4;
+    size_t remaining = size - offset;
+    if (!page_size || (is_lx ? field_2c >= 32u : field_2c > page_size) ||
+        objcnt > LINEAR_TABLE_LIMIT || mpages > LINEAR_TABLE_LIMIT ||
+        (objcnt && (objtab_rel < LINEAR_HEADER_SIZE ||
+                    !table_span(remaining, objtab_rel, objcnt, 24, 24))) ||
+        (mpages && (objmap_rel < LINEAR_HEADER_SIZE ||
+                    !table_span(remaining, objmap_rel, mpages, page_stride, page_stride))) ||
+        start_obj > objcnt || (mpages && datapage > size))
+        return 0;
+    info->header_offset = offset;
+    info->table_offset = objcnt ? offset + objtab_rel : 0;
+    info->table_count = objcnt;
+    info->table_stride = 24;
+    info->secondary_offset = mpages ? offset + objmap_rel : 0;
+    info->secondary_count = mpages;
+    info->secondary_stride = page_stride;
+    info->data_offset = datapage;
+    info->page_size = page_size;
+    info->page_shift = is_lx ? field_2c : 0;
+    info->last_page_size = is_lx ? 0 : field_2c;
+
+    int exact = 0;
+    int have_mode_flags = 0;
+    int have_exec_flags = 0;
+    uint32_t mode_flags = 0;
+    for (size_t i = 0; i < objcnt; ++i) {
+        uint8_t p[24];
+        if (!source_read(file, info->table_offset + i * 24, p, sizeof(p))) return 0;
+        uint64_t vsize = read_le32(p);
+        uint32_t flags = read_le32(p + 8);
+        uint32_t pagemap = read_le32(p + 12);
+        uint32_t mapsize = read_le32(p + 16);
+        if (mapsize && (!pagemap || pagemap > mpages || mapsize > mpages - (pagemap - 1)))
+            return 0;
+        if (start_obj && i + 1 == start_obj) {
+            mode_flags = flags;
+            have_mode_flags = 2;
+        } else if (have_mode_flags < 2) {
+            if ((flags & 4u) && !have_exec_flags) {
+                mode_flags = flags;
+                have_mode_flags = 1;
+                have_exec_flags = 1;
+            } else if (!have_mode_flags) {
+                mode_flags = flags;
+                have_mode_flags = 1;
+            }
+        }
+        for (uint32_t k = 0; k < mapsize; ++k) {
+            uint64_t pg_off = 0, pg_len = 0;
+            int physical = 0;
+            if (!linear_page_info(file, info, (size_t)(pagemap - 1) + k,
+                                  &pg_off, &pg_len, &physical)) return 0;
+            uint64_t v_off = (uint64_t)k * page_size;
+            if (!physical || v_off >= vsize) continue;
+            uint64_t avail = vsize - v_off;
+            uint64_t mapped_len = pg_len < avail ? pg_len : avail;
+            if (!mapped_len) continue;
+            if (start_obj && i + 1 == start_obj &&
+                start_eip >= v_off && start_eip - v_off < mapped_len) {
+                info->has_entry = 1;
+                info->entry_offset = (size_t)(pg_off + (start_eip - v_off));
+                exact = 1;
+            } else if (!exact && (flags & 4u) && !info->has_entry) {
+                info->has_entry = 1;
+                info->entry_offset = (size_t)pg_off;
+            }
+        }
+    }
+    if (cpu <= 4) {
+        set_architecture(info, ARCH_X86, 0);
+        if (have_mode_flags)
+            info->architecture.x86_mode = (mode_flags & 0x2000u)
+                ? MODE_LONG_COMPAT_32 : MODE_LONG_COMPAT_16;
+        else
+            info->architecture.x86_mode = cpu == 1 ? MODE_LONG_COMPAT_16 : MODE_LONG_COMPAT_32;
+    } else {
+        set_architecture(info, ARCH_UNKNOWN, 0);
+    }
+    return 1;
+}
+
+static int detect_mz(byteSource *file, int prefer_mz, binaryInfo *info) {
     info->format = BINARY_FORMAT_MZ;
     size_t size = file->size;
     uint8_t data[64];
     if (!read_head(file, 0, data, sizeof(data)) || size < 28) return 0;
+    size_t mz_limit = size;
     if (size >= 64) {
         uint32_t new_header = read_u32(data + 60, 0);
         if (new_header >= 64) {
@@ -487,16 +754,26 @@ static int detect_mz(byteSource *file, binaryInfo *info) {
             if (!byte_span(size, new_header, 2) ||
                 !read_head(file, new_header, p, sizeof(p))) return 0;
             if (p[0] == 'P' && p[1] == 'E') {
-                info->format = BINARY_FORMAT_PE;
-                if (!byte_span(size, new_header, 4) || p[2] || p[3]) return 0;
-                return detect_pe(file, new_header, info);
-            }
-            if ((p[0] == 'N' || p[0] == 'L') && (p[1] == 'E' || p[1] == 'X')) {
-                if (p[0] == 'N' && p[1] == 'E') info->format = BINARY_FORMAT_NE;
-                else if (p[0] == 'L' && p[1] == 'E') info->format = BINARY_FORMAT_LE;
-                else if (p[0] == 'L' && p[1] == 'X') info->format = BINARY_FORMAT_LX;
-                else return 0;
-                return 1;
+                if (!byte_span(size, new_header, 4) || p[2] || p[3]) {
+                    info->format = BINARY_FORMAT_PE;
+                    return 0;
+                }
+                info->is_dual_header = 1;
+                if (!prefer_mz) {
+                    info->format = BINARY_FORMAT_PE;
+                    return detect_pe(file, new_header, info);
+                }
+                mz_limit = new_header;
+            } else if (p[0] == 'N' && p[1] == 'E') {
+                info->is_dual_header = 1;
+                if (!prefer_mz) return detect_ne(file, new_header, info);
+                mz_limit = new_header;
+            } else if (p[0] == 'L' && (p[1] == 'E' || p[1] == 'X')) {
+                info->is_dual_header = 1;
+                if (!prefer_mz) return detect_linear(file, new_header, p[1] == 'X', info);
+                mz_limit = new_header;
+            } else if ((p[0] == 'N' || p[0] == 'L') && (p[1] == 'E' || p[1] == 'X')) {
+                return 0;
             }
         }
     }
@@ -505,7 +782,9 @@ static int detect_mz(byteSource *file, binaryInfo *info) {
     size_t header = (size_t)read_u16(data + 8, 0) * 16;
     if (!pages || last_page >= 512 || header < 28) return 0;
     size_t image_size = (pages - 1) * 512 + (last_page ? last_page : 512);
-    if (image_size > size || header > image_size) return 0;
+    if (info->is_dual_header && image_size > mz_limit)
+        image_size = mz_limit;
+    if (image_size > mz_limit || header > image_size) return 0;
     size_t relocations = read_u16(data + 6, 0);
     size_t relocation_offset = read_u16(data + 24, 0);
     if (relocations && !table_span(header, relocation_offset, relocations, 4, 4)) return 0;
@@ -860,9 +1139,10 @@ static int detect_nlm(byteSource *file, binaryInfo *info) {
     if (!read_head(file, 0, data, sizeof(data)) || size < 24) return 0;
     if (memcmp(data, NLM_SIGNATURE, 24)) return 1;
     if (size < NLM_HEADER_SIZE) return 0;
-    if (read_u32(data + 24, 0) != 4) return 1;
+    if (!nlm_version_supported(read_u32(data + 24, 0))) return 1;
     size_t header_end;
     if (!nlm_header_end(file, data, &header_end)) return 0;
+    info->subtype = nlm_module_subtype(data);
     info->data_offset = read_u32(data + 42, 0);
     info->data_size = read_u32(data + 46, 0);
     info->table_offset = read_u32(data + 50, 0);
@@ -884,7 +1164,7 @@ static int detect_nlm(byteSource *file, binaryInfo *info) {
     return 1;
 }
 
-void binary_detect(byteSource *file, binaryInfo *info) {
+void binary_detect_with_options(byteSource *file, int prefer_mz, binaryInfo *info) {
     if (!info) return;
     memset(info, 0, sizeof(*info));
     set_architecture(info, ARCH_UNKNOWN, 0);
@@ -900,7 +1180,7 @@ void binary_detect(byteSource *file, binaryInfo *info) {
     int valid = read_head(file, 0, data, sizeof(data));
     if (size >= 4 && !memcmp(data, "\x7f" "ELF", 4)) valid = detect_elf(file, info);
     else if (size >= 8 && !memcmp(data, "NetWare ", 8)) valid = detect_nlm(file, info);
-    else if (size >= 2 && data[0] == 'M' && data[1] == 'Z') valid = detect_mz(file, info);
+    else if (size >= 2 && data[0] == 'M' && data[1] == 'Z') valid = detect_mz(file, prefer_mz, info);
     else if (size >= 2 && data[0] == 'V' && data[1] == 'Z') valid = detect_te(file, info);
     else if (size >= 4) {
         uint32_t magic = read_u32(data, 0);
@@ -917,6 +1197,10 @@ void binary_detect(byteSource *file, binaryInfo *info) {
         if (!supported_byte_order(info->architecture)) info->architecture.id = ARCH_UNKNOWN;
         info->status = info->architecture.id == ARCH_UNKNOWN ? BINARY_UNSUPPORTED : BINARY_DETECTED;
     }
+}
+
+void binary_detect(byteSource *file, binaryInfo *info) {
+    binary_detect_with_options(file, global_cfg.prefer_mz_header, info);
 }
 
 /* Split broad segment mappings at section boundaries. The returned origin and
@@ -947,6 +1231,9 @@ static int finish_region(byteSource *file, const binaryInfo *info,
     } else if (info->format == BINARY_FORMAT_PE || info->format == BINARY_FORMAT_TE) {
         for (size_t i = 0; i < info->table_count; ++i)
             if (pe_section(file, info, i, &other)) clip_region(&candidate, &other, offset);
+    } else if (info->format == BINARY_FORMAT_NE) {
+        for (size_t i = 0; i < info->table_count; ++i)
+            if (ne_segment(file, info, i, &other)) clip_region(&candidate, &other, offset);
     } else if (info->format == BINARY_FORMAT_MACHO) {
         size_t base = info->has_slice ? info->slice_offset : 0;
         size_t slice_size = info->has_slice ? info->slice_size : size;
@@ -979,6 +1266,34 @@ static int finish_region(byteSource *file, const binaryInfo *info,
     return 1;
 }
 
+typedef struct linearOffsetFind {
+    size_t offset;
+    binaryRegion region;
+    int found;
+} linearOffsetFind;
+
+static int linear_find_offset_cb(const binaryRegion *region, void *ctx) {
+    linearOffsetFind *find = ctx;
+    if (contains(region, find->offset)) {
+        find->region = *region;
+        find->found = 1;
+        return 0;
+    }
+    return 1;
+}
+
+typedef struct linearEnumWrap {
+    int (*visit)(const binaryRegion *region, void *ctx);
+    void *ctx;
+    int visited;
+} linearEnumWrap;
+
+static int linear_enum_wrap_cb(const binaryRegion *region, void *ctx) {
+    linearEnumWrap *wrap = ctx;
+    wrap->visited = 1;
+    return wrap->visit(region, wrap->ctx);
+}
+
 int binary_region_at(byteSource *file, const binaryInfo *info,
                      size_t offset, binaryRegion *region) {
     if (!file || !info || !region || offset >= file->size ||
@@ -999,6 +1314,19 @@ int binary_region_at(byteSource *file, const binaryInfo *info,
             if (pe_section(file, info, i, &candidate) && contains(&candidate, offset)) {
                 return finish_region(file, info, offset, candidate, region);
             }
+    } else if (info->format == BINARY_FORMAT_NE) {
+        for (size_t i = 0; i < info->table_count; ++i)
+            if (ne_segment(file, info, i, &candidate) && contains(&candidate, offset)) {
+                return finish_region(file, info, offset, candidate, region);
+            }
+    } else if (info->format == BINARY_FORMAT_LE || info->format == BINARY_FORMAT_LX) {
+        linearOffsetFind find = {.offset = offset};
+        for (size_t i = 0; i < info->table_count && !find.found; ++i)
+            linear_visit_object_runs(file, info, i, linear_find_offset_cb, &find);
+        if (find.found) {
+            *region = find.region;
+            return 1;
+        }
     } else if (info->format == BINARY_FORMAT_MZ) {
         if (set_region(size, info->data_offset, info->data_size, 0, 1, &candidate) && contains(&candidate, offset)) {
             return finish_region(file, info, offset, candidate, region);
@@ -1100,6 +1428,40 @@ int binary_address_to_offset(byteSource *file, const binaryInfo *info,
                 *offset = candidate.offset + (size_t)(address - candidate.address);
                 return *offset < size;
             }
+    } else if (info->format == BINARY_FORMAT_NE) {
+        for (size_t i = 0; i < info->table_count; ++i)
+            if (ne_segment(file, info, i, &candidate) &&
+                contains_address(&candidate, address)) {
+                *offset = candidate.offset + (size_t)(address - candidate.address);
+                return *offset < size;
+            }
+    } else if (info->format == BINARY_FORMAT_LE || info->format == BINARY_FORMAT_LX) {
+        if (!info->page_size) return 0;
+        for (size_t i = 0; i < info->table_count; ++i) {
+            uint8_t p[24];
+            if (!source_read(file, info->table_offset + i * 24, p, sizeof(p))) break;
+            uint64_t vsize = read_le32(p);
+            uint64_t vbase = read_le32(p + 4);
+            uint32_t pagemap = read_le32(p + 12);
+            uint32_t mapsize = read_le32(p + 16);
+            if (!vsize || address < vbase || address - vbase >= vsize) continue;
+            uint64_t rel = address - vbase;
+            uint64_t page_in_obj = rel / info->page_size;
+            uint64_t in_page = rel % info->page_size;
+            if (page_in_obj >= mapsize || !pagemap || pagemap > info->secondary_count ||
+                page_in_obj > info->secondary_count - (pagemap - 1)) continue;
+            uint64_t pg_off = 0, pg_len = 0;
+            int physical = 0;
+            if (!linear_page_info(file, info, (size_t)(pagemap - 1) + (size_t)page_in_obj,
+                                  &pg_off, &pg_len, &physical) || !physical) continue;
+            uint64_t v_off = page_in_obj * info->page_size;
+            uint64_t avail = vsize - v_off;
+            uint64_t mapped_len = pg_len < avail ? pg_len : avail;
+            if (in_page < mapped_len && pg_off + in_page < size) {
+                *offset = (size_t)(pg_off + in_page);
+                return 1;
+            }
+        }
     } else if (info->format == BINARY_FORMAT_MZ) {
         if (set_region(size, info->data_offset, info->data_size, 0, 1, &candidate) &&
             contains_address(&candidate, address)) {
@@ -1197,6 +1559,21 @@ int binary_enum_regions(byteSource *file, const binaryInfo *info,
                     return 1;
             }
         }
+    } else if (info->format == BINARY_FORMAT_NE) {
+        for (size_t i = 0; i < info->table_count; ++i) {
+            if (ne_segment(file, info, i, &region)) {
+                visited = 1;
+                if (!visit(&region, ctx))
+                    return 1;
+            }
+        }
+    } else if (info->format == BINARY_FORMAT_LE || info->format == BINARY_FORMAT_LX) {
+        linearEnumWrap wrap = {.visit = visit, .ctx = ctx, .visited = 0};
+        for (size_t i = 0; i < info->table_count; ++i) {
+            if (!linear_visit_object_runs(file, info, i, linear_enum_wrap_cb, &wrap))
+                return 1;
+        }
+        visited = wrap.visited;
     } else if (info->format == BINARY_FORMAT_MZ) {
         if (set_region(size, info->data_offset, info->data_size, 0, 1, &region)) {
             visited = 1;
