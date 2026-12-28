@@ -22,6 +22,7 @@
 #include "lhiew/search.h"
 #include "lhiew/strings.h"
 #include "lhiew/terminal.h"
+#include "lhiew/text_layout.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -46,7 +47,8 @@
 enum { CLI_OK = 0, CLI_NO_MATCH = 1, CLI_ERROR = 2 };
 
 typedef enum cliArgument {
-    OPT_OFFSET = 0, OPT_AROUND, OPT_COUNT, OPT_ARCH, OPT_MZ, OPT_BASE, OPT_SYNTAX, OPT_SLICE, OPT_WIDTH, OPT_HEX, OPT_TEXT,
+    OPT_OFFSET = 0, OPT_AROUND, OPT_COUNT, OPT_ARCH, OPT_MZ, OPT_BASE, OPT_SYNTAX, OPT_SLICE, OPT_WIDTH,
+    OPT_WRAP, OPT_EOL, OPT_TABS, OPT_TAB_SIZE, OPT_HEX, OPT_TEXT,
     OPT_ASM, OPT_REPLACE_HEX, OPT_REPLACE_TEXT, OPT_IGNORE_CASE,
     OPT_BACKWARD, OPT_NAME, OPT_ORDINAL, OPT_EXPR, OPT_PROGRAM, OPT_SCRIPT, OPT_XOR,
     OPT_OUTPUT, OPT_DEST_OFFSET, OPT_EXTRACT_OFFSET, OPT_MODE, OPT_INSERT, OPT_NOP, OPT_RANDOM,
@@ -71,6 +73,10 @@ static const cliOption option_table[OPT_LIMIT] = {
     [OPT_SYNTAX] = {"--syntax", "STYLE", "x86 disassembly syntax: att (default) or intel"},
     [OPT_SLICE] = {"--slice", "N", "Select 0-based slice index in a universal Mach-O binary"},
     [OPT_WIDTH] = {"--width", "N", "Terminal width in columns, or unit width (1, 2, 4, 8) for crypt"},
+    [OPT_WRAP] = {"--wrap", "WHEN", "Start rows at line endings: on also wraps them, off, or auto"},
+    [OPT_EOL] = {"--eol", "ENDING", "Line ending: auto, crlf, lf, cr or none"},
+    [OPT_TABS] = {"--tabs", "WHEN", "Expand tabs in rows that start at line endings: on, off, auto"},
+    [OPT_TAB_SIZE] = {"--tab-size", "N", "Columns between tab stops, 1 to 64 (default 8)"},
     [OPT_HEX] = {"--hex", "BYTES", "Hex byte pairs (or ?? wildcard in search/replace)"},
     [OPT_TEXT] = {"--text", "TEXT", "The bytes of TEXT, without escape sequences"},
     [OPT_ASM] = {"--asm", "INSN", "Assemble an x86-16/32/64 or AVX instruction at offset"},
@@ -331,9 +337,22 @@ static int run_bytes(const cliOptions *options) {
     /* What detection could not read is no error for rows of bytes. */
     file_refresh();
     begin_rows("{\"rows\":");
+    int varying = global_cfg.mode == TEXT_MODE && text_rows_vary();
+    if (varying && text_rows_scroll())
+        global_cfg.screencols = SIZE_MAX;    /* Print long lines in full. */
     size_t length;
-    for (size_t left = options->count; (length = row_length(left)) && keep_listing();
-         left -= length) {
+    for (size_t left = options->count; keep_listing(); left -= length) {
+        if (varying) {
+            size_t next;
+            text_next_row(global_cfg.cur_byte, &next);
+            length = next - global_cfg.cur_byte;
+            if (length > left)
+                length = left;
+        } else {
+            length = row_length(left);
+        }
+        if (!length)
+            break;
         put_row(global_cfg.cur_byte, length, NULL);
         global_cfg.cur_byte += length;
     }
@@ -1655,7 +1674,8 @@ static const cliCommand commands[] = {
      "Show the size, detected format, architecture and entry point"},
     {"hex", run_bytes, HEX_MODE, LISTING | BIT(OPT_MZ), 256,
      "Show bytes in hexadecimal and as text"},
-    {"text", run_bytes, TEXT_MODE, LISTING | BIT(OPT_MZ), 1024,
+    {"text", run_bytes, TEXT_MODE,
+     LISTING | BIT(OPT_MZ) | BIT(OPT_WRAP) | BIT(OPT_EOL) | BIT(OPT_TABS) | BIT(OPT_TAB_SIZE), 1024,
      "Show bytes as text"},
     {"disasm", run_disasm, DISASSEMBLER_MODE,
      LISTING | BIT(OPT_AROUND) | BIT(OPT_ARCH) | BIT(OPT_MZ) | BIT(OPT_BASE) | BIT(OPT_SYNTAX) | BIT(OPT_SLICE), 32,
@@ -1886,6 +1906,30 @@ static int read_options(cliOptions *options, const char **file) {
     return 1;
 }
 
+/* The options that stand for settings of the text view. */
+static int set_text_options(const cliOptions *options) {
+    static const struct { cliArgument option; const char *setting, *values; } settings[] = {
+        {OPT_WRAP, "Wrap", "on, off or auto"},
+        {OPT_EOL, "LineFeed", "auto, crlf, lf, cr or none"},
+        {OPT_TABS, "Tab", "on, off or auto"},
+        {OPT_TAB_SIZE, "TabSize", "a number from 1 to 64"},
+    };
+    for (size_t i = 0; i < sizeof(settings) / sizeof(settings[0]); ++i) {
+        const char *value = options->values[settings[i].option];
+        if (value && !config_set_text_option(settings[i].setting, value)) {
+            report("%s '%s' is not %s", option_table[settings[i].option].name, value,
+                   settings[i].values);
+            return 0;
+        }
+    }
+    if ((options->values[OPT_TABS] || options->values[OPT_TAB_SIZE]) &&
+        !options->values[OPT_WRAP] && !options->values[OPT_EOL]) {
+        report("tabs expand only in rows that start at line endings: add --wrap or --eol");
+        return 0;
+    }
+    return 1;
+}
+
 /* Reach the state the viewer has after opening file and choosing a view. */
 static int open_view(const cliOptions *options, const char *file) {
     /* Instruction text is never cut by default. */
@@ -1917,6 +1961,8 @@ static int open_view(const cliOptions *options, const char *file) {
     init_editor(24, width);
     global_cfg.full_offsets = 1;     /* No status bar shows the upper half. */
     global_cfg.intel_syntax = intel_syntax;
+    if (!set_text_options(options))
+        return 0;
     if (!open_file(file)) {
         report("cannot open '%s': %s", file,
                errno == EINVAL ? "Not a regular file or block device" : strerror(errno));

@@ -5,11 +5,13 @@
 
 #include <locale.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 #include <wchar.h>
 
 #define TEXT_BLOCK      16384u
 #define TEXT_SAMPLE     4096u
+#define TEXT_CHUNK      4096u
 #define UTF8_LENGTH_MAX 4u
 
 typedef struct textReader {
@@ -32,13 +34,32 @@ void text_layout_detect_file(void) {
     uint8_t sample[TEXT_SAMPLE];
     size_t count = global_cfg.num_bytes < sizeof(sample) ? global_cfg.num_bytes : sizeof(sample);
     file_read(0, sample, count);
-    global_cfg.text_plain = count && !memchr(sample, '\0', count) && memchr(sample, '\n', count);
+    /* The LF of a pair may follow a CR that ends the sample. */
+    size_t searched = count < global_cfg.num_bytes ? count - 1 : count;
+    int has_lf = memchr(sample, '\n', count) != NULL;
+    int has_cr = memchr(sample, '\r', searched) != NULL;
+    global_cfg.text_plain = !memchr(sample, '\0', count) && (has_lf || has_cr);
+    global_cfg.text_plain_cr = global_cfg.text_plain && !has_lf;
 }
 
+/* The rule for the open file. Auto here means LF, with a CR before it or without. */
+static textLineEnding line_ending(void) {
+    if (global_cfg.text_ending == TEXT_ENDING_AUTO && global_cfg.text_plain_cr)
+        return TEXT_ENDING_CR;
+    return global_cfg.text_ending;
+}
+
+/* Fixed rows are those that end at the screen edge only. Choosing a line ending adds it
+   to them, and choosing none takes it from wrapped rows. */
 static textRowMode row_mode(void) {
-    if (global_cfg.text_rows == TEXT_ROWS_AUTO)
-        return global_cfg.text_plain ? TEXT_ROWS_LINES : TEXT_ROWS_FIXED;
-    return global_cfg.text_rows;
+    textRowMode rows = global_cfg.text_rows;
+    if (rows == TEXT_ROWS_AUTO)
+        rows = global_cfg.text_plain ? TEXT_ROWS_LINES : TEXT_ROWS_FIXED;
+    if (global_cfg.text_ending == TEXT_ENDING_NONE)
+        return rows == TEXT_ROWS_WRAPPED ? TEXT_ROWS_FIXED : rows;
+    if (global_cfg.text_ending != TEXT_ENDING_AUTO && rows == TEXT_ROWS_FIXED)
+        return TEXT_ROWS_WRAPPED;
+    return rows;
 }
 
 int text_rows_vary(void) {
@@ -50,17 +71,75 @@ int text_rows_scroll(void) {
 }
 
 static int breaks_at_line_endings(void) {
-    return row_mode() != TEXT_ROWS_FIXED;
+    return row_mode() != TEXT_ROWS_FIXED && global_cfg.text_ending != TEXT_ENDING_NONE;
 }
 
 static int breaks_at_width(void) {
     return row_mode() != TEXT_ROWS_LINES;
 }
 
+static int tabs_are_on(void) {
+    return global_cfg.text_tabs == TEXT_TABS_AUTO ? global_cfg.text_plain
+                                                  : global_cfg.text_tabs == TEXT_TABS_ON;
+}
+
 static int expands_tabs(void) {
-    return breaks_at_line_endings() &&
-           (global_cfg.text_tabs == TEXT_TABS_AUTO ? global_cfg.text_plain
-                                                   : global_cfg.text_tabs == TEXT_TABS_ON);
+    return breaks_at_line_endings() && tabs_are_on();
+}
+
+/* --- Keys --- */
+
+static void forget_useless_scrolling(void) {
+    if (!text_rows_scroll())
+        global_cfg.text_col_offset = 0;
+}
+
+void text_toggle_wrap(void) {
+    textRowMode rows = row_mode();
+    if (rows == TEXT_ROWS_WRAPPED ||
+        (rows == TEXT_ROWS_FIXED && global_cfg.text_ending == TEXT_ENDING_NONE)) {
+        /* Lines have no use in a file that is not text, unless they were chosen. */
+        int has_lines = global_cfg.text_plain || global_cfg.text_ending != TEXT_ENDING_AUTO;
+        global_cfg.text_rows = has_lines ? TEXT_ROWS_LINES : global_cfg.text_unwrapped_rows;
+    } else {
+        global_cfg.text_unwrapped_rows = rows;
+        global_cfg.text_rows = TEXT_ROWS_WRAPPED;
+    }
+    forget_useless_scrolling();
+}
+
+void text_next_ending(void) {
+    global_cfg.text_ending = global_cfg.text_ending == TEXT_ENDING_NONE
+        ? TEXT_ENDING_AUTO : global_cfg.text_ending + 1;
+    forget_useless_scrolling();
+}
+
+void text_toggle_tabs(void) {
+    global_cfg.text_tabs = tabs_are_on() ? TEXT_TABS_OFF : TEXT_TABS_ON;
+}
+
+void text_describe_wrap(char *out, size_t size) {
+    snprintf(out, size, "Wrap: %s", row_mode() == TEXT_ROWS_LINES
+             ? "off; Ctrl-Left and Ctrl-Right scroll"
+             : breaks_at_line_endings() ? "on" : "at the screen edge only");
+}
+
+void text_describe_ending(char *out, size_t size) {
+    static const char *const names[] = {
+        [TEXT_ENDING_AUTO] = "auto", [TEXT_ENDING_CRLF] = "CR LF", [TEXT_ENDING_LF] = "LF",
+        [TEXT_ENDING_CR] = "CR", [TEXT_ENDING_NONE] = "none",
+    };
+    const char *note = "";
+    if (global_cfg.text_ending == TEXT_ENDING_AUTO)
+        note = !breaks_at_line_endings() ? "; F2 starts rows at line endings"
+            : line_ending() == TEXT_ENDING_CR ? " (CR)" : " (LF or CR LF)";
+    snprintf(out, size, "Line ending: %s%s", names[global_cfg.text_ending], note);
+}
+
+void text_describe_tabs(char *out, size_t size) {
+    snprintf(out, size, "Tabs: %s%s", tabs_are_on() ? "expanded" : "one column",
+             breaks_at_line_endings() || !tabs_are_on()
+             ? "" : " once rows start at line endings (F2)");
 }
 
 /* --- Characters --- */
@@ -97,15 +176,46 @@ static size_t character_columns(uint32_t character) {
     return columns > 0 ? (size_t)columns : 0;
 }
 
+/* Whether a line ends with byte. This depends on the bytes in the file only, never on
+   where a row or a read starts, so that both ways of finding a row agree. */
+static int ends_line(textLineEnding ending, uint8_t byte, int previous) {
+    switch (ending) {
+        case TEXT_ENDING_NONE:
+            return 0;
+        case TEXT_ENDING_CR:
+            return byte == '\r';
+        case TEXT_ENDING_CRLF:
+            return byte == '\n' && previous == '\r';
+        case TEXT_ENDING_AUTO:
+        case TEXT_ENDING_LF:
+            break;
+    }
+    return byte == '\n';
+}
+
+/* The byte before offset, or -1 at the start of the file. */
+static int byte_before(const textReader *reader, size_t offset) {
+    if (!offset)
+        return -1;
+    if (offset > reader->start && offset - reader->start <= reader->count)
+        return reader->bytes[offset - reader->start - 1];
+    return file_byte(offset - 1);
+}
+
 static void read_cell(textReader *reader, size_t offset, size_t column, textCell *cell) {
     const uint8_t *bytes;
     size_t available = peek(reader, offset, &bytes);
     *cell = (textCell){.length = 1, .columns = 1, .glyph_length = 1};
-    if (breaks_at_line_endings() &&
-        (bytes[0] == '\n' || (bytes[0] == '\r' && available > 1 && bytes[1] == '\n'))) {
-        cell->columns = 0;
-        cell->ends_line = bytes[0] == '\n';
-        return;
+    if (breaks_at_line_endings()) {
+        textLineEnding ending = line_ending();
+        cell->ends_line = ends_line(ending, bytes[0], byte_before(reader, offset));
+        /* The CR of a pair is not drawn either, unless only LF or CR ends lines. */
+        if (cell->ends_line ||
+            (bytes[0] == '\r' && available > 1 && bytes[1] == '\n' &&
+             (ending == TEXT_ENDING_AUTO || ending == TEXT_ENDING_CRLF))) {
+            cell->columns = 0;
+            return;
+        }
     }
     if (bytes[0] == '\t' && expands_tabs()) {
         size_t size = global_cfg.text_tab_size ? global_cfg.text_tab_size : TEXT_TAB_SIZE_DEFAULT;
@@ -154,19 +264,23 @@ size_t text_character_start(size_t offset) {
 
 /* --- Rows --- */
 
-/* Find the last line ending in [from, to) and set *start to the byte after it. */
+/* Find the last line ending whose last byte is in [from, to), and set *start to the byte
+   after it. */
 static int find_line_start(size_t from, size_t to, size_t *start) {
-    uint8_t bytes[4096];
+    textLineEnding ending = line_ending();
+    uint8_t bytes[1 + TEXT_CHUNK];                   /* The first byte precedes the chunk. */
     while (to > from) {
-        size_t count = to - from < sizeof(bytes) ? to - from : sizeof(bytes);
-        file_read(to - count, bytes, count);
-        for (size_t i = count; i--;) {
-            if (bytes[i] == '\n') {
-                *start = to - count + i + 1;
+        size_t count = to - from < TEXT_CHUNK ? to - from : TEXT_CHUNK;
+        size_t first = to - count;
+        bytes[0] = 0;
+        file_read(first ? first - 1 : 0, first ? bytes : bytes + 1, count + (first != 0));
+        for (size_t i = count; i; --i) {
+            if (ends_line(ending, bytes[i], bytes[i - 1])) {
+                *start = first + i;
                 return 1;
             }
         }
-        to -= count;
+        to = first;
     }
     return 0;
 }
@@ -215,6 +329,8 @@ static size_t known_row_start(size_t offset) {
 /* scan_row() for rows that only line endings end, without decoding characters. */
 static int scan_line(size_t start, size_t *next) {
     size_t offset = start, boundary = start - start % TEXT_BLOCK + TEXT_BLOCK;
+    textLineEnding ending = line_ending();
+    int breaks = breaks_at_line_endings();
     for (;;) {
         if (offset >= boundary) {
             if (block_starts_row(boundary)) {
@@ -227,14 +343,20 @@ static int scan_line(size_t start, size_t *next) {
             *next = global_cfg.num_bytes;
             return 0;
         }
-        uint8_t bytes[4096];
+        uint8_t bytes[TEXT_CHUNK];
         size_t limit = boundary < global_cfg.num_bytes ? boundary : global_cfg.num_bytes;
         size_t count = limit - offset < sizeof(bytes) ? limit - offset : sizeof(bytes);
         file_read(offset, bytes, count);
-        const uint8_t *ending = memchr(bytes, '\n', count);
-        if (ending) {
-            *next = offset + (size_t)(ending - bytes) + 1;
-            return 1;
+        for (const uint8_t *last = bytes; breaks && last < bytes + count; ++last) {
+            last = memchr(last, ending == TEXT_ENDING_CR ? '\r' : '\n',
+                          count - (size_t)(last - bytes));
+            if (!last)
+                break;
+            size_t at = offset + (size_t)(last - bytes);
+            if (ends_line(ending, *last, last > bytes ? last[-1] : at ? file_byte(at - 1) : -1)) {
+                *next = at + 1;
+                return 1;
+            }
         }
         offset += count;
     }

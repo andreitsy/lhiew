@@ -107,6 +107,43 @@ static int parse_size_base(const char *val, int base, size_t *out) {
     return 1;
 }
 
+int config_set_text_option(const char *key, const char *val) {
+    int flag = 0, automatic = !strcasecmp(val, "auto");
+    if (!strcasecmp(key, "Wrap")) {
+        if (!automatic && !parse_bool(val, &flag))
+            return 0;
+        global_cfg.text_rows = automatic ? TEXT_ROWS_AUTO
+            : flag ? TEXT_ROWS_WRAPPED : TEXT_ROWS_LINES;
+    } else if (!strcasecmp(key, "LineFeed")) {
+        static const char *const names[] = {
+            [TEXT_ENDING_AUTO] = "auto", [TEXT_ENDING_CRLF] = "crlf", [TEXT_ENDING_LF] = "lf",
+            [TEXT_ENDING_CR] = "cr", [TEXT_ENDING_NONE] = "none",
+        };
+        size_t ending = 0, count = sizeof(names) / sizeof(names[0]);
+        while (ending < count && strcasecmp(val, names[ending]))
+            ending++;
+        if (ending == count)
+            return 0;
+        global_cfg.text_ending = (textLineEnding)ending;
+    } else if (!strcasecmp(key, "Tab")) {
+        if (!automatic && !parse_bool(val, &flag))
+            return 0;
+        global_cfg.text_tabs = automatic ? TEXT_TABS_AUTO : flag ? TEXT_TABS_ON : TEXT_TABS_OFF;
+    } else if (!strcasecmp(key, "TabSize")) {
+        size_t size = 0;
+        if (!parse_size_base(val, 10, &size) || size < 1 || size > TEXT_TAB_SIZE_MAX)
+            return 0;
+        global_cfg.text_tab_size = size;
+    } else if (!strcasecmp(key, "Utf8")) {
+        if (!parse_bool(val, &flag))
+            return 0;
+        global_cfg.text_utf8 = flag;
+    } else {
+        return 0;
+    }
+    return 1;
+}
+
 /* What went wrong in the last INI file, for a message once the file is open. */
 static char ini_error[200];
 
@@ -165,29 +202,14 @@ static void apply_ini_kv(const char *ini, const char *key, const char *val,
     } else if (!strcasecmp(key, "ClipboardExternal")) {
         if (parse_bool(val, &flag))
             global_cfg.clipboard_external = flag;
-    } else if (!strcasecmp(key, "Wrap")) {
-        if (!strcasecmp(val, "auto"))
-            global_cfg.text_rows = TEXT_ROWS_AUTO;
-        else if (parse_bool(val, &flag))
-            global_cfg.text_rows = flag ? TEXT_ROWS_WRAPPED : TEXT_ROWS_LINES;
-    } else if (!strcasecmp(key, "Tab")) {
-        if (!strcasecmp(val, "auto"))
-            global_cfg.text_tabs = TEXT_TABS_AUTO;
-        else if (parse_bool(val, &flag))
-            global_cfg.text_tabs = flag ? TEXT_TABS_ON : TEXT_TABS_OFF;
-    } else if (!strcasecmp(key, "TabSize")) {
-        size_t size = 0;
-        if (parse_size_base(val, 10, &size) && size >= 1 && size <= TEXT_TAB_SIZE_MAX)
-            global_cfg.text_tab_size = size;
-    } else if (!strcasecmp(key, "Utf8")) {
-        if (parse_bool(val, &flag))
-            global_cfg.text_utf8 = flag;
     } else if (!strcasecmp(key, "XlatFile")) {
         load_ini_resource(ini, val, "character tables", xlat_load_file);
     } else if (!strcasecmp(key, "XlatTableIndex")) {
         (void)parse_size_base(val, 10, xlat_table);
     } else if (!strcasecmp(key, "HelpFile")) {
         load_ini_resource(ini, val, "help", help_load_file);
+    } else {
+        (void)config_set_text_option(key, val);
     }
 }
 

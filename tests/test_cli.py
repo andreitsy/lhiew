@@ -1815,6 +1815,50 @@ class DeviceTests(CliTestCase):
             self.assertEqual(shown[2], ("длинная строка " * 4).rstrip())
             self.assertEqual(shown[3], "end")
 
+    def test_text_rows_match_the_viewer_keys(self):
+        text = b"one\ttab\r\nlone\rCR\n" + b"0123456789" * 9 + b"\nend\r\n"
+        path = self.file(text, "endings.txt")
+        f2, f6, ctrl_f6 = b"\x1bOQ", b"\x1b[17~", b"\x1b[17;5~"
+        cases = (("Wrap: on", f2, ("--wrap", "on")),
+                 ("Tabs: one column", ctrl_f6, ("--wrap", "on", "--tabs", "off")),
+                 ("Line ending: CR LF", f6, ("--eol", "crlf", "--tabs", "off")),
+                 ("Line ending: LF", f6, ("--eol", "lf", "--tabs", "off")),
+                 ("Line ending: CR", f6, ("--eol", "cr", "--tabs", "off")),
+                 ("Line ending: none", f6, ("--eol", "none")),
+                 ("Line ending: auto", f6, ("--wrap", "on", "--tabs", "off")))
+        with Viewer(self.binary, path, 60, 24) as viewer:
+            viewer.expect_mode("text", 0, len(text))
+            for message, key, arguments in cases:
+                with self.subTest(message=message):
+                    viewer.press(key)
+                    frame = viewer.expect(lambda frame: frame.lines[-1].startswith(message), message)
+                    rows = self.lines("text", path, "--width", 60, *arguments)
+                    shown = [line.rstrip() for line in frame.lines[:len(rows) + 1]]
+                    # The line ending of the last line leaves an empty row in the viewer.
+                    self.assertEqual(shown[:len(rows)], [row.rstrip() for row in rows])
+                    self.assertIn(shown[len(rows)], ("", "~"))
+            viewer.quit()
+
+    def test_text_layout_options(self):
+        path = self.file(b"a\tb\n" + b"x" * 100 + b"\nend\n", "rows.txt")
+        rows = self.lines("text", path, "--wrap", "off", "--tab-size", 4)
+        self.assertEqual(rows, ["a   b", "x" * 100, "end"])       # In full, wider than 80.
+        self.assertEqual(self.lines("text", path, "--wrap", "auto", "--tab-size", 4), rows)
+        # Listing on from next_offset repeats and skips nothing.
+        listed, offset = b"", "0"
+        while offset:
+            page = self.json("text", path, "--eol", "lf", "--offset", offset, "--count", 7)
+            listed += b"".join(bytes.fromhex(row["bytes"]) for row in page["rows"])
+            offset = page["next_offset"]
+        self.assertEqual(listed, path.read_bytes())
+        for arguments, message in ((("--wrap", "maybe"), "--wrap 'maybe' is not on, off or auto"),
+                                   (("--eol", "vt"), "--eol 'vt' is not auto, crlf, lf, cr or none"),
+                                   (("--wrap", "on", "--tab-size", "65"), "from 1 to 64"),
+                                   (("--tabs", "on"), "add --wrap or --eol")):
+            with self.subTest(arguments=arguments):
+                self.assertIn(message, self.error("text", path, *arguments))
+        self.assertIn("--wrap", self.error("hex", path, "--wrap", "on"))
+
     def test_device_menu_alt_f3_interactive(self):
         path = self.file(b"DEVICE_MENU_TEST")
         with Viewer(self.binary, path, 80, 24) as viewer:

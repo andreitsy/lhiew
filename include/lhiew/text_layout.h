@@ -6,8 +6,8 @@
 
 /* Rows of Text mode.
 
-   By default each row holds cur_screencols bytes, as in Hex mode. The Wrap and Utf8
-   settings make rows vary in length. cur_screencols is then 1, so that cy and rowoff
+   By default each row holds cur_screencols bytes, as in Hex mode. The Wrap, LineFeed and
+   Utf8 settings make rows vary in length. cur_screencols is then 1, so that cy and rowoff
    count bytes, and rowoff is the offset at which the first row on screen starts.
 
    Where a varying row starts depends only on the file and the screen width, not on how
@@ -16,6 +16,16 @@
 
 /* Look at the start of a newly opened file, for settings that are Auto. */
 void text_layout_detect_file(void);
+
+/* The F2, F6 and Ctrl-F6 keys of Text mode. Call switch_mode() afterwards. */
+void text_toggle_wrap(void);
+void text_next_ending(void);
+void text_toggle_tabs(void);
+
+/* Say what the last of these keys did, such as "Wrap: on". */
+void text_describe_wrap(char *out, size_t size);
+void text_describe_ending(char *out, size_t size);
+void text_describe_tabs(char *out, size_t size);
 
 int text_rows_vary(void);
 

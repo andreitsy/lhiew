@@ -22,6 +22,10 @@ typedef struct viewerStartupOptions {
    Returns 1 on success, 0 if the file could not be opened. */
 int config_load_ini(const char *path);
 
+/* Apply one setting of the text view: Wrap, LineFeed, Tab, TabSize or Utf8. Returns zero,
+   changing nothing, for another key or a value that it does not take. */
+int config_set_text_option(const char *key, const char *val);
+
 /* Auto-load ./lhiew.ini or $XDG_CONFIG_HOME/lhiew/lhiew.ini (or
    $HOME/.config/lhiew/lhiew.ini) when present. Never fails if absent;
    returns 1 if a config file was loaded, 0 otherwise. */
