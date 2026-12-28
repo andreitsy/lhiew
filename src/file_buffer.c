@@ -240,6 +240,7 @@ int reload_file_in_editor(void) {
     global_cfg.binary_detected = 0;
     file_refresh();
     executable_fixups_refresh();
+    executable_symbols_refresh();
     return 1;
 }
 
@@ -288,6 +289,7 @@ int open_file(const char *filename) {
     bookmarks_clear_all();
     color_markers_clear();
     names_clear();
+    executable_symbols_clear();
     addressing_reset_file_state();
     analysis_reset_file_state();
     file_refresh();
@@ -297,6 +299,7 @@ int open_file(const char *filename) {
     architecture_detect_file();
     architecture_report_archive();
     executable_fixups_refresh();
+    executable_symbols_refresh();
     /* Names can use addresses, which need the detected format. */
     color_markers_load(NULL);
     names_load_file(NULL);

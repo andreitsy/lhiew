@@ -311,13 +311,18 @@ int exe_parse_macho_at(byteSource *file, size_t base_offset, size_t slice_size,
                     macho_vaddr_to_offset(segs, seg_count, n_value, &jump_off)) {
                     /* Resolved to mapped file offset. */
                 }
-                if (!exe_add(info, EXE_IMPORT, jump_off, stride,
-                             "[symtab] %s (%s%s val=%" PRIx64 ")",
-                             name, macho_sym_type(n_type),
-                             (n_type & 0x01u) ? " EXT" : "",
-                             n_value)) {
+                executableRow *row = exe_add(info, EXE_IMPORT, jump_off, stride,
+                                             "[symtab] %s (%s%s val=%" PRIx64 ")",
+                                             name, macho_sym_type(n_type),
+                                             (n_type & 0x01u) ? " EXT" : "",
+                                             n_value);
+                if (!row) {
                     ok = 0;
                     break;
+                }
+                if ((n_type & 0xe0u) == 0 && (n_type & 0x0eu) == 0x0eu) {
+                    row->address = n_value;
+                    row->has_address = 1;
                 }
             }
         }

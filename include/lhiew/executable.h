@@ -42,6 +42,8 @@ typedef struct executableRow {
     uint32_t extra_rva;          /* Exception UnwindData RVA or resource codepage. */
     uint64_t field_value;        /* Current value of an editable hex header field. */
     uint64_t field_max;          /* Upper bound for an editable hex header field. */
+    uint64_t address;            /* Runtime address (or ET_REL file offset) for operand names. */
+    int has_address;             /* Nonzero when address identifies an import, export or symbol. */
     int has_ordinal;             /* Nonzero when ordinal metadata is populated. */
     int is_hex_field;            /* Nonzero when ordinal_offset holds a hex header field. */
     int is_slice;                /* Nonzero for a universal Mach-O slice row. */
@@ -71,6 +73,19 @@ typedef struct executableFixups {
     size_t count;
     size_t capacity;
 } executableFixups;
+
+typedef struct executableSymbol {
+    uint64_t address;
+    char *name;
+    uint8_t priority;
+    size_t order;
+} executableSymbol;
+
+typedef struct executableSymbols {
+    executableSymbol *items;
+    size_t count;
+    size_t capacity;
+} executableSymbols;
 
 /* Initialize with {0}; parse/free own the dynamically allocated row list. */
 void executable_parse(byteSource *file, executableInfo *info);
@@ -106,3 +121,14 @@ void executable_fixups_refresh(void);
 void executable_fixups_clear(void);
 int executable_is_fixup(size_t offset);
 int executable_range_has_fixup(size_t start, size_t end);
+
+/* Collect sorted address-to-name mappings (imports, exports, symbols) from info.
+   Initialize symbols with {0}; release with executable_symbols_free. */
+int executable_collect_symbols(const executableInfo *info, executableSymbols *symbols);
+void executable_symbols_free(executableSymbols *symbols);
+const char *executable_symbols_find(const executableSymbols *symbols, uint64_t address);
+
+/* Active-file symbol cache populated from executable_parse for the open file. */
+void executable_symbols_refresh(void);
+void executable_symbols_clear(void);
+const char *executable_symbol_at(uint64_t address);

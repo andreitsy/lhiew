@@ -359,6 +359,11 @@ static int pe_import_rows(const peView *pe, uint32_t rva, uint32_t length,
                                    PE_ORDINAL | (field_editable ? 0 : PE_NAME))) return 0;
             }
             row->editable = field_editable;
+            uint64_t slot_rva = (uint64_t)iat + (uint64_t)index * pe->width;
+            if (slot_rva <= UINT64_MAX - pe->image_base) {
+                row->address = pe->image_base + slot_rva;
+                row->has_address = 1;
+            }
             if (!field_editable) {
                 pe_read_only(row, editable ? "IAT mismatch" : "bound");
                 if (!pe_guard(guards, info, field, pe->width, PE_ORDINAL) ||
@@ -431,7 +436,9 @@ static int pe_delay_import_rows(const peView *pe, size_t directory, size_t lengt
         if (!pe_rva(pe, table_rva, pe->width, &table, &table_end))
             return exe_error(info, EXE_MALFORMED, "Invalid PE delay import name table");
         int terminated = 0;
-        for (size_t field = table; byte_span(table_end, field, pe->width); field += pe->width) {
+        size_t delay_index = 0;
+        for (size_t field = table; byte_span(table_end, field, pe->width);
+             field += pe->width, ++delay_index) {
             if (!pe_guard_both(guards, dir_guards, info, field, pe->width,
                                PE_NAME | PE_ORDINAL)) return 0;
             uint64_t value = pe_field(pe, field);
@@ -465,6 +472,13 @@ static int pe_delay_import_rows(const peView *pe, size_t directory, size_t lengt
                 row->name_offset = fn_off;
                 row->name_length = fn_len;
                 row->editable = 0;
+            }
+            if (iat_rva && delay_index <= (UINT64_MAX - iat_rva) / pe->width) {
+                uint64_t slot_rva = (uint64_t)iat_rva + (uint64_t)delay_index * pe->width;
+                if (slot_rva <= UINT64_MAX - pe->image_base) {
+                    row->address = pe->image_base + slot_rva;
+                    row->has_address = 1;
+                }
             }
         }
         if (!terminated)
@@ -599,6 +613,10 @@ static int pe_exports(const peView *pe, uint32_t rva, uint32_t length,
         }
         if (!row) { ok = 0; break; }
         row->rva = func_rva;
+        if (!forwarded && func_rva && func_rva <= UINT64_MAX - pe->image_base) {
+            row->address = pe->image_base + func_rva;
+            row->has_address = 1;
+        }
         row->ordinal = ordinal;
         row->has_ordinal = 1;
         row->name_offset = sym_off;
@@ -638,6 +656,10 @@ static int pe_exports(const peView *pe, uint32_t rva, uint32_t length,
         }
         if (!row) { ok = 0; break; }
         row->rva = func_rva;
+        if (!forwarded && func_rva && func_rva <= UINT64_MAX - pe->image_base) {
+            row->address = pe->image_base + func_rva;
+            row->has_address = 1;
+        }
         row->ordinal = ordinal;
         row->has_ordinal = 1;
         row->editable = 0;

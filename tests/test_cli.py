@@ -2096,6 +2096,45 @@ class UniversalMachOAndHybridPeTests(CliTestCase):
             self.assertEqual((hdr["format"], hdr["status"]), (subtype, "ok"))
             self.assertIn(f"{subtype} v{version} i386", hdr["rows"][0]["text"])
 
+    def test_disasm_operand_names(self):
+        import struct
+        # Minimal ELF64 with .symtab symbol "helper" at 0x401010 and a call to it at 0x401000.
+        elf = bytearray(0x500)
+        elf[0:7] = b"\x7fELF\x02\x01\x01"
+        struct.pack_into("<HHI", elf, 16, 2, 62, 1)             # ET_EXEC, EM_X86_64, EV_CURRENT
+        struct.pack_into("<QQQ", elf, 24, 0x401000, 0x40, 0x300)  # e_entry, e_phoff, e_shoff
+        struct.pack_into("<HHHHH", elf, 52, 64, 56, 1, 64, 4)
+
+        struct.pack_into("<IIQQ", elf, 0x40, 1, 5, 0x100, 0x401000)  # PT_LOAD
+        struct.pack_into("<QQ", elf, 0x40 + 32, 0x100, 0x100)
+
+        elf[0x100:0x106] = b"\xe8\x0b\x00\x00\x00\xc3"
+        elf[0x110] = 0xc3
+
+        sym1 = 0x200 + 24
+        struct.pack_into("<IBBHQ", elf, sym1, 1, (1 << 4) | 2, 0, 1, 0x401010)
+        elf[0x281:0x288] = b"helper\x00"
+
+        sh1 = 0x300 + 64
+        struct.pack_into("<IQQQQ", elf, sh1 + 4, 1, 6, 0x401000, 0x100, 0x100)
+
+        sh2 = 0x300 + 128
+        struct.pack_into("<I", elf, sh2 + 4, 2)
+        struct.pack_into("<QQ", elf, sh2 + 24, 0x200, 48)
+        struct.pack_into("<I", elf, sh2 + 40, 3)
+        struct.pack_into("<Q", elf, sh2 + 56, 24)
+
+        sh3 = 0x300 + 192
+        struct.pack_into("<I", elf, sh3 + 4, 3)
+        struct.pack_into("<QQ", elf, sh3 + 24, 0x280, 0x40)
+
+        path = self.file(bytes(elf), "opnames.elf")
+        lines = self.lines("disasm", path, "--count", "2")
+        self.assertIn("<helper>", lines[0])
+        data = self.json("disasm", path, "--count", "2")
+        self.assertEqual(data["rows"][0]["target_name"], "helper")
+        self.assertNotIn("target_name", data["rows"][1])
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

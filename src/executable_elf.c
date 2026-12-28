@@ -343,6 +343,18 @@ static int elf_parse_symtab(const elfView *elf, executableInfo *info,
             row = exe_add(info, EXE_IMPORT, jump_off, stride,
                           "[%s] %s (%s %s val=%" PRIx64 ")",
                           tag, name, bind_str, type_str, st_value);
+            unsigned sym_type = (unsigned)(st_info & 0xf);
+            if (row && st_shndx < 0xff00u && sym_type != 3 && sym_type != 4) {
+                if (elf->e_type == 1) {
+                    if (jump_off != rec_off) {
+                        row->address = (uint64_t)jump_off;
+                        row->has_address = 1;
+                    }
+                } else {
+                    row->address = st_value;
+                    row->has_address = 1;
+                }
+            }
         }
         if (!row) return 0;
     }

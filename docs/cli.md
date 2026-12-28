@@ -100,7 +100,7 @@ there may be no further match from `next_offset` on.
 | Command | Fields |
 |---|---|
 | `info` | `size`, `detected`, `architecture`, `selection`, `entry` or `null`; plus `slices` array (and selected `slice`) for universal Mach-O |
-| `text`, `hex`, `disasm`, `search` | `rows`, each with `offset`, `bytes`, `text` and, for `disasm`, `address`; `next_offset` |
+| `text`, `hex`, `disasm`, `search` | `rows`, each with `offset`, `bytes`, `text` and, for `disasm`, `address` (plus `target_name` when a call/jump target has a resolved import, export or symbol name); `next_offset` |
 | `strings` | `rows`, each with `offset`, `length`, `byte_length`, `encoding` (`ascii` or `utf16le`), `text`; `next_offset` |
 | `xrefs` | `target_offset`, `target_address`, `rows` (`offset`, `address`, `kind` `CALL`/`JMP`/`PTR`, `text`), `truncated` |
 | `offtbl` | `offset`, `pointer_size`, `rows` (`offset`, `value`, `mapped`, `target_offset` or `null`, `kind`, `label`), `next_offset` |

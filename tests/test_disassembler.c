@@ -5,6 +5,9 @@
 #include "lhiew/append_buffer.h"
 #include "lhiew/disassembler.h"
 #include "lhiew/editor.h"
+#include "lhiew/executable.h"
+#include "lhiew/file_buffer.h"
+#include "lhiew/names.h"
 #include "lhiew/architecture.h"
 #include "lhiew/render.h"
 
@@ -850,6 +853,356 @@ static void test_object_file_branches_stay_in_their_section(void) {
     teardown();
 }
 
+static void put64_le_d(uint8_t *p, uint64_t v) {
+    put32_le_d(p, (uint32_t)(v & 0xffffffffu));
+    put32_le_d(p + 4, (uint32_t)(v >> 32));
+}
+
+static void test_executable_collect_symbols_priority_and_lookup(void) {
+    executableInfo info = {0};
+    info.rows = calloc(5, sizeof(executableRow));
+    ASSERT(info.rows != NULL);
+    info.count = 5;
+    info.capacity = 5;
+
+    info.rows[0] = (executableRow){
+        .kind = EXE_IMPORT, .address = 0x402000, .has_address = 1,
+        .label = "[dynsym] dyn_fn (GLOBAL FUNC val=402000)",
+    };
+    info.rows[1] = (executableRow){
+        .kind = EXE_IMPORT, .address = 0x402000, .has_address = 1,
+        .label = "[symtab] sym_fn (GLOBAL FUNC val=402000)",
+    };
+    info.rows[2] = (executableRow){
+        .kind = EXE_EXPORT, .address = 0x401010, .has_address = 1,
+        .label = "app.dll!MyExport (#1 RVA=00001010)",
+    };
+    info.rows[3] = (executableRow){
+        .kind = EXE_IMPORT, .address = 0x403000, .has_address = 1,
+        .label = "KERNEL32.dll!ExitProcess [bound/read-only]",
+    };
+    info.rows[4] = (executableRow){
+        .kind = EXE_IMPORT, .address = 0x401010, .has_address = 1,
+        .label = "[symtab] lower_prio (GLOBAL FUNC val=401010)",
+    };
+
+    executableSymbols syms = {0};
+    ASSERT(executable_collect_symbols(&info, &syms));
+    ASSERT_EQ(syms.count, (size_t)3);
+    ASSERT_STR_EQ(executable_symbols_find(&syms, 0x401010), "app.dll!MyExport");
+    ASSERT_STR_EQ(executable_symbols_find(&syms, 0x402000), "sym_fn");
+    ASSERT_STR_EQ(executable_symbols_find(&syms, 0x403000), "KERNEL32.dll!ExitProcess");
+    ASSERT(executable_symbols_find(&syms, 0x409999) == NULL);
+
+    executable_symbols_free(&syms);
+    executable_free(&info);
+}
+
+static void build_test_pe32(uint8_t *buf, size_t size) {
+    memset(buf, 0, size);
+    buf[0] = 'M'; buf[1] = 'Z';
+    put32_le_d(buf + 60, 0x80);                 /* e_lfanew */
+    memcpy(buf + 0x80, "PE\0\0", 4);
+    put16_le_d(buf + 0x84, 0x014c);             /* IMAGE_FILE_MACHINE_I386 */
+    put16_le_d(buf + 0x86, 2);                  /* NumberOfSections */
+    put16_le_d(buf + 0x94, 0xE0);               /* SizeOfOptionalHeader (PE32) */
+    uint8_t *opt = buf + 0x98;
+    put16_le_d(opt + 0, 0x010b);                /* PE32 magic */
+    put32_le_d(opt + 16, 0x1000);               /* AddressOfEntryPoint */
+    put32_le_d(opt + 28, 0x00400000);           /* ImageBase */
+    put32_le_d(opt + 32, 0x1000);               /* SectionAlignment */
+    put32_le_d(opt + 36, 0x200);                /* FileAlignment */
+    put32_le_d(opt + 56, 0x3000);               /* SizeOfImage */
+    put32_le_d(opt + 60, 0x200);                /* SizeOfHeaders */
+    put32_le_d(opt + 92, 16);                   /* NumberOfRvaAndSizes */
+    /* Export directory (dir 0) at RVA 0x2100, size 0x40 */
+    put32_le_d(opt + 96, 0x2100);
+    put32_le_d(opt + 100, 0x40);
+    /* Import directory (dir 1) at RVA 0x2040, size 0x28 */
+    put32_le_d(opt + 104, 0x2040);
+    put32_le_d(opt + 108, 0x28);
+
+    uint8_t *sec = opt + 0xE0;
+    /* .text: RVA 0x1000, raw 0x200, size 0x200 */
+    memcpy(sec, ".text", 5);
+    put32_le_d(sec + 8, 0x200);
+    put32_le_d(sec + 12, 0x1000);
+    put32_le_d(sec + 16, 0x200);
+    put32_le_d(sec + 20, 0x200);
+    put32_le_d(sec + 36, 0x60000020);
+    /* .rdata: RVA 0x2000, raw 0x400, size 0x400 */
+    memcpy(sec + 40, ".rdata", 6);
+    put32_le_d(sec + 48, 0x400);
+    put32_le_d(sec + 52, 0x2000);
+    put32_le_d(sec + 56, 0x400);
+    put32_le_d(sec + 60, 0x400);
+    put32_le_d(sec + 76, 0x40000040);
+
+    /* .text at file 0x200 (VA 0x00401000):
+       0x401000: FF 15 00 20 40 00  call dword ptr [0x00402000]  (6 bytes)
+       0x401006: E8 05 00 00 00     call 0x00401010              (5 bytes)
+       0x40100b: 90 90 90 90 90
+       0x401010: C3                 ret */
+    const uint8_t code[] = {
+        0xff, 0x15, 0x00, 0x20, 0x40, 0x00,
+        0xe8, 0x05, 0x00, 0x00, 0x00,
+        0x90, 0x90, 0x90, 0x90, 0x90,
+        0xc3,
+    };
+    memcpy(buf + 0x200, code, sizeof(code));
+
+    /* .rdata at file 0x400 (RVA 0x2000):
+       0x2000: IAT[0] = RVA 0x2080 (hint/name), IAT[1] = 0
+       0x2010: ILT[0] = RVA 0x2080, ILT[1] = 0
+       0x2040: Import descriptor: ILT=0x2010, Name=0x2070, IAT=0x2000
+       0x2070: "KERNEL32.dll\0"
+       0x2080: hint=0x0000, "ExitProcess\0" */
+    put32_le_d(buf + 0x400, 0x2080);
+    put32_le_d(buf + 0x410, 0x2080);
+    put32_le_d(buf + 0x440 + 0, 0x2010);
+    put32_le_d(buf + 0x440 + 12, 0x2070);
+    put32_le_d(buf + 0x440 + 16, 0x2000);
+    strcpy((char *)(buf + 0x470), "KERNEL32.dll");
+    strcpy((char *)(buf + 0x482), "ExitProcess");
+
+    /* Export directory at RVA 0x2100 (file 0x500):
+       DLL name at RVA 0x2140 ("app.dll"), EAT at 0x2150, ENPT at 0x2160, EOT at 0x2170,
+       func name at 0x2180 ("MyExport"), func RVA = 0x1010. */
+    put32_le_d(buf + 0x500 + 12, 0x2140);       /* Name RVA */
+    put32_le_d(buf + 0x500 + 16, 1);            /* OrdinalBase */
+    put32_le_d(buf + 0x500 + 20, 1);            /* NumberOfFunctions */
+    put32_le_d(buf + 0x500 + 24, 1);            /* NumberOfNames */
+    put32_le_d(buf + 0x500 + 28, 0x2150);       /* AddressOfFunctions */
+    put32_le_d(buf + 0x500 + 32, 0x2160);       /* AddressOfNames */
+    put32_le_d(buf + 0x500 + 36, 0x2170);       /* AddressOfNameOrdinals */
+    strcpy((char *)(buf + 0x540), "app.dll");
+    put32_le_d(buf + 0x550, 0x1010);
+    put32_le_d(buf + 0x560, 0x2180);
+    put16_le_d(buf + 0x570, 0);
+    strcpy((char *)(buf + 0x580), "MyExport");
+}
+
+static void test_operand_names_pe32_import_export_and_user_override(void) {
+    uint8_t pe[0x800];
+    build_test_pe32(pe, sizeof(pe));
+    TEST_PATH(pe_path);
+    TEST_PATH(raw_path);
+    test_path(pe_path, "opnames.exe");
+    test_path(raw_path, "opnames_raw.bin");
+
+    FILE *fp = fopen(pe_path, "wb");
+    ASSERT(fp != NULL);
+    ASSERT_EQ(fwrite(pe, 1, sizeof(pe), fp), sizeof(pe));
+    fclose(fp);
+    fp = fopen(raw_path, "wb");
+    ASSERT(fp != NULL);
+    ASSERT_EQ(fwrite("\x90\x90\x90\x90", 1, 4, fp), (size_t)4);
+    fclose(fp);
+
+    RESET_GLOBAL_CFG();
+    init_editor(12, 120);
+    ASSERT(open_file(pe_path));
+    global_cfg.mode = DISASSEMBLER_MODE;
+    ASSERT_EQ(disassemble_block(0x200), EXIT_SUCCESS);
+
+    /* Row 0: call dword ptr [0x00402000] -> KERNEL32.dll!ExitProcess */
+    const disassemblerRow *r0 = &global_cfg.disassembler_buffer[0];
+    ASSERT_EQ(r0->start_byte, (size_t)0x200);
+    ASSERT(r0->has_mem_target);
+    ASSERT(r0->mem_is_call);
+    ASSERT_EQ(r0->mem_target_addr, UINT64_C(0x00402000));
+    ASSERT_STR_EQ(disassembler_operand_name(r0), "KERNEL32.dll!ExitProcess");
+
+    /* Row 1: call 0x00401010 -> app.dll!MyExport */
+    const disassemblerRow *r1 = &global_cfg.disassembler_buffer[1];
+    ASSERT_EQ(r1->start_byte, (size_t)0x206);
+    ASSERT(r1->has_branch_target);
+    ASSERT_STR_EQ(disassembler_operand_name(r1), "app.dll!MyExport");
+
+    /* Render check: both viewer and NO_CURSOR (CLI) include <name>. */
+    append_buffer ab = ABUF_INIT;
+    draw_instruction(&ab, r0, NO_CURSOR);
+    ASSERT(strstr(ab.buffer, "<KERNEL32.dll!ExitProcess>") != NULL);
+    free_append_buffer(&ab);
+    draw_instruction(&ab, r1, 0x206);
+    ASSERT(strstr(ab.buffer, "<app.dll!MyExport>") != NULL);
+    free_append_buffer(&ab);
+
+    /* User symbol overrides executable export name. */
+    ASSERT(names_set_symbol(0x210, "custom_fn"));
+    ASSERT_STR_EQ(disassembler_operand_name(r1), "custom_fn");
+
+    /* Opening another file drops the previous PE's symbols. */
+    ASSERT(open_file(raw_path));
+    ASSERT(executable_symbol_at(0x00402000) == NULL);
+    ASSERT(executable_symbol_at(0x00401010) == NULL);
+
+    fclose(global_cfg.fp);
+    global_cfg.fp = NULL;
+    free(global_cfg.filename);
+    global_cfg.filename = NULL;
+    teardown();
+    unlink(pe_path);
+    unlink(raw_path);
+}
+
+static void test_operand_names_pe64_rip_relative_import(void) {
+    uint8_t pe[0x800] = {0};
+    pe[0] = 'M'; pe[1] = 'Z';
+    put32_le_d(pe + 60, 0x80);
+    memcpy(pe + 0x80, "PE\0\0", 4);
+    put16_le_d(pe + 0x84, 0x8664);              /* AMD64 */
+    put16_le_d(pe + 0x86, 2);                   /* 2 sections */
+    put16_le_d(pe + 0x94, 0xF0);                /* SizeOfOptionalHeader (PE32+) */
+    uint8_t *opt = pe + 0x98;
+    put16_le_d(opt + 0, 0x020b);                /* PE32+ magic */
+    put32_le_d(opt + 16, 0x1000);               /* AddressOfEntryPoint */
+    put64_le_d(opt + 24, UINT64_C(0x140000000));/* ImageBase */
+    put32_le_d(opt + 32, 0x1000);               /* SectionAlignment */
+    put32_le_d(opt + 36, 0x200);                /* FileAlignment */
+    put32_le_d(opt + 56, 0x3000);               /* SizeOfImage */
+    put32_le_d(opt + 60, 0x200);                /* SizeOfHeaders */
+    put32_le_d(opt + 108, 16);                  /* NumberOfRvaAndSizes */
+    put32_le_d(opt + 120, 0x2040);              /* Import dir RVA */
+    put32_le_d(opt + 124, 0x28);                /* Import dir size */
+
+    uint8_t *sec = opt + 0xF0;
+    memcpy(sec, ".text", 5);
+    put32_le_d(sec + 8, 0x200);
+    put32_le_d(sec + 12, 0x1000);
+    put32_le_d(sec + 16, 0x200);
+    put32_le_d(sec + 20, 0x200);
+    put32_le_d(sec + 36, 0x60000020);
+
+    memcpy(sec + 40, ".rdata", 6);
+    put32_le_d(sec + 48, 0x400);
+    put32_le_d(sec + 52, 0x2000);
+    put32_le_d(sec + 56, 0x400);
+    put32_le_d(sec + 60, 0x400);
+    put32_le_d(sec + 76, 0x40000040);
+
+    /* At VA 0x140001000 (file 0x200): FF 15 FA 0F 00 00 = call [rip + 0xFFA] -> 0x140002000 */
+    const uint8_t code[] = { 0xff, 0x15, 0xfa, 0x0f, 0x00, 0x00, 0xc3 };
+    memcpy(pe + 0x200, code, sizeof(code));
+
+    /* .rdata at file 0x400 (RVA 0x2000): 64-bit IAT/ILT */
+    put64_le_d(pe + 0x400, 0x2080);
+    put64_le_d(pe + 0x410, 0x2080);
+    put32_le_d(pe + 0x440 + 0, 0x2010);
+    put32_le_d(pe + 0x440 + 12, 0x2070);
+    put32_le_d(pe + 0x440 + 16, 0x2000);
+    strcpy((char *)(pe + 0x470), "KERNEL32.dll");
+    strcpy((char *)(pe + 0x482), "ExitProcess");
+
+    TEST_PATH(pe_path);
+    test_path(pe_path, "opnames64.exe");
+    FILE *fp = fopen(pe_path, "wb");
+    ASSERT(fp != NULL);
+    ASSERT_EQ(fwrite(pe, 1, sizeof(pe), fp), sizeof(pe));
+    fclose(fp);
+
+    RESET_GLOBAL_CFG();
+    init_editor(12, 120);
+    ASSERT(open_file(pe_path));
+    ASSERT_EQ(disassemble_block(0x200), EXIT_SUCCESS);
+    const disassemblerRow *r0 = &global_cfg.disassembler_buffer[0];
+    ASSERT(r0->has_mem_target && r0->mem_is_call);
+    ASSERT_EQ(r0->mem_target_addr, UINT64_C(0x140002000));
+    ASSERT_STR_EQ(disassembler_operand_name(r0), "KERNEL32.dll!ExitProcess");
+
+    fclose(global_cfg.fp);
+    global_cfg.fp = NULL;
+    free(global_cfg.filename);
+    global_cfg.filename = NULL;
+    teardown();
+    unlink(pe_path);
+}
+
+static void test_operand_names_elf64_symtab_and_rebase(void) {
+    uint8_t elf[0x500] = {0};
+    memcpy(elf, "\x7f" "ELF\2\1\1", 7);
+    put16_le_d(elf + 16, 2);                    /* ET_EXEC */
+    put16_le_d(elf + 18, 62);                   /* EM_X86_64 */
+    put32_le_d(elf + 20, 1);
+    put64_le_d(elf + 24, 0x401000);             /* e_entry */
+    put64_le_d(elf + 32, 0x40);                 /* e_phoff */
+    put64_le_d(elf + 40, 0x300);                /* e_shoff */
+    put16_le_d(elf + 52, 64);                   /* e_ehsize */
+    put16_le_d(elf + 54, 56);                   /* e_phentsize */
+    put16_le_d(elf + 56, 1);                    /* e_phnum */
+    put16_le_d(elf + 58, 64);                   /* e_shentsize */
+    put16_le_d(elf + 60, 4);                    /* e_shnum */
+
+    /* PT_LOAD: off 0x100, vaddr 0x401000, size 0x100 */
+    uint8_t *ph = elf + 0x40;
+    put32_le_d(ph + 0, 1);                      /* PT_LOAD */
+    put32_le_d(ph + 4, 5);                      /* PF_R | PF_X */
+    put64_le_d(ph + 8, 0x100);
+    put64_le_d(ph + 16, 0x401000);
+    put64_le_d(ph + 32, 0x100);
+    put64_le_d(ph + 40, 0x100);
+
+    /* .text at 0x100 (VA 0x401000): call 0x401010 (e8 0b 00 00 00), ret at 0x110 */
+    const uint8_t code[] = { 0xe8, 0x0b, 0x00, 0x00, 0x00, 0xc3 };
+    memcpy(elf + 0x100, code, sizeof(code));
+    elf[0x110] = 0xc3;
+
+    /* .symtab at 0x200 (2 entries * 24 = 48 bytes), .strtab at 0x280 */
+    uint8_t *sym1 = elf + 0x200 + 24;
+    put32_le_d(sym1 + 0, 1);                    /* st_name -> "helper" */
+    sym1[4] = (1 << 4) | 2;                     /* STB_GLOBAL | STT_FUNC */
+    put16_le_d(sym1 + 6, 1);                    /* st_shndx = .text */
+    put64_le_d(sym1 + 8, 0x401010);             /* st_value */
+    strcpy((char *)(elf + 0x281), "helper");
+
+    /* Section headers at 0x300: 0=NULL, 1=.text, 2=.symtab, 3=.strtab */
+    uint8_t *sh1 = elf + 0x300 + 64;
+    put32_le_d(sh1 + 4, 1);                     /* SHT_PROGBITS */
+    put64_le_d(sh1 + 8, 6);                     /* SHF_ALLOC | SHF_EXECINSTR */
+    put64_le_d(sh1 + 16, 0x401000);
+    put64_le_d(sh1 + 24, 0x100);
+    put64_le_d(sh1 + 32, 0x100);
+
+    uint8_t *sh2 = elf + 0x300 + 128;
+    put32_le_d(sh2 + 4, 2);                     /* SHT_SYMTAB */
+    put64_le_d(sh2 + 24, 0x200);
+    put64_le_d(sh2 + 32, 48);
+    put32_le_d(sh2 + 40, 3);                    /* sh_link = .strtab */
+    put64_le_d(sh2 + 56, 24);
+
+    uint8_t *sh3 = elf + 0x300 + 192;
+    put32_le_d(sh3 + 4, 3);                     /* SHT_STRTAB */
+    put64_le_d(sh3 + 24, 0x280);
+    put64_le_d(sh3 + 32, 0x40);
+
+    TEST_PATH(elf_path);
+    test_path(elf_path, "opnames_elf64.elf");
+    FILE *fp = fopen(elf_path, "wb");
+    ASSERT(fp != NULL);
+    ASSERT_EQ(fwrite(elf, 1, sizeof(elf), fp), sizeof(elf));
+    fclose(fp);
+
+    RESET_GLOBAL_CFG();
+    init_editor(12, 120);
+    ASSERT(open_file(elf_path));
+    ASSERT_EQ(disassemble_block(0x100), EXIT_SUCCESS);
+    ASSERT_STR_EQ(disassembler_operand_name(&global_cfg.disassembler_buffer[0]), "helper");
+
+    /* Rebasing preserves operand symbol lookup. */
+    global_cfg.has_rebase = 1;
+    global_cfg.rebase_delta = 0x10000;
+    disassembler_clear_cache();
+    ASSERT_EQ(disassemble_block(0x100), EXIT_SUCCESS);
+    ASSERT_STR_EQ(disassembler_operand_name(&global_cfg.disassembler_buffer[0]), "helper");
+
+    fclose(global_cfg.fp);
+    global_cfg.fp = NULL;
+    free(global_cfg.filename);
+    global_cfg.filename = NULL;
+    teardown();
+    unlink(elf_path);
+}
+
 int main(void) {
     printf("test_disassembler:\n");
     RUN_TEST(test_disassemble_nops);
@@ -881,5 +1234,9 @@ int main(void) {
     RUN_TEST(test_ne_16bit_branch_target_uses_segment_address);
     RUN_TEST(test_16bit_branches_beyond_64k_keep_their_segment);
     RUN_TEST(test_object_file_branches_stay_in_their_section);
+    RUN_TEST(test_executable_collect_symbols_priority_and_lookup);
+    RUN_TEST(test_operand_names_pe32_import_export_and_user_override);
+    RUN_TEST(test_operand_names_pe64_rip_relative_import);
+    RUN_TEST(test_operand_names_elf64_symtab_and_rebase);
     TEST_REPORT();
 }

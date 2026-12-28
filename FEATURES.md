@@ -44,7 +44,6 @@ Marking, coloring, writing, reading, filling, copying, moving and deleting block
 ## Code view
 
 - **Indirect branches** — Hiew also labels calls and jumps through a pointer, such as `call [12345678]`, when the pointer holds a valid address. LHiew labels direct branches only, on x86, ARM, Thumb, AArch64 and RISC-V. Its labels are fixed and skip `N`; Hiew's come from `JumpTable`.
-- **Import names on operands** — Hiew resolves imports onto indirect calls and cycles through their references. LHiew reads the tables in the `F8` browser only.
 - **Virtual-address display** — `Alt-F1` switches the offsets on screen between file and virtual addresses. LHiew's gutter and cursor stay on file offsets, also after `Ctrl-F5`; the calculator shows the cursor's address, and `lhiew disasm --json` shows each instruction's.
 
 ## Executables
@@ -81,10 +80,10 @@ Marking, coloring, writing, reading, filling, copying, moving and deleting block
 The three [workflow scenarios](https://lock.cmpxchg8b.com/hiew.html) show what is left:
 
 - **Exploring an unknown format** works, including names and comments on the fields and the block export.
-- **Patching an executable** works, including the assembler and comments. The call has to be found without import names on operands.
+- **Patching an executable** works, including the assembler, comments, and import/export/symbol names on call and jump operands. Indirect branches still do not get one-touch jump labels.
 - **Repairing a damaged file** has the pieces it needs: a macro can run `Shift-F2` to delete bytes.
 
-Import names on operands therefore come first.
+Indirect branches therefore come first.
 
 This is a record of gaps, not a plan to reproduce DOS-era behavior, file
 formats or editing constraints.

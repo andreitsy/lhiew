@@ -266,8 +266,9 @@ void draw_instruction(append_buffer *ab, const disassemblerRow *row, size_t curs
     }
     const char *sym = cursor != NO_CURSOR ? names_get_symbol(row->start_byte) : NULL;
     const char *cmt = cursor != NO_CURSOR ? names_get_comment(row->start_byte) : NULL;
-    if (sym || cmt) {
-        char annotated[DISASSEMBLED_BUFFER_SIZE + NAMES_INPUT_MAX * 2 + 16];
+    const char *op_name = disassembler_operand_name(row);
+    if (sym || op_name || cmt) {
+        char annotated[DISASSEMBLED_BUFFER_SIZE + NAMES_INPUT_MAX * 2 + 288];
         size_t pos = 0;
         if (sym) {
             int n = snprintf(annotated + pos, sizeof(annotated) - pos, "%s: ", sym);
@@ -279,6 +280,11 @@ void draw_instruction(append_buffer *ab, const disassemblerRow *row, size_t curs
             size_t copy = diss_len < sizeof(annotated) - 1 - pos ? diss_len : sizeof(annotated) - 1 - pos;
             memcpy(annotated + pos, row->diss_str, copy);
             pos += copy;
+        }
+        if (op_name && pos < sizeof(annotated) - 1) {
+            int n = snprintf(annotated + pos, sizeof(annotated) - pos, " <%s>", op_name);
+            if (n > 0)
+                pos += (size_t)n < sizeof(annotated) - pos ? (size_t)n : sizeof(annotated) - pos - 1;
         }
         if (tag_len && pos + tag_len < sizeof(annotated)) {
             memcpy(annotated + pos, tag, tag_len);
