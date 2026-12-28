@@ -94,7 +94,10 @@ class ViewerParityTests(CliTestCase):
                     viewer.expect_mode("text", 0, path.stat().st_size)
                     viewer.press(b"g%x\r\r" % offset)
                     frame = viewer.expect_mode("asm", offset, path.stat().st_size)
-                    viewed = [line.rstrip() for line in frame.lines[:-2] if line.strip() != "~"]
+                    viewed_raw = [line.rstrip() for line in frame.lines[:-2] if line.strip() != "~"]
+                    if name == "elf_x86_64_branch.bin":
+                        self.assertTrue(any(line.endswith(" [1]") for line in viewed_raw))
+                    viewed = [re.sub(r" \[[1-9A-Z]\]$", "", line) for line in viewed_raw]
                     self.assertEqual(self.lines("disasm", path, "--around", hex(offset),
                                                 "--count", rows - 2, "--width", columns), viewed)
                     # Listing forward from a displayed row repeats the rows below it.
@@ -187,10 +190,28 @@ class ViewingTests(CliTestCase):
 
     def test_offsets_name_the_entry_and_the_last_byte(self):
         self.assertEqual(self.json("hex", ELF, "--offset", "entry")["rows"][0]["offset"], "0x78")
+        self.assertEqual(self.json("hex", ELF, "--offset", "OEP")["rows"][0]["offset"], "0x78")
+        self.assertEqual(self.json("hex", ELF, "--offset", ".400078")["rows"][0]["offset"], "0x78")
+        self.assertEqual(self.json("hex", ELF, "--offset", "120t")["rows"][0]["offset"], "0x78")
         self.assertEqual(self.json("hex", ELF, "--offset", "end")["rows"],
                          [{"offset": "0x83", "bytes": "05", "text": "."}])
         # One past the last byte is where a finished listing continues.
         self.assertEqual(self.json("hex", ELF, "--offset", "0x84"), {"rows": [], "next_offset": None})
+
+    def test_disasm_base_and_local_offset(self):
+        # jmp +2 (eb 02); nop; nop; nop
+        raw = self.file(b"\xeb\x02\x90\x90\x90" + b"\x90" * 16)
+        rebased = self.json("disasm", raw, "--base", "0x8000", "--count", 1)
+        self.assertEqual(rebased["rows"][0]["address"], "0x8000")
+        self.assertIn("8004", rebased["rows"][0]["text"])
+        at_local = self.json("disasm", raw, "--base", "0x8000", "--offset", ".0x8004", "--count", 1)
+        self.assertEqual(at_local["rows"][0]["offset"], "0x4")
+        self.assertEqual(at_local["rows"][0]["address"], "0x8004")
+        cursor_rebased = self.json("disasm", raw, "--offset", "0x10", "--base", "*0x1000", "--count", 1)
+        self.assertEqual(cursor_rebased["rows"][0]["offset"], "0x10")
+        self.assertEqual(cursor_rebased["rows"][0]["address"], "0x1000")
+        self.assertIn("Invalid base address", self.error("disasm", raw, "--base", "xyz"))
+        self.assertIn("Incorrect jump calculation", self.error("hex", ELF, "--offset", ".999999"))
 
     def test_manual_architecture(self):
         path = FIXTURES / "raw_x86_16.bin"
@@ -198,6 +219,14 @@ class ViewingTests(CliTestCase):
         self.assertNotIn("mov $0x1234, %ax", self.lines("disasm", path)[0])
         # Auto keeps the detected architecture.
         self.assertEqual(self.lines("disasm", ELF, "--arch", "auto"), self.lines("disasm", ELF))
+
+    def test_disasm_syntax_option(self):
+        att = self.json("disasm", ELF, "--syntax", "att")["rows"]
+        intel = self.json("disasm", ELF, "--syntax", "intel")["rows"]
+        self.assertEqual(att[0]["text"], "mov $0x3C, %eax")
+        self.assertEqual(intel[0]["text"], "mov eax, 0x3C")
+        self.assertEqual(att, self.json("disasm", ELF)["rows"])
+        self.assertIn("unknown syntax", self.error("disasm", ELF, "--syntax", "nasm"))
 
     def test_every_listed_architecture_decodes(self):
         listed = re.search(r"Architecture IDs:\n(.*?)\n\n", self.run_cli("help").stdout, re.S)
@@ -242,8 +271,12 @@ class ViewingTests(CliTestCase):
         with path.open("wb") as sparse:
             sparse.seek(0x100000010)
             sparse.write(b"END!")
-        self.assertTrue(self.lines("hex", path, "--offset", "0x100000010")[0]
-                        .startswith("100000010  45 4e 44 21 "))
+        # No status bar shows the upper half, so the rows must, at any width.
+        for width in (40, 80, 90):
+            for command, *pattern in (("hex",), ("search", "--text", "END!", "--count", 1)):
+                rows = self.lines(command, path, *pattern, "--width", width,
+                                  "--offset", "0x100000010")
+                self.assertTrue(rows[0].startswith("1'00000010  45 4e 44 21 "), rows[0])
         found = self.json("search", path, "--text", "END!", "--backward", "--count", 1)
         self.assertEqual(found["rows"][0]["offset"], "0x100000010")
 
@@ -289,6 +322,52 @@ class SearchTests(CliTestCase):
         self.assertIn("not found", result.stderr)
         self.assertEqual(self.json("search", path, "--text", "x", status=1),
                          {"rows": [], "next_offset": None})
+
+    def test_search_ignore_case_and_wildcards(self):
+        self.path = self.file(b"HeLLo\x00\x01\xaa\x03hello\x00\x01\xbb\x03HELLO")
+        self.assertEqual(self.offsets("--text", "hello"), [9])
+        self.assertEqual(self.offsets("--text", "hello", "--ignore-case"), [0, 9, 18])
+        self.assertEqual(self.offsets("--hex", "00 01 ?? 03"), [5, 14])
+        self.assertEqual(self.offsets("--hex", "00 01 ?? 03", "--backward"), [14, 5])
+
+    def test_replace_dry_run_save_wildcards_and_errors(self):
+        data = b"Foo bar FOO baz foo!"
+        path = self.file(data)
+
+        # Dry-run leaves file and backup untouched
+        preview = self.json("replace", path, "--text", "foo", "--replace-text", "QUX",
+                            "--ignore-case", "--count", "2", "--dry-run")
+        self.assertEqual(path.read_bytes(), data)
+        self.assertFalse(Path(f"{path}.backup").exists())
+        self.assertEqual((preview["matches"], preview["changed"], preview["saved"]), (2, 6, False))
+
+        # Save replacement with backup
+        saved = self.json("replace", path, "--text", "foo", "--replace-text", "QUX",
+                          "--ignore-case", "--count", "2")
+        self.assertEqual((saved["matches"], saved["changed"], saved["saved"]), (2, 6, True))
+        self.assertEqual(path.read_bytes(), b"QUX bar QUX baz foo!")
+        self.assertEqual(Path(f"{path}.backup").read_bytes(), data)
+
+        # Wildcard hex replace with --offset
+        wres = self.json("replace", path, "--offset", "0xc",
+                         "--hex", "66 ?? 6f", "--replace-hex", "45 4e 44")
+        self.assertEqual((wres["matches"], wres["saved"]), (1, True))
+        self.assertEqual(path.read_bytes(), b"QUX bar QUX baz END!")
+
+        # No match returns exit status 1 and valid JSON
+        nomatch = self.json("replace", path, "--text", "NONE", "--replace-text", "XXXX", status=1)
+        self.assertEqual((nomatch["matches"], nomatch["changed"], nomatch["saved"]), (0, 0, False))
+
+        # Validation errors leave untouched file clean
+        untouched = self.file(b"abcdef", "untouched.bin")
+        self.assertIn("must match pattern length",
+                      self.error("replace", untouched, "--text", "abc", "--replace-text", "xy"))
+        self.assertIn("either --hex or --text",
+                      self.error("replace", untouched, "--replace-text", "xyz"))
+        self.assertIn("either --replace-hex or --replace-text",
+                      self.error("replace", untouched, "--text", "abc"))
+        self.assertEqual(untouched.read_bytes(), b"abcdef")
+        self.assertFalse(Path(f"{untouched}.backup").exists())
 
 
 class LargeFileTests(CliTestCase):
@@ -388,6 +467,94 @@ class EditingTests(CliTestCase):
         self.run_cli("patch", path, "--offset", "0", "--hex", "aa")
         self.assertEqual(Path(f"{path}.backup").read_bytes(), data)
 
+    def test_patch_asm_elf_and_raw_modes(self):
+        # Copy ELF fixture and patch entry instructions with --asm, respecting --dry-run, --json, .backup.
+        elf_copy = self.file(ELF.read_bytes(), "exit.elf")
+        original_elf = elf_copy.read_bytes()
+        preview = self.json(
+            "patch", elf_copy, "--offset", "entry",
+            "--asm", "mov eax, 60t", "--asm", "mov edi, 7", "--asm", "syscall",
+            "--dry-run")
+        self.assert_untouched(elf_copy, original_elf)
+        self.assertEqual((preview["changed"], preview["saved"]), (1, False))
+        self.assertEqual([r["bytes"] for r in preview["after"]],
+                         ["b83c000000", "bf07000000", "0f05"])
+
+        saved = self.json(
+            "patch", elf_copy, "--offset", "entry",
+            "--asm", "mov eax, 60t", "--asm", "mov edi, 7", "--asm", "syscall")
+        self.assertEqual((saved["changed"], saved["saved"]), (1, True))
+        self.assertEqual(Path(f"{elf_copy}.backup").read_bytes(), original_elf)
+        dis = self.json("disasm", elf_copy, "--syntax", "intel")["rows"]
+        self.assertEqual([r["text"] for r in dis], ["mov eax, 0x3C", "mov edi, 0x07", "syscall"])
+
+        # PC-relative branch at ELF runtime address 0x400078 -> 0x400082 (eb 08).
+        jmp_res = self.json("patch", elf_copy, "--offset", "0x78", "--asm", "jmp 0x400082")
+        self.assertEqual(jmp_res["after"][0]["bytes"], "eb08")
+
+        # Raw file with --arch x86-64 (AVX), x86-32 (string immediate), x86-16 (arithmetic expr), and --base.
+        raw = self.file(bytes(64), "asm_raw.bin")
+        avx = self.json("patch", raw, "--arch", "x86-64", "--offset", "0x0",
+                        "--asm", "vpxor ymm0, ymm1, ymm2")
+        self.assertEqual(avx["after"][0]["bytes"], "c5f5efc2")
+        self.json("patch", raw, "--arch", "x86-32", "--offset", "0x10",
+                  "--asm", 'mov eax, "sign"')
+        self.assertEqual(raw.read_bytes()[0x10:0x15], b"\xb8sign")
+        self.json("patch", raw, "--arch", "x86-16", "--offset", "0x20",
+                  "--asm", "mov bx, [123+23-46h]")
+        self.assertEqual(raw.read_bytes()[0x20:0x24], b"\x8b\x1e\x00\x01")
+        rebased = self.json("patch", raw, "--arch", "x86-64", "--base", "0x8000",
+                            "--offset", "0x30", "--asm", "jmps 0x8038")
+        self.assertEqual(rebased["after"][0]["bytes"], "eb06")
+
+        # Error cases leave target untouched and create no backup.
+        untouched = self.file(bytes(16), "asm_err.bin")
+        for args, needle in (
+            (("--asm", "nop"), "needs --offset"),
+            (("--offset", "0", "--arch", "arm-le", "--asm", "nop"), "requires an x86 architecture"),
+            (("--offset", "0", "--asm", "bogusop eax"), "invalid command"),
+            (("--offset", "0", "--asm", "mov [eax], 1"), "missing/invalid size"),
+            (("--offset", "0xf", "--asm", "mov eax, 1"), "past the end of the file"),
+        ):
+            with self.subTest(args=args):
+                self.assertIn(needle, self.error("patch", untouched, *args))
+                self.assertEqual(untouched.read_bytes(), bytes(16))
+                self.assertFalse(Path(f"{untouched}.backup").exists())
+
+    def test_interactive_inline_assembler_in_disasm_mode(self):
+        # F3 + Tab in Disassembler mode opens inline assembler; F4 selects 3-byte NOP; F9 saves.
+        data = b"\x90" * 16
+        path = self.file(data, "interactive_asm.bin")
+        with Viewer(self.binary, path, 80, 24) as viewer:
+            viewer.expect_mode("text", 0, len(data))
+            viewer.press(b"mm")
+            viewer.expect_mode("asm", 0, len(data))
+            viewer.press(F3 + b"\t")
+            viewer.expect(lambda frame: "Assemble x86-" in frame.lines[0], "assembler prompt")
+            viewer.press(b"nop\x1bOS\x1b[B\x1b[B")
+            viewer.expect(lambda frame: any("0f 1f 00" in line for line in frame.lines),
+                          "3-byte NOP variant preview")
+            viewer.press(b"\r")
+            viewer.expect(lambda frame: "Assembled 3 bytes" in frame.lines[-1], "staged 3 bytes")
+            viewer.press(F9)
+            viewer.expect(lambda frame: frame.lines[-1].startswith("Saved 3 bytes"), "saved edit")
+            viewer.quit()
+        self.assertEqual(path.read_bytes()[:4], b"\x0f\x1f\x00\x90")
+        self.assertEqual(Path(f"{path}.backup").read_bytes(), data)
+
+        # Direct 'A' shortcut in Disassembler mode stages instruction and stays in Disasm view.
+        path2 = self.file(b"\xcc" * 16, "interactive_asm_a.bin")
+        with Viewer(self.binary, path2, 80, 24) as viewer:
+            viewer.expect_mode("text", 0, 16)
+            viewer.press(b"mmA")
+            viewer.expect(lambda frame: "Assemble x86-" in frame.lines[0], "assembler prompt via A")
+            viewer.press(b"mov eax, 10t\r")
+            viewer.expect(lambda frame: "Assembled 5 bytes" in frame.lines[-1], "staged mov")
+            viewer.press(F9)
+            viewer.expect(lambda frame: frame.lines[-1].startswith("Saved 5 bytes"), "saved mov")
+            viewer.quit()
+        self.assertEqual(path2.read_bytes()[:6], b"\xb8\x0a\x00\x00\x00\xcc")
+
     def test_patch_shows_rows_before_and_after(self):
         path = self.file(bytes(32))
         shown = self.lines("patch", path, "--offset", "0x1", "--hex", "41" * 17, "--dry-run")
@@ -475,15 +642,180 @@ class EditingTests(CliTestCase):
         self.assert_untouched(path, fixture.data)
 
     def test_incomplete_tables_list_what_they_hold(self):
-        unsupported = self.json("imports", ELF, status=2)
+        raw = FIXTURES / "raw_x86_64.bin"
+        unsupported = self.json("imports", raw, status=2)
         self.assertEqual((unsupported["status"], unsupported["rows"]), ("unsupported", []))
-        self.assertIn("supports PE", self.error("imports", ELF))
+        self.assertIn("Browser supports ELF", self.error("imports", raw))
         # Cut inside the import tables: the header is still readable.
         path = self.file(pe_fixture().data[:0x282])
         malformed = self.json("headers", path, status=2)
         self.assertEqual((malformed["format"], malformed["status"]), ("PE32", "malformed"))
         self.assertEqual([row["kind"] for row in malformed["rows"]], ["header"])
         self.assertIn(malformed["message"], self.run_cli("headers", path, status=2).stderr)
+
+    def test_elf_macho_te_mz_headers_and_imports(self):
+        elf_hdr = self.json("headers", ELF)
+        self.assertEqual((elf_hdr["format"], elf_hdr["status"]), ("ELF64", "ok"))
+        self.assertTrue(any("PT_LOAD" in row["text"] for row in elf_hdr["rows"]))
+
+        # The lhiew binary itself is a real ELF with DT_NEEDED, .dynsym/.symtab, and PHDRs.
+        self_hdr = self.json("headers", self.binary)
+        self.assertEqual(self_hdr["status"], "ok")
+        self.assertTrue(self_hdr["format"].startswith("ELF"))
+        self.assertTrue(any("Section .text" in row["text"] for row in self_hdr["rows"]))
+        self_imp = self.json("imports", self.binary)
+        self.assertEqual(self_imp["status"], "ok")
+        self.assertTrue(any(row["kind"] == "module" for row in self_imp["rows"]))
+        self.assertTrue(any(row["kind"] == "import" for row in self_imp["rows"]))
+        self.assertTrue(all(not row["editable"] for row in self_imp["rows"]))
+
+        filtered = self.json("headers", self.binary, "--filter", ".text")
+        self.assertTrue(filtered["rows"])
+        self.assertTrue(all(".text" in row["text"] for row in filtered["rows"]))
+
+        for name, expected_fmt, needle in (
+            ("macho_x86_64.bin", "Mach-O 64", "Segment __TEXT"),
+            ("macho_ppc64.bin", "Mach-O 64", "Segment __TEXT"),
+            ("te_x86_64.bin", "TE", "TE machine="),
+            ("mz_x86_16.bin", "MZ", "MZ CS:IP="),
+        ):
+            with self.subTest(fixture=name):
+                res = self.json("headers", ARCHITECTURES / name)
+                self.assertEqual((res["format"], res["status"]), (expected_fmt, "ok"))
+                self.assertTrue(any(needle in row["text"] for row in res["rows"]))
+
+    def test_crypt_xor_program_and_script(self):
+        data = bytes(range(16))
+        path = self.file(data)
+
+        # Quick XOR dry-run leaves file and backup untouched
+        preview = self.json("crypt", path, "--offset", "0x4", "--count", "4",
+                            "--xor", "ff 0f", "--dry-run")
+        self.assert_untouched(path, data)
+        self.assertEqual((preview["changed"], preview["saved"]), (4, False))
+        self.assertEqual(preview["after"][0]["bytes"], "fb0af908")
+
+        # Save XOR and verify backup + round-trip
+        saved = self.json("crypt", path, "--offset", "0x4", "--count", "4", "--xor", "ff 0f")
+        self.assertEqual((saved["changed"], saved["saved"]), (4, True))
+        self.assertEqual(path.read_bytes(), data[:4] + bytes([0xfb, 0x0a, 0xf9, 0x08]) + data[8:])
+        self.assertEqual(Path(f"{path}.backup").read_bytes(), data)
+        self.json("crypt", path, "--offset", "0x4", "--count", "4", "--xor", "ff 0f")
+        self.assertEqual(path.read_bytes(), data)
+
+        # Inline --program with 2-byte rolling XOR and 1 trailing byte preserved
+        prog_path = self.file(bytes([0x10, 0x00, 0x10, 0x00, 0x99]), "prog.bin")
+        prog = "MOV dx, 0\nXOR ax, dx\nADD dx, 1\nLOOP 2\n"
+        res = self.json("crypt", prog_path, "--offset", "0", "--count", "5",
+                        "--program", prog, "--width", "2")
+        self.assertEqual(res["saved"], True)
+        self.assertEqual(prog_path.read_bytes(), bytes([0x10, 0x00, 0x11, 0x00, 0x99]))
+
+        # .cry --script file with header and comments
+        script = self.directory / "invert.cry"
+        script.write_text("[HiewCrypt 6.70]\n; invert bytes\n1. XOR al, 0ffh\n2. LOOP 1\n")
+        script_target = self.file(b"\x00\x55\xaa\xff", "script_target.bin")
+        self.run_cli("crypt", script_target, "--offset", "0", "--count", "4", "--script", script)
+        self.assertEqual(script_target.read_bytes(), b"\xff\xaa\x55\x00")
+
+    def test_rejected_crypt_leaves_no_trace(self):
+        data = bytes(16)
+        path = self.file(data)
+        cases = ((("--count", "4", "--xor", "aa"), "needs --offset and --count"),
+                 (("--offset", "0", "--xor", "aa"), "needs --offset and --count"),
+                 (("--offset", "0", "--count", "4"), "exactly one of --program, --script or --xor"),
+                 (("--offset", "0", "--count", "4", "--xor", "aa", "--program", "XOR al, 1\nLOOP 1"),
+                  "exactly one of"),
+                 (("--offset", "0", "--count", "4", "--xor", "aa", "--width", "2"),
+                  "applies only to --program or --script"),
+                 (("--offset", "0", "--count", "4", "--program", "XOR al, 1\nLOOP 1", "--width", "3"),
+                  "must be 1, 2, 4 or 8"),
+                 (("--offset", "0", "--count", "4", "--xor", "abc"), "complete byte pairs"),
+                 (("--offset", "0xe", "--count", "4", "--xor", "aa"), "past the end of the file"),
+                 (("--offset", "0", "--count", "4", "--program", "BADOP al, 1\nLOOP 1"),
+                  "crypt program error"),
+                 (("--offset", "0", "--count", "4", "--program", "DIV 0\nLOOP 1"),
+                  "division by zero"))
+        for arguments, message in cases:
+            with self.subTest(arguments=arguments):
+                self.assertIn(message, self.error("crypt", path, *arguments))
+                self.assert_untouched(path, data)
+
+    def test_extract_offset_append_and_xor(self):
+        data = bytes(range(32))
+        path = self.file(data)
+        out = self.directory / "extracted.bin"
+
+        # Basic extract + JSON output
+        res = self.json("extract", path, "--offset", "0x4", "--count", "8", "--output", out)
+        self.assertEqual(res, {"offset": "0x4", "count": 8, "output": str(out),
+                               "dest_offset": "0x0", "written": 8})
+        self.assertEqual(out.read_bytes(), data[4:12])
+
+        # Write at --dest-offset 0x2 without truncating
+        self.run_cli("extract", path, "--offset", "0x10", "--count", "4",
+                     "--output", out, "--dest-offset", "0x2")
+        self.assertEqual(out.read_bytes(), data[4:6] + data[16:20] + data[10:12])
+
+        # Append with repeating XOR key
+        app = self.json("extract", path, "--offset", "0x0", "--count", "4",
+                        "--output", out, "--dest-offset", "append", "--xor", "ff 0f")
+        self.assertEqual(app["dest_offset"], "append")
+        self.assertEqual(out.read_bytes()[-4:], bytes([0xff, 0x0e, 0xfd, 0x0c]))
+
+        # Rejected extract leaves no trace
+        missing_out = self.directory / "never.bin"
+        self.assertIn("past the end", self.error("extract", path, "--offset", "0x1e",
+                                                 "--count", "4", "--output", missing_out))
+        self.assertFalse(missing_out.exists())
+        self.assertIn("--dest-offset", self.error("extract", path, "--offset", "0",
+                                                  "--count", "4", "--output", missing_out,
+                                                  "--dest-offset", "bad"))
+
+    def test_fill_hex_text_nop_random_and_backup(self):
+        data = bytes(range(32))
+        path = self.file(data)
+
+        # Dry-run leaves file and backup untouched
+        preview = self.json("fill", path, "--offset", "0x4", "--count", "6",
+                            "--hex", "de ad", "--dry-run")
+        self.assert_untouched(path, data)
+        self.assertEqual((preview["changed"], preview["saved"]), (6, False))
+        self.assertEqual(preview["after"][0]["bytes"], "deaddeaddead")
+
+        # Save repeating --hex fill and verify backup
+        saved = self.json("fill", path, "--offset", "0x4", "--count", "6", "--hex", "de ad")
+        self.assertEqual((saved["changed"], saved["saved"]), (6, True))
+        self.assertEqual(path.read_bytes(), data[:4] + b"\xde\xad" * 3 + data[10:])
+        self.assertEqual(Path(f"{path}.backup").read_bytes(), data)
+
+        # Repeating --text fill
+        self.run_cli("fill", path, "--offset", "0x10", "--count", "5", "--text", "AB")
+        self.assertEqual(path.read_bytes()[16:21], b"ABABA")
+
+        # --nop fill with explicit --arch aarch64
+        self.run_cli("fill", path, "--offset", "0x0", "--count", "8",
+                     "--nop", "--arch", "aarch64")
+        self.assertEqual(path.read_bytes()[:8], b"\x1f\x20\x03\xd5" * 2)
+
+        # --random fill modifies bytes
+        zeros = self.file(bytes(64), "zeros.bin")
+        self.run_cli("fill", zeros, "--offset", "0", "--count", "64", "--random")
+        self.assertNotEqual(zeros.read_bytes(), bytes(64))
+        self.assertEqual(Path(f"{zeros}.backup").read_bytes(), bytes(64))
+
+        # Rejected fill leaves no trace
+        untouched = self.file(bytes(16), "untouched.bin")
+        cases = ((("--offset", "0", "--count", "4"), "exactly one of --hex, --text, --nop or --random"),
+                 (("--offset", "0", "--count", "4", "--nop", "--random"), "exactly one of"),
+                 (("--offset", "0", "--count", "4", "--hex", "abc"), "complete byte pairs"),
+                 (("--offset", "0", "--count", "4", "--text", ""), "is empty"),
+                 (("--offset", "0xe", "--count", "4", "--nop"), "past the end"))
+        for arguments, message in cases:
+            with self.subTest(arguments=arguments):
+                self.assertIn(message, self.error("fill", untouched, *arguments))
+                self.assertEqual(untouched.read_bytes(), bytes(16))
+                self.assertFalse(Path(f"{untouched}.backup").exists())
 
 
 def archives():
@@ -578,7 +910,7 @@ class InvocationTests(CliTestCase):
                  (("search", ELF), "either --hex or --text"),
                  (("search", ELF, "--hex", "00", "--text", "a"), "either --hex or --text"),
                  (("search", ELF, "--hex", "4"), "complete hex byte pairs"),
-                 (("search", ELF, "--text", "a" * 65), "longer than 64 bytes"),
+                 (("search", ELF, "--text", "a" * 513), "longer than 512 bytes"),
                  (("hex", "missing.bin"), "cannot open 'missing.bin': No such file"),
                  (("hex", self.directory), "Not a regular file"),
                  (("hexx", ELF), "'hexx' is not a command"),
@@ -604,12 +936,1165 @@ class InvocationTests(CliTestCase):
         self.assertEqual(self.run_cli("hex", "hex", stdin=slave).stdout,
                          "00000000  " + "90 " * 8 + "   " * 8 + " |" + "?" * 8 + " " * 8 + "|\n")
 
+    def test_search_on_a_terminal_prints_only_rows(self):
+        path = self.directory / "sparse.bin"
+        with path.open("wb") as sparse:
+            sparse.truncate(1 << 30)
+            sparse.seek((1 << 30) - 4)
+            sparse.write(b"END!")
+        master, slave = os.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        os.write(master, b"\x1b\n")
+        # run_cli() also rejects escape sequences in the output.
+        result = self.run_cli("search", path, "--text", "END!", stdin=slave)
+        self.assertEqual(len(result.stdout.splitlines()), 1)
+        self.assertTrue(result.stdout.startswith("3ffffffc  45 4e 44 21 "))
+
+    def test_exports_refuse_the_input_file(self):
+        path = self.file(bytes(range(64)))
+        self.assertIn("is the open file", self.error("extract", path, "--offset", "0",
+                                                     "--count", 4, "--output", path))
+        self.assertEqual(path.read_bytes(), bytes(range(64)))
+        pe = self.file(PeTablesAndFixupsTests.rich_pe64(), "rich.exe")
+        before = pe.read_bytes()
+        row = self.json("resources", pe)["rows"][0]
+        self.assertIn("is the open file", self.error("resources", pe, "--extract-offset",
+                                                     row["offset"], "--output", pe))
+        self.assertEqual(pe.read_bytes(), before)
+
     def test_failed_output_is_an_error(self):
         if not Path("/dev/full").exists():
             self.skipTest("/dev/full is not available")
         with open("/dev/full", "w") as full:
             self.assertIn("cannot write output",
                           self.run_cli("info", ELF, status=2, stdout=full).stderr)
+
+
+class CalcTests(CliTestCase):
+    def test_calc_without_file(self):
+        self.assertEqual(
+            self.json("calc", "--expr", "0x10 + 10 * 2"),
+            {"hex": "0x24", "unsigned": 36, "signed": 36,
+             "octal": "0o44", "binary": "0b100100"})
+        self.assertEqual(
+            self.lines("calc", "--expr", "-1"),
+            ["hex: 0xffffffffffffffff",
+             "unsigned: 18446744073709551615",
+             "signed: -1",
+             "octal: 0o1777777777777777777777",
+             "binary: 0b" + "1" * 64])
+
+    def test_calc_with_file_variables_and_mapped_local_address(self):
+        path = self.file(b"\x01\x02\x03\x04\x05\x06\x07\x08")
+        self.assertEqual(self.json("calc", path, "--expr", "@d")["hex"], "0x4030201")
+        self.assertEqual(self.json("calc", path, "--expr", "#d")["hex"], "0x1020304")
+        self.assertEqual(self.json("calc", path, "--offset", "0x4", "--expr", "@O")["unsigned"], 4)
+        self.assertEqual(
+            self.json("calc", ELF, "--offset", "entry", "--expr", "@o")["hex"], "0x400078")
+        self.assertEqual(
+            self.json("calc", ELF, "--offset", "entry", "--expr", "@O")["hex"], "0x78")
+
+    def test_calc_errors(self):
+        self.assertIn("needs --expr", self.error("calc"))
+        self.assertIn("needs a FILE", self.error("calc", "--offset", "0", "--expr", "1"))
+        self.assertIn("requires an open file", self.error("calc", "--expr", "@b"))
+        self.assertIn("Division by zero", self.error("calc", "--expr", "1 / 0"))
+        path = self.file(b"\x01\x02")
+        self.assertIn("past end of file", self.error("calc", path, "--expr", "@q"))
+
+    def test_calc_interactive_alt_equals(self):
+        path = self.file(b"\x34\x12\x00\x00")
+        with Viewer(self.binary, path, 80, 24) as viewer:
+            viewer.expect_mode("text", 0, 4)
+            viewer.press(b"\x1b=@w+1")
+            viewer.expect(lambda frame: any("Hex: 0x1235" in line for line in frame.lines),
+                          "live calculator output")
+            viewer.press(b"\x1b")
+            viewer.expect_mode("text", 0, 4)
+            viewer.quit()
+
+
+class StringsTests(CliTestCase):
+    def test_strings_ascii_and_utf16_json(self):
+        data = (
+            b"\x00abc\x00Hello World\x00\xff"
+            + "WideStr".encode("utf-16le")
+            + b"\x00\x00Kernel32.dll\x00"
+        )
+        path = self.file(data)
+        res = self.json("strings", path)
+        self.assertEqual(
+            [(r["offset"], r["encoding"], r["text"]) for r in res["rows"]],
+            [("0x5", "ascii", "Hello World"), ("0x22", "ascii", "Kernel32.dll")],
+        )
+        self.assertIsNone(res["next_offset"])
+
+        # min-len < 4 clamps to 4, so "abc" is still excluded.
+        clamped = self.json("strings", path, "--min-len", "2")
+        self.assertEqual(len(clamped["rows"]), 2)
+
+        # min-len 12 keeps only "Kernel32.dll".
+        longer = self.json("strings", path, "--min-len", "12")
+        self.assertEqual([r["text"] for r in longer["rows"]], ["Kernel32.dll"])
+
+        # UTF-16LE mode extracts "WideStr".
+        u16 = self.json("strings", path, "--utf16")
+        self.assertEqual(
+            [(r["offset"], r["length"], r["byte_length"], r["encoding"], r["text"])
+             for r in u16["rows"]],
+            [("0x12", 7, 14, "utf16le", "WideStr")],
+        )
+
+        # Wildcard filter and --offset / --count pagination.
+        filtered = self.json("strings", path, "--filter", "*32.dll")
+        self.assertEqual([r["text"] for r in filtered["rows"]], ["Kernel32.dll"])
+
+        page1 = self.json("strings", path, "--count", "1")
+        self.assertEqual([r["text"] for r in page1["rows"]], ["Hello World"])
+        self.assertEqual(page1["next_offset"], "0x10")
+        page2 = self.json("strings", path, "--offset", page1["next_offset"], "--count", "1")
+        self.assertEqual([r["text"] for r in page2["rows"]], ["Kernel32.dll"])
+
+    def test_strings_text_output_and_errors(self):
+        path = self.file(b"\x00AlphaBeta\x00")
+        lines = self.lines("strings", path)
+        self.assertEqual(lines, ["00000001  ASC  AlphaBeta"])
+        self.assertIn("--min-len '0' is not a positive number",
+                      self.error("strings", path, "--min-len", "0"))
+
+    def test_strings_interactive_alt_f6(self):
+        path = self.file(b"\x00\x00FIRST_STR\x00\x00SECOND_STR\x00")
+        with Viewer(self.binary, path, 80, 24) as viewer:
+            viewer.expect_mode("text", 0, 24)
+            viewer.press(b"\x1b[17;3~")
+            viewer.expect(lambda frame: any("FIRST_STR" in line for line in frame.lines),
+                          "strings browser list")
+            viewer.press(b"j\r")
+            viewer.expect_mode("text", 13, 24)
+            viewer.quit()
+
+    def test_xrefs_cli_json_and_text(self):
+        # Raw x86-32: 0x00 call 0x20, 0x08 jmp 0x20, 0x20 ret, 0x30 ptr32(0x20)
+        data = bytearray(b"\x90" * 64)
+        data[0x00:0x05] = b"\xe8\x1b\x00\x00\x00"
+        data[0x08:0x0a] = b"\xeb\x16"
+        data[0x20] = 0xc3
+        data[0x30:0x34] = (0x20).to_bytes(4, "little")
+        path = self.file(bytes(data))
+
+        res = self.json("xrefs", path, "--offset", "0x20")
+        self.assertEqual(res["target_offset"], "0x20")
+        self.assertEqual(res["target_address"], "0x20")
+        self.assertFalse(res["truncated"])
+        self.assertEqual(
+            [(r["offset"], r["kind"]) for r in res["rows"]],
+            [("0x0", "CALL"), ("0x8", "JMP"), ("0x30", "PTR")],
+        )
+
+        capped = self.json("xrefs", path, "--offset", "0x20", "--count", "2")
+        self.assertEqual(len(capped["rows"]), 2)
+        self.assertTrue(capped["truncated"])
+
+        lines = self.lines("xrefs", path, "--offset", "0x20")
+        self.assertEqual(len(lines), 3)
+        self.assertIn("CALL", lines[0])
+        self.assertIn("JMP", lines[1])
+        self.assertIn("PTR", lines[2])
+
+    def test_offtbl_cli_json_and_text(self):
+        # Raw 32-bit LE pointer table: slot 0 -> ASCII string, slot 1 -> unmapped, slot 2 -> offset 0
+        data = bytearray(64)
+        data[0x00:0x04] = (0x20).to_bytes(4, "little")
+        data[0x04:0x08] = (0xdeadbeef).to_bytes(4, "little")
+        data[0x08:0x0c] = (0x28).to_bytes(4, "little")
+        data[0x20:0x27] = b"MyLabel"
+        data[0x28:0x2e] = b"Second"
+        path = self.file(bytes(data))
+
+        res = self.json("offtbl", path, "--offset", "0x0", "--count", "2")
+        self.assertEqual(res["pointer_size"], 4)
+        self.assertEqual(res["next_offset"], "0x8")
+        self.assertEqual(len(res["rows"]), 2)
+        self.assertEqual(res["rows"][0]["target_offset"], "0x20")
+        self.assertEqual(res["rows"][0]["kind"], "string")
+        self.assertEqual(res["rows"][0]["label"], '"MyLabel"')
+        self.assertFalse(res["rows"][1]["mapped"])
+        self.assertIsNone(res["rows"][1]["target_offset"])
+        self.assertEqual(res["rows"][1]["kind"], "unmapped")
+
+        lines = self.lines("offtbl", path, "--offset", "0x0", "--count", "2")
+        self.assertEqual(len(lines), 2)
+        self.assertIn('"MyLabel"', lines[0])
+        self.assertIn("(unmapped)", lines[1])
+
+    def test_disasm_search_cli_and_syntax(self):
+        # x86-64 raw: 0x00 gap sequence (push rbp; nop; call +0; add rsp, 0x10),
+        # 0x10 real match (push rbp; call +0; add rsp, 0x10; ret)
+        data = bytearray(b"\x90" * 64)
+        data[0x00:0x0b] = b"\x55\x90\xe8\x00\x00\x00\x00\x48\x83\xc4\x10"
+        data[0x10:0x1b] = b"\x55\xe8\x00\x00\x00\x00\x48\x83\xc4\x10\xc3"
+        path = self.file(bytes(data))
+
+        res = self.json("disasm-search", path, "--arch", "x86-64",
+                        "--pattern", "push * / call * / add *")
+        self.assertEqual([r["offset"] for r in res["rows"]], ["0x10"])
+        self.assertEqual(res["rows"][0]["instructions"], 3)
+
+        intel = self.json("disasm-search", path, "--arch", "x86-64", "--syntax", "intel",
+                          "--pattern", "push rbp / call * / add rsp, *")
+        self.assertEqual([r["offset"] for r in intel["rows"]], ["0x10"])
+
+        lines = self.lines("disasm-search", path, "--arch", "x86-64",
+                           "--pattern", "push * / call * / add *")
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].startswith("00000010  "))
+
+        # A continued search starts at an instruction, not inside the last match.
+        inside = self.file(bytes.fromhex("b8b8000000 90909090 c3"), "inside.bin")
+        first = self.json("disasm-search", inside, "--arch", "x86-32", "--pattern", "mov *",
+                          "--count", 1)
+        self.assertEqual(first["next_offset"], "0x5")
+        self.json("disasm-search", inside, "--arch", "x86-32", "--pattern", "mov *",
+                  "--offset", first["next_offset"], status=1)
+
+        # No match returns exit status 1.
+        empty = self.json("disasm-search", path, "--arch", "x86-64",
+                          "--pattern", "syscall / ret", status=1)
+        self.assertEqual(empty["rows"], [])
+
+        # Missing or invalid pattern returns exit status 2.
+        self.assertIn("needs --pattern", self.error("disasm-search", path))
+        self.assertIn("invalid --pattern",
+                      self.error("disasm-search", path, "--pattern", "push * / "))
+
+    def test_interactive_go_cursor_refer_and_f7_f7(self):
+        # Raw x86-32: 0x00 call 0x20, 0x08 jmp 0x20, 0x10 push ebp; call 0x20; add esp, 4,
+        # 0x20 ret, 0x30 ptr32(0x20)
+        data = bytearray(b"\x90" * 64)
+        data[0x00:0x05] = b"\xe8\x1b\x00\x00\x00"
+        data[0x08:0x0a] = b"\xeb\x16"
+        data[0x10:0x19] = b"\x55\xe8\x0a\x00\x00\x00\x83\xc4\x04"
+        data[0x20] = 0xc3
+        data[0x30:0x34] = (0x20).to_bytes(4, "little")
+        path = self.file(bytes(data))
+
+        with Viewer(self.binary, path, 80, 24) as viewer:
+            viewer.expect_mode("text", 0, len(data))
+            # Switch to Hex mode, go to 0x30 (pointer 0x20), press G (GoCurs) -> jumps to 0x20.
+            viewer.press(b"mg30\rG")
+            viewer.expect_mode("hex", 0x20, len(data))
+            # Press F6 (Refer) at 0x20 -> opens Refer menu showing CALL/JMP/PTR.
+            viewer.press(b"\x1b[17~")
+            viewer.expect(lambda frame: "References to 0x20" in frame.lines[0]
+                          and any("CALL" in line for line in frame.lines),
+                          "Refer browser list")
+            # Press Enter on first xref (0x00 CALL), then Ctrl-F6 to jump to next xref (0x08 JMP).
+            viewer.press(b"\r")
+            viewer.expect_mode("hex", 0x00, len(data))
+            viewer.press(b"\x1b[17;5~")
+            viewer.expect_mode("hex", 0x08, len(data))
+            # Switch to Disassembler mode, press F7-F7 for instruction sequence search.
+            viewer.press(b"m\x1b[18~\x1b[18~")
+            viewer.expect(lambda frame: frame.lines[0].startswith("Search instructions"),
+                          "F7-F7 instruction search prompt")
+            viewer.press(b"push * / call * / add *\r")
+            viewer.expect_mode("asm", 0x10, len(data))
+            viewer.quit()
+
+
+class PluginTests(CliTestCase):
+    def plugin_path(self, env_name, fallback_name):
+        from_env = os.environ.get(env_name)
+        if from_env:
+            return Path(from_env)
+        return self.binary.parent / fallback_name
+
+    def run_cli_env(self, env_updates, *arguments, status=0):
+        env = os.environ.copy()
+        for key, value in env_updates.items():
+            if value is None:
+                env.pop(key, None)
+            else:
+                env[key] = value
+        result = subprocess.run(
+            [str(self.binary), *map(str, arguments)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=env,
+        )
+        self.assertEqual(result.returncode, status,
+                         f"{arguments!r}\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}")
+        return result
+
+    def test_plugin_checksum_and_text_output(self):
+        sample = self.plugin_path("LHIEW_TEST_SAMPLE_PLUGIN", "sample_plugin.so")
+        path = self.file(b"ABCD1234")
+        res = self.run_cli_env({"LHIEW_SAMPLE_PLUGIN_ACTION": "checksum"},
+                               "plugin", path, "--module", sample, "--json")
+        data = json.loads(res.stdout)
+        self.assertEqual(data["plugin"], "Sample Plugin")
+        self.assertEqual(data["code"], 0)
+        self.assertIn("FNV1a=0x", data["status"])
+        self.assertIn("(8 bytes)", data["status"])
+        self.assertEqual(data["changed"], 0)
+        self.assertFalse(data["saved"])
+        self.assertFalse(data["reloaded"])
+        self.assertEqual(data["offset"], "0x0")
+
+        text_res = self.run_cli_env({"LHIEW_SAMPLE_PLUGIN_ACTION": "checksum"},
+                                    "plugin", path, "--module", sample)
+        self.assertIn("plugin: Sample Plugin", text_res.stdout)
+        self.assertIn("changed: 0", text_res.stdout)
+        self.assertIn("reloaded: no", text_res.stdout)
+
+    def test_plugin_patch_dry_run_save_and_reload(self):
+        sample = self.plugin_path("LHIEW_TEST_SAMPLE_PLUGIN", "sample_plugin.so")
+        original = bytes(range(0x10, 0x20))
+        path = self.file(original)
+        backup = Path(f"{path}.backup")
+
+        # Dry run reports changed bytes without modifying disk or creating backup.
+        dry = json.loads(self.run_cli_env(
+            {"LHIEW_SAMPLE_PLUGIN_ACTION": "patch"},
+            "plugin", path, "--module", sample, "--offset", "0x4", "--dry-run", "--json"
+        ).stdout)
+        self.assertEqual(dry["changed"], 2)
+        self.assertFalse(dry["saved"])
+        self.assertEqual(dry["offset"], "0x6")
+        self.assertEqual(path.read_bytes(), original)
+        self.assertFalse(backup.exists())
+
+        # Live patch saves staged edits and creates .backup.
+        live = json.loads(self.run_cli_env(
+            {"LHIEW_SAMPLE_PLUGIN_ACTION": "patch"},
+            "plugin", path, "--module", sample, "--offset", "0x4", "--json"
+        ).stdout)
+        self.assertEqual(live["changed"], 2)
+        self.assertTrue(live["saved"])
+        self.assertEqual(live["offset"], "0x6")
+        self.assertTrue(backup.exists())
+        self.assertEqual(backup.read_bytes(), original)
+        expected = bytearray(original)
+        expected[4] ^= 0xff
+        expected[5] ^= 0xff
+        self.assertEqual(path.read_bytes(), bytes(expected))
+
+        # Reload action appends 4 bytes on disk and signals LHIEW_PLUGIN_RELOAD.
+        reloaded = json.loads(self.run_cli_env(
+            {"LHIEW_SAMPLE_PLUGIN_ACTION": "reload"},
+            "plugin", path, "--module", sample, "--json"
+        ).stdout)
+        self.assertEqual(reloaded["code"], 1)
+        self.assertTrue(reloaded["reloaded"])
+        self.assertEqual(path.read_bytes(), bytes(expected) + b"RLD!")
+
+    def test_plugin_mask_and_error_cases(self):
+        elf_mod = self.plugin_path("LHIEW_TEST_ELF_PLUGIN", "elf_inspector.so")
+        bad_abi = self.plugin_path("LHIEW_TEST_BAD_ABI_PLUGIN", "bad_abi.so")
+        raw = self.file(b"\x01\x02\x03\x04")
+
+        # ELF-only plugin succeeds on ELF fixture, fails on raw file.
+        ok = json.loads(self.run_cli_env(
+            {"LHIEW_SAMPLE_PLUGIN_ACTION": "checksum"},
+            "plugin", ELF, "--module", elf_mod, "--json"
+        ).stdout)
+        self.assertEqual(ok["plugin"], "ELF Inspector")
+        self.assertEqual(ok["code"], 0)
+
+        self.assertIn("does not support Raw",
+                      self.error("plugin", raw, "--module", elf_mod))
+        self.assertIn("ABI mismatch",
+                      self.error("plugin", raw, "--module", bad_abi))
+        self.assertIn("plugin needs --module PATH",
+                      self.error("plugin", raw))
+
+    def test_plugin_interactive_f11_menu_and_hemkeys(self):
+        sample = self.plugin_path("LHIEW_TEST_SAMPLE_PLUGIN", "sample_plugin.so")
+        plugin_dir = self.directory / "plugins"
+        plugin_dir.mkdir()
+        (plugin_dir / "sample_plugin.so").symlink_to(sample)
+        (plugin_dir / "hemkeys.ini").write_text("[HemKeys 7.45]\nc: sample\n")
+        path = self.file(b"INTERACTIVE_TEST")
+
+        previous_dir = os.environ.get("LHIEW_PLUGIN_DIR")
+        previous_act = os.environ.get("LHIEW_SAMPLE_PLUGIN_ACTION")
+        os.environ["LHIEW_PLUGIN_DIR"] = str(plugin_dir)
+        os.environ["LHIEW_SAMPLE_PLUGIN_ACTION"] = "checksum"
+        try:
+            with Viewer(self.binary, path, 80, 24) as viewer:
+                viewer.expect_mode("text", 0, 16)
+                viewer.press(b"\x1b[23~")
+                viewer.expect(
+                    lambda frame: frame.lines[0].startswith("Plugins 1/1")
+                    and any("[c] * Sample Plugin" in line for line in frame.lines),
+                    "F11 plugin menu",
+                )
+                viewer.press(b"c")
+                viewer.expect(
+                    lambda frame: "FNV1a=0x" in frame.lines[-1],
+                    "plugin checksum status message",
+                )
+                viewer.quit()
+        finally:
+            if previous_dir is None:
+                os.environ.pop("LHIEW_PLUGIN_DIR", None)
+            else:
+                os.environ["LHIEW_PLUGIN_DIR"] = previous_dir
+            if previous_act is None:
+                os.environ.pop("LHIEW_SAMPLE_PLUGIN_ACTION", None)
+            else:
+                os.environ["LHIEW_SAMPLE_PLUGIN_ACTION"] = previous_act
+
+
+class PeTablesAndFixupsTests(CliTestCase):
+    @staticmethod
+    def rich_pe64():
+        import struct
+        data = bytearray(0x1000)
+        data[:2] = b"MZ"
+        struct.pack_into("<I", data, 0x3c, 0x80)
+        data[0x80:0x84] = b"PE\0\0"
+        struct.pack_into("<H", data, 0x84, 0x8664)
+        struct.pack_into("<H", data, 0x86, 1)
+        struct.pack_into("<I", data, 0x88, 1700000000)  # 2023-11-14 22:13:20 UTC
+        struct.pack_into("<H", data, 0x94, 240)
+        opt = 0x98
+        struct.pack_into("<H", data, opt, 0x20b)
+        struct.pack_into("<I", data, opt + 16, 0x1000)
+        struct.pack_into("<Q", data, opt + 24, 0x140000000)
+        struct.pack_into("<I", data, opt + 60, 0x200)
+        dirs = opt + 112
+        struct.pack_into("<I", data, dirs - 4, 16)
+        # Directory 0: Exports at RVA 0x1400 (file 0x600), size 0x180
+        struct.pack_into("<II", data, dirs + 0 * 8, 0x1400, 0x180)
+        # Directory 1: Imports at RVA 0x1000 (file 0x200), size 40
+        struct.pack_into("<II", data, dirs + 1 * 8, 0x1000, 40)
+        # Directory 2: Resources at RVA 0x1600 (file 0x800), size 0x200
+        struct.pack_into("<II", data, dirs + 2 * 8, 0x1600, 0x200)
+        # Directory 3: Exceptions at RVA 0x1900 (file 0xb00), size 24 (2 entries)
+        struct.pack_into("<II", data, dirs + 3 * 8, 0x1900, 24)
+        # Directory 5: Base Relocations at RVA 0x1a00 (file 0xc00), size 12
+        struct.pack_into("<II", data, dirs + 5 * 8, 0x1a00, 12)
+        # Directory 13: Delay Imports at RVA 0x1b00 (file 0xd00), size 64
+        struct.pack_into("<II", data, dirs + 13 * 8, 0x1b00, 64)
+
+        sec = opt + 240
+        data[sec:sec + 8] = b".text\0\0\0"
+        struct.pack_into("<IIII", data, sec + 8, 0xe00, 0x1000, 0xe00, 0x200)
+        struct.pack_into("<I", data, sec + 36, 0x60000020)
+
+        # Standard import: KERNEL32.dll!ExitProcess
+        struct.pack_into("<I", data, 0x200, 0x1080)
+        struct.pack_into("<I", data, 0x20c, 0x1060)
+        struct.pack_into("<I", data, 0x210, 0x10c0)
+        data[0x260:0x26d] = b"KERNEL32.dll\0"
+        for off in (0x280, 0x2c0):
+            struct.pack_into("<Q", data, off, 0x1100)
+        data[0x302:0x30e] = b"ExitProcess\0"
+
+        # Exports (file 0x600): MYLIB.dll, base=1, 2 funcs (Plain + MSVC C++ + forwarder)
+        struct.pack_into("<I", data, 0x600 + 12, 0x1480)
+        struct.pack_into("<I", data, 0x600 + 16, 1)
+        struct.pack_into("<I", data, 0x600 + 20, 3)
+        struct.pack_into("<I", data, 0x600 + 24, 3)
+        struct.pack_into("<I", data, 0x600 + 28, 0x1430)
+        struct.pack_into("<I", data, 0x600 + 32, 0x1440)
+        struct.pack_into("<I", data, 0x600 + 36, 0x1450)
+        struct.pack_into("<III", data, 0x630, 0x1010, 0x1020, 0x1500)
+        struct.pack_into("<III", data, 0x640, 0x1490, 0x14a0, 0x14c0)
+        struct.pack_into("<HHH", data, 0x650, 0, 1, 2)
+        data[0x680:0x68a] = b"MYLIB.dll\0"
+        data[0x690:0x696] = b"Start\0"
+        data[0x6a0:0x6b3] = b"?Add@Math@@SAHHH@Z\0"
+        data[0x6c0:0x6c9] = b"FwdSleep\0"
+        data[0x700:0x70f] = b"KERNEL32.Sleep\0"
+
+        # Resources (file 0x800): RT_MANIFEST (24) / #1 / lang 0x0409 -> RVA 0x1700 (file 0x900)
+        struct.pack_into("<H", data, 0x800 + 14, 1)
+        struct.pack_into("<II", data, 0x800 + 16, 24, 0x80000020)
+        struct.pack_into("<H", data, 0x820 + 14, 1)
+        struct.pack_into("<II", data, 0x820 + 16, 1, 0x80000040)
+        struct.pack_into("<H", data, 0x840 + 14, 1)
+        struct.pack_into("<II", data, 0x840 + 16, 0x0409, 0x60)
+        struct.pack_into("<III", data, 0x860, 0x1700, 11, 65001)
+        data[0x900:0x90b] = b"<assembly/>"
+
+        # Exceptions (file 0xb00): 2 RUNTIME_FUNCTION entries
+        struct.pack_into("<III", data, 0xb00, 0x1010, 0x1040, 0x1980)
+        struct.pack_into("<III", data, 0xb0c, 0x1050, 0x1070, 0x19a0)
+
+        # Base relocations (file 0xc00): DIR64 at RVA 0x1020 (file 0x220..0x227)
+        struct.pack_into("<II", data, 0xc00, 0x1000, 12)
+        struct.pack_into("<HH", data, 0xc08, (10 << 12) | 0x020, 0)
+
+        # Delay imports (file 0xd00): RVA-based DELAY64.dll!LazyCall + #77
+        struct.pack_into("<I", data, 0xd00 + 0, 1)
+        struct.pack_into("<I", data, 0xd00 + 4, 0x1b60)
+        struct.pack_into("<I", data, 0xd00 + 12, 0x1b80)
+        struct.pack_into("<I", data, 0xd00 + 16, 0x1ba0)
+        data[0xd60:0xd6c] = b"DELAY64.dll\0"
+        struct.pack_into("<QQQ", data, 0xda0, 0x1bd0, (1 << 63) | 77, 0)
+        data[0xdd2:0xddb] = b"LazyCall\0"
+
+        return bytes(data)
+
+    def test_exports_resources_exceptions_delay_imports_and_headers_cli(self):
+        path = self.file(self.rich_pe64(), "rich64.exe")
+
+        # Exports JSON + MSVC undecoration + wildcard filter
+        exp = self.json("exports", path)
+        self.assertEqual((exp["format"], exp["status"]), ("PE32+", "ok"))
+        self.assertEqual(len(exp["rows"]), 3)
+        self.assertEqual(exp["rows"][0]["name"], "Start")
+        self.assertEqual(exp["rows"][0]["ordinal"], 1)
+        self.assertEqual(exp["rows"][0]["rva"], "0x1010")
+        self.assertEqual(exp["rows"][0]["offset"], "0x210")
+        self.assertEqual(exp["rows"][1]["undecorated"], "int Math::Add(int, int)")
+        self.assertIn("KERNEL32.Sleep", exp["rows"][2]["text"])
+
+        filtered_exp = self.json("exports", path, "--filter", "*Add*")
+        self.assertEqual(len(filtered_exp["rows"]), 1)
+        self.assertEqual(filtered_exp["rows"][0]["name"], "?Add@Math@@SAHHH@Z")
+
+        # Imports JSON includes both standard and [delay] imports
+        imp = self.json("imports", path)
+        texts = [row["text"] for row in imp["rows"]]
+        self.assertIn("Module KERNEL32.dll", texts)
+        self.assertIn("KERNEL32.dll!ExitProcess", texts)
+        self.assertIn("Module DELAY64.dll [delay]", texts)
+        self.assertIn("DELAY64.dll!LazyCall [delay]", texts)
+        self.assertIn("DELAY64.dll!#77 [delay]", texts)
+
+        # Resources JSON + raw extraction
+        rsrc = self.json("resources", path)
+        self.assertEqual(len(rsrc["rows"]), 1)
+        self.assertEqual(rsrc["rows"][0]["offset"], "0x900")
+        self.assertEqual(rsrc["rows"][0]["length"], 11)
+        self.assertEqual(rsrc["rows"][0]["codepage"], 65001)
+        self.assertIn("RT_MANIFEST", rsrc["rows"][0]["text"])
+
+        extracted = self.directory / "manifest.xml"
+        ext_res = self.json("resources", path, "--extract-offset", "0x900", "--output", extracted)
+        self.assertEqual((ext_res["offset"], ext_res["written"]), ("0x900", 11))
+        self.assertEqual(extracted.read_bytes(), b"<assembly/>")
+
+        # Resource extraction validation errors
+        self.assertIn("both --extract-offset and --output",
+                      self.error("resources", path, "--extract-offset", "0x900"))
+        self.assertIn("no resource at 0x200",
+                      self.error("resources", path, "--extract-offset", "0x200",
+                                 "--output", self.directory / "none.bin"))
+
+        # Exceptions JSON & text output
+        exc = self.json("exceptions", path)
+        self.assertEqual(len(exc["rows"]), 2)
+        self.assertEqual(exc["rows"][0]["offset"], "0x210")
+        self.assertEqual(exc["rows"][0]["begin_rva"], "0x1010")
+        self.assertEqual(exc["rows"][0]["end_rva"], "0x1040")
+        self.assertEqual(exc["rows"][0]["unwind_rva"], "0x1980")
+        self.assertIn("Func RVA=00001010..00001040 unwind=00001980",
+                      self.lines("exceptions", path)[0])
+
+        # Headers JSON includes UTC timestamp and editable ImageBase/section fields
+        hdr = self.json("headers", path)
+        self.assertIn("2023-11-14 22:13:20 UTC", hdr["rows"][0]["text"])
+        imgbase_rows = [r for r in hdr["rows"] if "Field ImageBase=" in r["text"]]
+        self.assertEqual(len(imgbase_rows), 1)
+        self.assertTrue(imgbase_rows[0]["editable"])
+        self.assertEqual(imgbase_rows[0]["value"], "0x140000000")
+
+    def test_interactive_pe_browser_views_and_header_edit(self):
+        path = self.file(self.rich_pe64(), "rich64_pty.exe")
+        F8 = b"\x1b[19~"
+        F12 = b"\x1b[24~"
+        ALT_F4 = b"\x1b[1;3S"
+        CLEAR = b"\x15"
+        with Viewer(self.binary, path, 100, 24) as viewer:
+            viewer.expect_mode("text", 0, len(self.rich_pe64()))
+            viewer.press(F8)
+            viewer.expect(lambda f: "PE32+ Imports" in f.lines[0]
+                          and any("DELAY64.dll" in l for l in f.lines),
+                          "imports with delay module")
+            # F9 switches to Exports when not editing
+            viewer.press(F9)
+            viewer.expect(lambda f: "PE32+ Exports" in f.lines[0]
+                          and any("Math::Add" in l for l in f.lines),
+                          "exports view via F8-F9")
+            # F12 switches to Resources
+            viewer.press(F12)
+            viewer.expect(lambda f: "PE32+ Resources" in f.lines[0]
+                          and any("RT_MANIFEST" in l for l in f.lines),
+                          "resources view via F8-F12")
+            # Alt-F4 switches to Exceptions
+            viewer.press(ALT_F4)
+            viewer.expect(lambda f: "PE32+ Exceptions" in f.lines[0]
+                          and any("Func RVA=00001010" in l for l in f.lines),
+                          "exceptions view via F8-Alt-F4")
+            # Tab cycles from Exceptions -> Imports -> Headers/regions
+            viewer.press(b"\t")
+            viewer.expect(lambda f: "PE32+ Imports" in f.lines[0], "tab wraps to imports")
+            viewer.press(b"\t")
+            frame = viewer.expect(lambda f: "PE32+ Headers/regions" in f.lines[0]
+                                  and any("2023-11-14 22:13:20 UTC" in l for l in f.lines),
+                                  "headers view with UTC timestamp")
+            # Find Field ImageBase row index and edit it via F3 -> F9 save
+            img_idx = None
+            for idx, line in enumerate(frame.lines[1:-2]):
+                if "Field ImageBase=" in line:
+                    img_idx = idx
+                    break
+            self.assertIsNotNone(img_idx)
+            viewer.press(b"\x1b[B" * img_idx + F3)
+            viewer.expect(lambda f: "Edit hex field (8 bytes)" in f.lines[0],
+                          "hex field edit prompt")
+            viewer.press(CLEAR + b"0x180000000\r")
+            viewer.expect(lambda f: "Header edit staged" in f.lines[-1],
+                          "staged header edit")
+            viewer.press(F9)
+            viewer.expect(lambda f: f.lines[-1].startswith("Saved "), "saved header edit")
+            viewer.quit()
+        updated = self.json("headers", path)
+        imgbase_rows = [r for r in updated["rows"] if "Field ImageBase=" in r["text"]]
+        self.assertEqual(imgbase_rows[0]["value"], "0x180000000")
+        self.assertTrue(Path(f"{path}.backup").exists())
+
+    def test_print_block_hex_and_disasm_with_names(self):
+        elf_copy = self.file(ELF.read_bytes(), "exit_print.elf")
+        names_file = Path(f"{elf_copy}.names")
+        names_file.write_text("78 _entry_label\n78 ; load exit syscall\n82 $kernel_trap\n82 ; trap\n")
+        hex_out = self.directory / "block_hex.txt"
+        asm_out = self.directory / "block_asm.txt"
+
+        res_hex = self.json("print-block", elf_copy, "--offset", "entry", "--count", "12",
+                            "--output", hex_out)
+        self.assertEqual(res_hex, {"offset": "0x78", "count": 12,
+                                   "mode": "hex", "output": str(hex_out)})
+        hex_text = hex_out.read_text()
+        self.assertNotIn("\x1b", hex_text)
+        self.assertIn("00000078  b8 3c 00 00 00 bf 2a 00 00 00 0f 05", hex_text)
+
+        res_asm = self.json("print-block", elf_copy, "--offset", "entry", "--count", "12",
+                            "--output", asm_out, "--mode", "disasm")
+        self.assertEqual(res_asm, {"offset": "0x78", "count": 12,
+                                   "mode": "disasm", "output": str(asm_out)})
+        asm_text = asm_out.read_text()
+        self.assertNotIn("\x1b", asm_text)
+        self.assertIn("_entry_label:\n00000078  ", asm_text)
+        self.assertIn("mov $0x3C, %eax ; load exit syscall\n", asm_text)
+        self.assertIn("$kernel_trap:\n00000082  ", asm_text)
+        self.assertIn("syscall ; trap\n", asm_text)
+
+        # Validation errors leave no bogus output
+        bad_out = self.directory / "never_printed.txt"
+        self.assertIn("unknown mode", self.error("print-block", elf_copy, "--offset", "0",
+                                                 "--count", "4", "--output", bad_out,
+                                                 "--mode", "bogus"))
+        self.assertIn("exceeds the file size", self.error("print-block", elf_copy,
+                                                          "--offset", "0x80", "--count", "16",
+                                                          "--output", bad_out))
+        self.assertIn("over the open file", self.error("print-block", elf_copy, "--offset", "0",
+                                                       "--count", "4", "--output", elf_copy))
+        self.assertFalse(bad_out.exists())
+
+    def test_insert_delete_copy_move_cli_and_backup(self):
+        orig = b"ABCDEFGH"
+        path = self.file(orig, "struct.bin")
+
+        # 1. insert --dry-run does not modify file or create backup
+        ins_dry = self.json("insert", path, "--offset", "0x3", "--count", "4", "--dry-run")
+        self.assertEqual(ins_dry, {"offset": "0x3", "count": 4,
+                                   "old_size": 8, "new_size": 12, "saved": False})
+        self.assertEqual(path.read_bytes(), orig)
+        self.assertFalse(Path(f"{path}.backup").exists())
+
+        # 2. insert saves and creates backup
+        ins_ok = self.json("insert", path, "--offset", "0x3", "--count", "4")
+        self.assertEqual(ins_ok, {"offset": "0x3", "count": 4,
+                                  "old_size": 8, "new_size": 12, "saved": True})
+        self.assertEqual(path.read_bytes(), b"ABC\x00\x00\x00\x00DEFGH")
+        self.assertEqual(Path(f"{path}.backup").read_bytes(), orig)
+
+        # 3. delete --dry-run and real delete
+        del_dry = self.json("delete", path, "--offset", "0x3", "--count", "4", "--dry-run")
+        self.assertEqual(del_dry, {"offset": "0x3", "count": 4,
+                                   "old_size": 12, "new_size": 8, "saved": False})
+        self.assertEqual(len(path.read_bytes()), 12)
+        del_ok = self.json("delete", path, "--offset", "0x3", "--count", "4")
+        self.assertEqual(del_ok, {"offset": "0x3", "count": 4,
+                                  "old_size": 12, "new_size": 8, "saved": True})
+        self.assertEqual(path.read_bytes(), orig)
+
+        # 4. copy-block overlapping overwrite and --insert
+        cpy_dry = self.json("copy-block", path, "--offset", "0x1", "--count", "4",
+                            "--dest-offset", "0x3", "--dry-run")
+        self.assertEqual(cpy_dry, {"offset": "0x1", "count": 4, "dest_offset": "0x3",
+                                   "insert": False, "old_size": 8, "new_size": 8, "saved": False})
+        self.assertEqual(path.read_bytes(), orig)
+
+        cpy_ovr = self.json("copy-block", path, "--offset", "0x1", "--count", "4",
+                            "--dest-offset", "0x3")
+        self.assertEqual(cpy_ovr["saved"], True)
+        self.assertEqual(path.read_bytes(), b"ABCBCDEH")
+
+        cpy_ins = self.json("copy-block", path, "--offset", "0x0", "--count", "3",
+                            "--dest-offset", "0x8", "--insert")
+        self.assertEqual((cpy_ins["insert"], cpy_ins["old_size"], cpy_ins["new_size"], cpy_ins["saved"]),
+                         (True, 8, 11, True))
+        self.assertEqual(path.read_bytes(), b"ABCBCDEHABC")
+
+        # 5. move-block overlapping forward and backward inverse
+        mv_path = self.file(b"0123456789", "move.bin")
+        mv_dry = self.json("move-block", mv_path, "--offset", "0x2", "--count", "3",
+                           "--dest-offset", "0x3", "--dry-run")
+        self.assertEqual(mv_dry, {"offset": "0x2", "count": 3, "dest_offset": "0x3",
+                                  "old_size": 10, "new_size": 10, "saved": False})
+        self.assertEqual(mv_path.read_bytes(), b"0123456789")
+        self.assertFalse(Path(f"{mv_path}.backup").exists())
+
+        mv_fwd = self.json("move-block", mv_path, "--offset", "0x2", "--count", "3",
+                           "--dest-offset", "0x3")
+        self.assertEqual(mv_fwd["saved"], True)
+        self.assertEqual(mv_path.read_bytes(), b"0152346789")
+        self.assertEqual(Path(f"{mv_path}.backup").read_bytes(), b"0123456789")
+
+        mv_back = self.json("move-block", mv_path, "--offset", "0x3", "--count", "3",
+                            "--dest-offset", "0x2")
+        self.assertEqual(mv_back["saved"], True)
+        self.assertEqual(mv_path.read_bytes(), b"0123456789")
+
+        # Original backup on struct.bin stayed intact across all operations
+        self.assertEqual(Path(f"{path}.backup").read_bytes(), orig)
+
+        # Validation & safety errors leave untouched file clean with no backup
+        untouched = self.file(b"12345678", "untouched_struct.bin")
+        self.assertIn("exceeds the file size",
+                      self.error("delete", untouched, "--offset", "0x6", "--count", "4"))
+        self.assertIn("--insert",
+                      self.error("copy-block", untouched, "--offset", "0x0", "--count", "4",
+                                 "--dest-offset", "0x6"))
+        self.assertIn("exceeds the file size",
+                      self.error("move-block", untouched, "--offset", "0x0", "--count", "4",
+                                 "--dest-offset", "0x6"))
+        untouched.chmod(0o444)
+        self.assertIn("read-only",
+                      self.error("insert", untouched, "--offset", "0", "--count", "4", "--dry-run"))
+        self.assertIn("read-only",
+                      self.error("delete", untouched, "--offset", "0", "--count", "2"))
+        untouched.chmod(0o644)
+        self.assertEqual(untouched.read_bytes(), b"12345678")
+        self.assertFalse(Path(f"{untouched}.backup").exists())
+
+    def test_interactive_block_print_insert_delete_pty(self):
+        orig = b"ABCDEFGH"
+        path = self.file(orig, "pty_block.bin")
+        printed = self.directory / "pty_print.txt"
+        INS = b"\x1b[2~"
+        SHIFT_F2 = b"\x1b[1;2Q"
+        SHIFT_F3 = b"\x1b[1;2R"
+        SHIFT_F4 = b"\x1b[1;2S"
+        SHIFT_F5 = b"\x1b[15;2~"
+        SHIFT_F6 = b"\x1b[17;2~"
+        with Viewer(self.binary, path, 80, 24) as viewer:
+            viewer.expect_mode("text", 0, 8)
+            # Switch to Hex mode, toggle Ins -> Insert mode
+            viewer.press(b"m" + INS)
+            viewer.expect(lambda f: " INS" in f.lines[-2], "INS indicator in status bar")
+            # Mark [0, 3] ("ABCD") and Shift-F4 export
+            viewer.press(b"*lll*" + SHIFT_F4)
+            viewer.expect(lambda f: "Print block [HEX]" in f.lines[0], "Shift-F4 prompt")
+            viewer.press(str(printed).encode() + b"\r")
+            viewer.expect(lambda f: "Printed 4 bytes" in f.lines[-1], "printed block")
+            # Shift-F5 copy (Insert mode) at cursor (0x3 -> dest 0x4)
+            viewer.press(b"l" + SHIFT_F5)
+            viewer.expect(lambda f: "Copy block [INSERT]" in f.lines[0], "Shift-F5 prompt")
+            viewer.press(b"\r")
+            viewer.expect_mode("hex", 4, 12)
+            # Shift-F3 insert 2 NULs at offset 0
+            viewer.press(b"g0\r" + SHIFT_F3)
+            viewer.expect(lambda f: "Insert NUL bytes" in f.lines[0], "Shift-F3 prompt")
+            viewer.press(b"2\r")
+            viewer.expect_mode("hex", 0, 14)
+            # Mark [0, 1] and Shift-F2 delete
+            viewer.press(b"*l*" + SHIFT_F2)
+            viewer.expect(lambda f: "Delete block" in f.lines[0], "Shift-F2 prompt")
+            viewer.press(b"y\r")
+            viewer.expect_mode("hex", 0, 12)
+            # Mark [0, 3] and Shift-F6 move to 0x8
+            viewer.press(b"*lll*g8\r" + SHIFT_F6)
+            viewer.expect(lambda f: "Move block" in f.lines[0], "Shift-F6 prompt")
+            viewer.press(b"\r")
+            viewer.expect_mode("hex", 8, 12)
+            viewer.quit()
+        self.assertIn("41 42 43 44", printed.read_text())
+        self.assertEqual(path.read_bytes(), b"ABCDEFGHABCD")
+        self.assertEqual(Path(f"{path}.backup").read_bytes(), orig)
+
+
+class DeviceTests(CliTestCase):
+    def test_devices_cli_text_json_and_errors(self):
+        res = self.json("devices")
+        self.assertIn("devices", res)
+        self.assertIsInstance(res["devices"], list)
+        text = self.run_cli("devices").stdout
+        lines = text.splitlines()
+        self.assertEqual(len(lines), len(res["devices"]))
+        for entry, line in zip(res["devices"], lines):
+            self.assertTrue(entry["path"].startswith("/dev/"))
+            self.assertEqual(entry["path"], "/dev/" + entry["name"])
+            self.assertEqual(entry["size"], entry["blocks"] * 1024)
+            self.assertIn(entry["type"], ("disk", "partition"))
+            self.assertIsInstance(entry["major"], int)
+            self.assertIsInstance(entry["minor"], int)
+            self.assertIn(entry["path"], line)
+            self.assertIn(entry["human_size"], line)
+        # Reject extra file argument
+        sample = self.file(b"abc")
+        self.assertIn("does not take a FILE", self.error("devices", sample))
+
+    @staticmethod
+    def journal(size, records, version=2):
+        import struct
+        def fnv(data, value=14695981039346656037):
+            for byte in data:
+                value = (value ^ byte) * 1099511628211 % 2**64
+            return value
+        path = b"/dev/sdz"
+        numbers = struct.pack("<QQQ", size, 0x810, len(records))
+        body = struct.pack("<I", len(path)) + path + b"".join(
+            struct.pack("<QI", offset, len(old)) + old + new for offset, old, new in records)
+        checksum = fnv(struct.pack("<I", version) + numbers + body)
+        return (b"LHIEWDEVJRN\0" + struct.pack("<I", version) + numbers +
+                struct.pack("<Q", checksum) + body)
+
+    def test_restore_undoes_one_save_and_nothing_else(self):
+        original = bytes(range(256)) * 4
+        saved = bytearray(original)
+        saved[16:20] = b"\xaa\xbb\xcc\xdd"
+        saved[900] = 0
+        records = [(16, original[16:20], bytes(saved[16:20])), (900, original[900:901], b"\0")]
+        journal = self.file(self.journal(1024, records), "save.jrn")
+        image = self.file(bytes(saved), "disk.img")
+
+        self.run_cli("restore", image, "--journal", journal, "--dry-run")
+        self.assertEqual(image.read_bytes(), bytes(saved))
+        self.assertEqual(self.json("restore", image, "--journal", journal)["changed"], 5)
+        self.assertEqual(image.read_bytes(), original)
+        # Again: nothing is left to change, as after a restore that stopped halfway.
+        self.assertEqual(self.json("restore", image, "--journal", journal)["changed"], 0)
+
+        # Another disk, or a later save over the same bytes, is left alone.
+        for data, problem in ((bytes(saved[:-1]), "1024 bytes, not 1023"),
+                              (bytes(saved[:17]) + b"\x01" + bytes(saved[18:]), "0x11 changed")):
+            other = self.file(data, "other.img")
+            self.assertIn(problem, self.error("restore", other, "--journal", journal))
+            self.assertEqual(other.read_bytes(), data)
+
+        damaged = bytearray(journal.read_bytes())
+        damaged[-1] ^= 1
+        for data in (bytes(damaged), self.journal(1024, records, version=1), b""):
+            bad = self.file(data, "bad.jrn")
+            self.assertIn("damaged or from another version",
+                          self.error("restore", image, "--journal", bad))
+        self.assertIn("needs --journal", self.error("restore", image))
+        self.assertIn("No such file", self.error("restore", image, "--journal", "missing.jrn"))
+        self.assertEqual(image.read_bytes(), original)
+
+    def test_viewer_text_settings(self):
+        text = "Привет, мир!\tтаб\n" + "длинная строка " * 8 + "\nend\n"
+        path = self.file(text.encode(), "text.txt")
+        (self.directory / "lhiew.ini").write_text("Utf8 = On\nWrap = On\nTabSize = 4\n")
+        with Viewer(self.binary, path, 60, 12, cwd=self.directory) as viewer:
+            frame = viewer.expect(lambda frame: "Привет" in frame.lines[0], "UTF-8 rows")
+            shown = [line.rstrip() for line in frame.lines[:5]]
+            self.assertEqual(shown[0], "Привет, мир!    таб")
+            self.assertEqual(shown[1], ("длинная строка " * 4).rstrip())
+            self.assertEqual(shown[2], ("длинная строка " * 4).rstrip())
+            self.assertEqual(shown[3], "end")
+
+    def test_device_menu_alt_f3_interactive(self):
+        path = self.file(b"DEVICE_MENU_TEST")
+        with Viewer(self.binary, path, 80, 24) as viewer:
+            viewer.expect_mode("text", 0, 16)
+            viewer.press(b"\x1b[1;3R")
+            viewer.expect(lambda frame: frame.lines[0].startswith("Devices "),
+                          "Alt-F3 device menu")
+            viewer.press(b"\x1b")
+            viewer.expect_mode("text", 0, 16)
+            viewer.quit()
+
+
+class UniversalMachOAndHybridPeTests(CliTestCase):
+    @staticmethod
+    def fat_with_imports():
+        import struct
+
+        def thin64(cpu, dylib, sym):
+            buf = bytearray(0x400)
+            struct.pack_into("<IIIIIIII", buf, 0, 0xFEEDFACF, cpu, 0, 2, 4,
+                             72 + 80 + 24 + 56 + 24, 0, 0)
+            off = 32
+            struct.pack_into("<II16sQQQQIIII", buf, off, 0x19, 72 + 80, b"__TEXT",
+                             0x100000000, 0x400, 0x200, 0x100, 7, 5, 1, 0)
+            struct.pack_into("<16s16sQQIIIIIIII", buf, off + 72, b"__text", b"__TEXT",
+                             0x100000010, 0x20, 0x210, 0, 0, 0, 0x80000400, 0, 0, 0)
+            off += 72 + 80
+            struct.pack_into("<IIQQ", buf, off, 0x80000028, 24, 0x10, 0)
+            off += 24
+            struct.pack_into("<IIIIII", buf, off, 0x0C, 56, 24, 0, 0, 0)
+            buf[off + 24:off + 24 + len(dylib)] = dylib
+            off += 56
+            struct.pack_into("<IIIIII", buf, off, 0x02, 24, 0x300, 1, 0x340, 0x40)
+            buf[0x341:0x341 + len(sym)] = sym
+            struct.pack_into("<IBBHQ", buf, 0x300, 1, 0x0F, 1, 0, 0x100000010)
+            return bytes(buf)
+
+        s0 = thin64(0x01000007, b"/usr/lib/libSystem.B.dylib\0", b"_x64_entry\0")
+        s1 = thin64(0x0100000C, b"/usr/lib/libobjc.A.dylib\0", b"_arm64_entry\0")
+        fat = bytearray(0x1000)
+        struct.pack_into(">II", fat, 0, 0xCAFEBABE, 2)
+        struct.pack_into(">IIIII", fat, 8, 0x01000007, 3, 0x400, len(s0), 10)
+        struct.pack_into(">IIIII", fat, 28, 0x0100000C, 0, 0x800, len(s1), 10)
+        fat[0x400:0x400 + len(s0)] = s0
+        fat[0x800:0x800 + len(s1)] = s1
+        return bytes(fat)
+
+    @staticmethod
+    def hybrid_pe64(arm64x=False):
+        import struct
+
+        data = bytearray(0x1000)
+        data[:2] = b"MZ"
+        struct.pack_into("<I", data, 0x3C, 0x80)
+        data[0x80:0x84] = b"PE\0\0"
+        struct.pack_into("<HH", data, 0x84, 0xAA64 if arm64x else 0xA641, 1)
+        struct.pack_into("<H", data, 0x94, 240)
+        opt = 0x98
+        struct.pack_into("<H", data, opt, 0x20B)
+        struct.pack_into("<I", data, opt + 16, 0x1000)
+        struct.pack_into("<Q", data, opt + 24, 0x140000000)
+        struct.pack_into("<I", data, opt + 60, 0x200)
+        dirs = opt + 112
+        struct.pack_into("<I", data, dirs - 4, 16)
+        struct.pack_into("<II", data, dirs + 10 * 8, 0x1200, 0x100)
+        sec = opt + 240
+        data[sec:sec + 8] = b".text\0\0\0"
+        struct.pack_into("<IIII", data, sec + 8, 0xE00, 0x1000, 0xE00, 0x200)
+        struct.pack_into("<I", data, sec + 36, 0x60000020)
+
+        # Load Config at RVA 0x1200 (file 0x400)
+        struct.pack_into("<I", data, 0x400, 0x100)
+        struct.pack_into("<Q", data, 0x400 + 0xC8, 0x140001400)
+        if arm64x:
+            struct.pack_into("<I", data, 0x400 + 0xE0, 0x600)
+            struct.pack_into("<H", data, 0x400 + 0xE4, 1)
+            struct.pack_into("<IIQI", data, 0x800, 1, 16, 6, 4)
+
+        # CHPE metadata at RVA 0x1400 (file 0x600)
+        struct.pack_into("<III", data, 0x600, 1, 0x1500, 2)
+        struct.pack_into("<I", data, 0x600 + 0x28, 0x1080)
+        # CodeMap at RVA 0x1500 (file 0x700): ARM64 + AMD64/x64
+        struct.pack_into("<IIII", data, 0x700, 0x1000 | 0, 0x40, 0x1080 | 2, 0x60)
+        return bytes(data)
+
+    def test_universal_macho_info_disasm_headers_imports_and_errors(self):
+        fat_fixture = ARCHITECTURES / "macho_fat.bin"
+        info = self.json("info", fat_fixture)
+        self.assertEqual(info["detected"], "Mach-O universal")
+        self.assertEqual(info["architecture"], "unsupported")
+        self.assertIsNone(info["entry"])
+        self.assertEqual(len(info["slices"]), 2)
+        self.assertEqual(
+            [(s["index"], s["name"], s["offset"], s["architecture"]) for s in info["slices"]],
+            [(0, "ARM64", "0x1000", "aarch64"), (1, "x86-64", "0x2000", "x86-64")],
+        )
+        info_text = "\n".join(self.lines("info", fat_fixture))
+        self.assertIn("slices: 2", info_text)
+        self.assertIn("slice 0: ARM64", info_text)
+        self.assertIn("slice 1: x86-64", info_text)
+
+        # --slice 0 (AArch64) and --slice 1 (x86-64) info & disasm
+        info0 = self.json("info", fat_fixture, "--slice", "0")
+        self.assertEqual((info0["detected"], info0["architecture"], info0["entry"], info0["slice"]),
+                         ("Mach-O", "aarch64", "0x1100", 0))
+        info1 = self.json("info", fat_fixture, "--slice", "1")
+        self.assertEqual((info1["detected"], info1["architecture"], info1["entry"], info1["slice"]),
+                         ("Mach-O", "x86-64", "0x2100", 1))
+
+        dis0 = self.json("disasm", fat_fixture, "--slice", "0", "--count", "3")["rows"]
+        self.assertEqual([(r["offset"], r["address"], r["text"]) for r in dis0], [
+            ("0x1100", "0x10100", "mov x0, #1"),
+            ("0x1104", "0x10104", "add x0, x0, #2"),
+            ("0x1108", "0x10108", "ret"),
+        ])
+        dis1 = self.json("disasm", fat_fixture, "--slice", "1", "--count", "3")["rows"]
+        self.assertEqual([(r["offset"], r["address"], r["text"]) for r in dis1], [
+            ("0x2100", "0x10100", "mov $0x12345678, %rax"),
+            ("0x210a", "0x1010a", "add $0x01, %rax"),
+            ("0x210e", "0x1010e", "ret"),
+        ])
+
+        # headers without --slice lists slice rows; headers/imports with --slice inspects that slice
+        hdrs = self.json("headers", fat_fixture)
+        self.assertEqual((hdrs["format"], hdrs["status"]), ("Mach-O Fat", "ok"))
+        slice_rows = [r for r in hdrs["rows"] if "slice" in r]
+        self.assertEqual([(r["slice"], r["offset"]) for r in slice_rows], [(0, "0x1000"), (1, "0x2000")])
+
+        rich_fat = self.file(self.fat_with_imports(), "universal_rich.bin")
+        imp0 = self.json("imports", rich_fat, "--slice", "0")
+        self.assertEqual((imp0["format"], imp0["status"]), ("Mach-O 64", "ok"))
+        self.assertTrue(any("libSystem.B.dylib" in r["text"] for r in imp0["rows"]))
+        self.assertTrue(any("_x64_entry" in r["text"] and r["offset"] == "0x610" for r in imp0["rows"]))
+        imp1 = self.json("imports", rich_fat, "--slice", "1")
+        self.assertTrue(any("libobjc.A.dylib" in r["text"] for r in imp1["rows"]))
+        self.assertTrue(any("_arm64_entry" in r["text"] and r["offset"] == "0xa10" for r in imp1["rows"]))
+
+        # Error cases
+        self.assertIn("out of range", self.error("info", fat_fixture, "--slice", "2"))
+        self.assertIn("non-negative integer", self.error("disasm", fat_fixture, "--slice", "-1"))
+        self.assertIn("Not a universal Mach-O", self.error("info", ELF, "--slice", "0"))
+        java_class = self.file(b"\xca\xfe\xba\xbe\x00\x00\x00\x41" + bytes(64), "Main.class")
+        self.assertIn("Java", self.error("headers", java_class))
+        self.assertIn("Malformed", self.error("info", java_class, "--slice", "0"))
+
+    def test_interactive_f8_fat_macho_slice_chooser(self):
+        fat_fixture = ARCHITECTURES / "macho_fat.bin"
+        F8 = b"\x1b[19~"
+        DOWN = b"\x1b[B"
+        with Viewer(self.binary, fat_fixture, 100, 24) as viewer:
+            viewer.expect_mode("text", 0, fat_fixture.stat().st_size)
+            viewer.press(F8)
+            viewer.expect(
+                lambda f: "Mach-O Fat Headers/regions" in f.lines[0]
+                and any("Slice #0 ARM64" in l for l in f.lines)
+                and any("Slice #1 x86-64" in l for l in f.lines),
+                "F8 opens directly on fat Mach-O slice list",
+            )
+            # 's' on Slice #0 inspects Slice #0 headers inside F8
+            viewer.press(DOWN + b"s")
+            viewer.expect(
+                lambda f: "Mach-O 64 Headers/regions" in f.lines[0]
+                and any("ARM64" in l for l in f.lines)
+                and any("Segment __TEXT" in l for l in f.lines),
+                "s inspects selected slice headers in F8",
+            )
+            # 's' again returns to slice chooser; Enter on Slice #1 decodes x86-64 at 0x2100
+            viewer.press(b"s")
+            viewer.expect(
+                lambda f: "Mach-O Fat Headers/regions" in f.lines[0],
+                "s returns to slice chooser",
+            )
+            viewer.press(DOWN + DOWN + b"\r")
+            frame = viewer.expect_mode("asm", 0x2100, fat_fixture.stat().st_size)
+            self.assertIn("Disassembler 64-bit", frame.lines[-2])
+            self.assertTrue(any("mov $0x12345678, %rax" in l for l in frame.lines))
+            viewer.quit()
+
+    def test_hybrid_pe_arm64ec_and_arm64x_cli(self):
+        ec_path = self.file(self.hybrid_pe64(arm64x=False), "hybrid_ec.exe")
+        ax_path = self.file(self.hybrid_pe64(arm64x=True), "hybrid_ax.exe")
+
+        ec_info = self.json("info", ec_path)
+        self.assertEqual((ec_info["detected"], ec_info["architecture"], ec_info["entry"]),
+                         ("PE (ARM64EC)", "aarch64", "0x200"))
+        ec_hdr = self.json("headers", ec_path)
+        self.assertEqual((ec_hdr["format"], ec_hdr["status"]), ("PE32+ (ARM64EC)", "ok"))
+        ec_texts = [r["text"] for r in ec_hdr["rows"]]
+        self.assertTrue(any("CHPE/ARM64EC Metadata" in t for t in ec_texts))
+        self.assertTrue(any("CHPE CodeRange [ARM64]" in t for t in ec_texts))
+        self.assertTrue(any("CHPE CodeRange [AMD64/x64]" in t for t in ec_texts))
+
+        ax_info = self.json("info", ax_path)
+        self.assertEqual((ax_info["detected"], ax_info["architecture"], ax_info["entry"]),
+                         ("PE (ARM64X)", "aarch64", "0x200"))
+        ax_hdr = self.json("headers", ax_path)
+        self.assertEqual((ax_hdr["format"], ax_hdr["status"]), ("PE32+ (ARM64X)", "ok"))
+        ax_texts = [r["text"] for r in ax_hdr["rows"]]
+        self.assertTrue(any("DVRT v1" in t and "[ARM64X]" in t for t in ax_texts))
+        self.assertTrue(any("ARM64X Dynamic Relocation (symbol=6)" in t for t in ax_texts))
+
+    def test_ne_le_dual_mz_vxd_and_netware_subtypes_cli(self):
+        from import_fixtures import linear_fixture, ne_fixture, nlm_fixture, u16, u32
+
+        # NE automatic 16-bit detection + SSSSOOOO local offset
+        ne_data = bytearray(ne_fixture().data)
+        u16(ne_data, 0x80 + 20, 0x02)  # IP = 2
+        u16(ne_data, 0x80 + 22, 1)     # CS = seg 1
+        ne_data[0x200:0x206] = b"\x90\x90\xb8\x34\x12\xc3"
+        ne_path = self.file(bytes(ne_data), "sample_ne.exe")
+        ne_info = self.json("info", ne_path)
+        self.assertEqual((ne_info["detected"], ne_info["architecture"], ne_info["entry"]),
+                         ("NE", "x86-16", "0x202"))
+        ne_dis = self.json("disasm", ne_path, "--offset", ".10002", "--count", "2")
+        self.assertEqual(ne_dis["rows"][0]["offset"], "0x202")
+        self.assertEqual(ne_dis["rows"][0]["address"], "0x10002")
+        self.assertIn("0x1234", ne_dis["rows"][0]["text"])
+
+        # LE automatic 32-bit detection + VMMcall/VxDcall decoding + --mz dual-EXE toggle
+        le_data = bytearray(linear_fixture(lx=False).data)
+        u16(le_data, 20, 0x04)  # MZ stub IP = 4
+        le_data[0x40:0x47] = b"\x90\x90\x90\x90\xcd\x20\xc3"
+        # Put VMMcall Get_VMM_Version + VxDcall IFSMgr.InstallFileSystemApiHook + ret at datapage
+        le_data[0x280:0x28d] = (
+            b"\xcd\x20\x00\x00\x01\x00"
+            b"\xcd\x20\x67\x00\x40\x00"
+            b"\xc3"
+        )
+        le_path = self.file(bytes(le_data), "driver.vxd")
+        le_info = self.json("info", le_path)
+        self.assertEqual((le_info["detected"], le_info["architecture"], le_info["entry"]),
+                         ("LE", "x86-32", "0x280"))
+        le_dis = self.json("disasm", le_path, "--count", "3")
+        self.assertEqual([r["text"] for r in le_dis["rows"]],
+                         ["VMMcall Get_VMM_Version", "VxDcall IFSMgr.InstallFileSystemApiHook", "ret"])
+        self.assertEqual(le_dis["rows"][0]["address"], "0x1000")
+
+        # --mz switches dual-header LE to DOS MZ real16 stub (entry 0x44, ordinary int $0x20)
+        mz_info = self.json("info", le_path, "--mz")
+        self.assertEqual((mz_info["detected"], mz_info["architecture"], mz_info["entry"]),
+                         ("DOS MZ", "x86-real16", "0x44"))
+        mz_hdr = self.json("headers", le_path, "--mz")
+        self.assertEqual((mz_hdr["format"], mz_hdr["status"]), ("MZ", "ok"))
+        mz_dis = self.json("disasm", le_path, "--mz", "--count", "2")
+        self.assertEqual(mz_dis["rows"][0]["offset"], "0x44")
+        self.assertEqual(mz_dis["rows"][0]["bytes"], "cd20")
+        self.assertIn("int", mz_dis["rows"][0]["text"])
+        self.assertIn("Not a dual-header", self.error("info", ELF, "--mz"))
+
+        # Interactive F8 'H' toggles between LE and DOS MZ headers
+        F8 = b"\x1b[19~"
+        with Viewer(self.binary, le_path, 100, 24) as viewer:
+            viewer.expect_mode("text", 0, len(le_data))
+            viewer.press(F8)
+            viewer.expect(lambda f: "LE Imports" in f.lines[0], "LE browser open")
+            viewer.press(b"H")
+            viewer.expect(lambda f: "MZ Headers/regions" in f.lines[0]
+                          and "Active header: DOS MZ" in f.lines[-1],
+                          "H switched dual-header LE to DOS MZ")
+            viewer.press(b"H")
+            viewer.expect(lambda f: "LE Headers/regions" in f.lines[0]
+                          and "Active header: LE" in f.lines[-1],
+                          "H switched back to LE")
+            viewer.quit()
+
+        # NetWare DSK and LAN v3/v4 subtypes in lhiew info and lhiew headers
+        for version, mtype, modname, subtype in (
+            (4, 2, b"IDE.DSK", "DSK"),
+            (3, 1, b"NIC.LAN", "LAN"),
+        ):
+            nlm = bytearray(nlm_fixture().data)
+            u32(nlm, 24, version)
+            nlm[28:42] = bytes([len(modname)]) + modname + b"\x00" * (13 - len(modname))
+            u32(nlm, 122, mtype)
+            p = self.file(bytes(nlm), f"mod_{subtype.lower()}.bin")
+            info = self.json("info", p)
+            self.assertEqual((info["detected"], info["architecture"], info["entry"]),
+                             (subtype, "x86-32", "0x104"))
+            hdr = self.json("headers", p)
+            self.assertEqual((hdr["format"], hdr["status"]), (subtype, "ok"))
+            self.assertIn(f"{subtype} v{version} i386", hdr["rows"][0]["text"])
 
 
 def main():

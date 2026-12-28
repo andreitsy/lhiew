@@ -1,13 +1,30 @@
 #include "lhiew/types.h"
 #include "lhiew/render.h"
+#include "lhiew/addressing.h"
+#include "lhiew/analysis.h"
 #include "lhiew/architecture.h"
+#include "lhiew/assembler.h"
+#include "lhiew/block.h"
+#include "lhiew/block_ops.h"
+#include "lhiew/bookmarks.h"
+#include "lhiew/calc.h"
+#include "lhiew/color_markers.h"
+#include "lhiew/device.h"
 #include "lhiew/disassembler.h"
 #include "lhiew/editor.h"
+#include "lhiew/executable.h"
 #include "lhiew/executable_browser.h"
 #include "lhiew/file_buffer.h"
+#include "lhiew/help.h"
 #include "lhiew/hex_edit.h"
+#include "lhiew/macros.h"
+#include "lhiew/names.h"
+#include "lhiew/plugin.h"
 #include "lhiew/search.h"
+#include "lhiew/strings.h"
 #include "lhiew/terminal.h"
+#include "lhiew/text_layout.h"
+#include "lhiew/xlat.h"
 
 #include <errno.h>
 #include <stdarg.h>
@@ -23,21 +40,12 @@ static void append_spaces(append_buffer *ab, size_t count) {
     }
 }
 
-/* Render one terminal cell per byte, regardless of locale or file contents. */
-static char printable_byte(uint8_t byte) {
-    if (byte >= 32 && byte < 127)
-        return (char)byte;
-    if (byte < 32 || byte == 127)
-        return byte <= 26 ? '.' : '@';
-    return '?';
-}
-
 static void append_clipped(append_buffer *ab, const char *text, size_t len,
                            size_t width, int mark_truncation) {
     size_t count = len < width ? len : width;
     for (size_t i = 0; i < count; ++i) {
         char byte = mark_truncation && len > width && i + 1 == width
-            ? '~' : printable_byte((uint8_t)text[i]);
+            ? '~' : xlat_printable_byte((uint8_t)text[i]);
         append_to_buffer(ab, &byte, 1);
     }
 }
@@ -48,23 +56,52 @@ static void append_position(append_buffer *ab, size_t row, size_t col) {
     append_to_buffer(ab, position, (size_t)len);
 }
 
-static void append_selected(append_buffer *ab, const char *text, size_t length, int selected) {
-    if (selected) append_to_buffer(ab, "\x1b[7m", 4);
+static int block_overlaps(size_t start, size_t end) {
+    size_t bstart = 0, bend = 0;
+    return start < end && block_bounds(&bstart, &bend) && start <= bend && bstart < end;
+}
+
+static void append_styled(append_buffer *ab, const char *text, size_t length,
+                          int selected, int blocked, uint8_t color, int fixup) {
+    int styled = 1;
+    if (selected && blocked) {
+        append_to_buffer(ab, "\x1b[1;7;36m", 9);
+    } else if (selected) {
+        append_to_buffer(ab, "\x1b[7m", 4);
+    } else if (blocked) {
+        append_to_buffer(ab, "\x1b[44;97m", 8);
+    } else if (color) {
+        char seq[24];
+        size_t seq_len = color_markers_ansi(color, seq, sizeof(seq));
+        if (seq_len)
+            append_to_buffer(ab, seq, seq_len);
+        else
+            styled = 0;
+    } else if (fixup) {
+        append_to_buffer(ab, "\x1b[33m", 5);
+    } else {
+        styled = 0;
+    }
     append_to_buffer(ab, text, length);
-    if (selected) append_to_buffer(ab, "\x1b[m", 3);
+    if (styled)
+        append_to_buffer(ab, "\x1b[m", 3);
 }
 
 static void append_hex_byte(append_buffer *ab, size_t position, size_t cursor) {
     static const char digits[] = "0123456789abcdef";
     uint8_t byte = file_byte(position);
     char hex[] = {digits[byte >> 4], digits[byte & 15]};
-    append_selected(ab, hex, sizeof(hex), position == cursor);
+    int is_blocked = cursor != NO_CURSOR && block_contains(position);
+    uint8_t color = cursor != NO_CURSOR ? color_markers_color_at((uint64_t)position) : 0;
+    int is_fixup = cursor != NO_CURSOR && executable_is_fixup(position);
+    append_styled(ab, hex, sizeof(hex), position == cursor, is_blocked, color, is_fixup);
 }
 
-static void append_offset(append_buffer *ab, size_t offset, int selected) {
-    char text[2 * sizeof(size_t) + 1];
-    int length = snprintf(text, sizeof(text), "%0*zx", (int)editor_offset_width(), offset);
-    append_selected(ab, text, (size_t)length, selected);
+static void append_offset(append_buffer *ab, size_t offset, int selected,
+                          int blocked, uint8_t color) {
+    char text[24];
+    size_t length = editor_format_offset(text, sizeof(text), offset, 0);
+    append_styled(ab, text, length, selected, blocked, color, 0);
     append_to_buffer(ab, "  ", 2);
 }
 
@@ -81,23 +118,50 @@ static size_t displayed_row_length(size_t y, size_t *start) {
 }
 
 void draw_text_at(append_buffer *ab, size_t start, size_t length) {
-    char text[256];
-    if (length > global_cfg.screencols)
-        length = global_cfg.screencols;
-    while (length) {
-        size_t count = length < sizeof(text) ? length : sizeof(text);
-        file_read(start, text, count);
-        append_clipped(ab, text, count, count, 0);
-        start += count;
-        length -= count;
+    if (!global_cfg.xlat_table && !global_cfg.text_col_offset && !text_rows_vary()) {
+        char text[256];
+        if (length > global_cfg.screencols)
+            length = global_cfg.screencols;
+        while (length) {
+            size_t count = length < sizeof(text) ? length : sizeof(text);
+            file_read(start, text, count);
+            append_clipped(ab, text, count, count, 0);
+            start += count;
+            length -= count;
+        }
+        return;
     }
+
+    text_draw(ab, start, length);
 }
 
 void draw_row_text(size_t y, append_buffer *ab) {
     size_t start = 0;
     size_t len = displayed_row_length(y, &start);
-    if (len)
-        draw_text_at(ab, start, len);
+    if (!len)
+        return;
+    /* Scrolled sideways, a row continues with the bytes after it. */
+    size_t remaining = global_cfg.num_bytes - start - len;
+    len += remaining < global_cfg.text_col_offset ? remaining : global_cfg.text_col_offset;
+    draw_text_at(ab, start, len);
+}
+
+/* Rows of varying length start where the row before them ends. */
+static void draw_varying_rows(append_buffer *ab) {
+    size_t start = global_cfg.rowoff;
+    int more = 1;
+    for (size_t y = 0; y < global_cfg.screenrows; ++y) {
+        append_to_buffer(ab, "\x1b[K", 3);
+        if (more) {
+            size_t next;
+            more = text_next_row(start, &next);
+            text_draw(ab, start, next - start);
+            start = next;
+        } else {
+            append_to_buffer(ab, "~", 1);
+        }
+        append_to_buffer(ab, "\r\n", 2);
+    }
 }
 
 void draw_hex_at(append_buffer *ab, size_t start, size_t length, size_t cursor) {
@@ -109,7 +173,7 @@ void draw_hex_at(append_buffer *ab, size_t start, size_t length, size_t cursor) 
         columns = global_cfg.cur_screencols;
     if (length > columns)
         length = columns;
-    append_offset(ab, start, 0);
+    append_offset(ab, start, 0, 0, 0);
 
     for (size_t j = 0; j < columns; ++j) {
         if (j < length) {
@@ -121,8 +185,19 @@ void draw_hex_at(append_buffer *ab, size_t start, size_t length, size_t cursor) 
     }
     append_to_buffer(ab, " |", 2);
     for (size_t j = 0; j < columns; ++j) {
-        char byte = j < length ? printable_byte(file_byte(start + j)) : ' ';
-        append_selected(ab, &byte, 1, j < length && start + j == cursor);
+        char cell[4];
+        size_t cell_len = 1;
+        if (j < length) {
+            cell_len = xlat_format_cell(file_byte(start + j), cell);
+        } else {
+            cell[0] = ' ';
+        }
+        int is_cursor = j < length && start + j == cursor;
+        int is_blocked = j < length && cursor != NO_CURSOR && block_contains(start + j);
+        uint8_t color = j < length && cursor != NO_CURSOR
+            ? color_markers_color_at((uint64_t)(start + j)) : 0;
+        int is_fixup = j < length && cursor != NO_CURSOR && executable_is_fixup(start + j);
+        append_styled(ab, cell, cell_len, is_cursor, is_blocked, color, is_fixup);
     }
     append_to_buffer(ab, "|", 1);
 }
@@ -141,7 +216,10 @@ void draw_instruction(append_buffer *ab, const disassemblerRow *row, size_t curs
     if (global_cfg.screencols <= offset_width + 2)
         return;
     int selected = row->start_byte <= cursor && cursor < row->end_byte;
-    append_offset(ab, row->start_byte, selected);
+    int blocked = cursor != NO_CURSOR && block_overlaps(row->start_byte, row->end_byte);
+    uint8_t color = cursor != NO_CURSOR
+        ? color_markers_color_range((uint64_t)row->start_byte, (uint64_t)row->end_byte) : 0;
+    append_offset(ab, row->start_byte, selected, blocked, color);
     size_t available = global_cfg.screencols - offset_width - 2;
 
     /* Keep at least 24 cells for the instruction before adding raw bytes. */
@@ -157,11 +235,71 @@ void draw_instruction(append_buffer *ab, const disassemblerRow *row, size_t curs
         append_to_buffer(ab, "  ", 2);
         available -= 32;
     }
-    if (selected)
+    int has_fixup = cursor != NO_CURSOR && executable_range_has_fixup(row->start_byte, row->end_byte);
+    int styled = 1;
+    if (selected && blocked) {
+        append_to_buffer(ab, "\x1b[1;7;36m", 9);
+    } else if (selected) {
         append_to_buffer(ab, "\x1b[7m", 4);
-    append_clipped(ab, row->diss_str, strnlen(row->diss_str, sizeof(row->diss_str)),
-                   available, 1);
-    if (selected)
+    } else if (blocked) {
+        append_to_buffer(ab, "\x1b[44;97m", 8);
+    } else if (color) {
+        char seq[24];
+        size_t seq_len = color_markers_ansi(color, seq, sizeof(seq));
+        if (seq_len)
+            append_to_buffer(ab, seq, seq_len);
+        else
+            styled = 0;
+    } else if (has_fixup) {
+        append_to_buffer(ab, "\x1b[33m", 5);
+    } else {
+        styled = 0;
+    }
+    char tag[5] = {0};
+    size_t tag_len = 0;
+    if (cursor != NO_CURSOR && row->has_branch_target && row->jump_key) {
+        tag[0] = ' ';
+        tag[1] = '[';
+        tag[2] = row->jump_key;
+        tag[3] = ']';
+        tag_len = 4;
+    }
+    const char *sym = cursor != NO_CURSOR ? names_get_symbol(row->start_byte) : NULL;
+    const char *cmt = cursor != NO_CURSOR ? names_get_comment(row->start_byte) : NULL;
+    if (sym || cmt) {
+        char annotated[DISASSEMBLED_BUFFER_SIZE + NAMES_INPUT_MAX * 2 + 16];
+        size_t pos = 0;
+        if (sym) {
+            int n = snprintf(annotated + pos, sizeof(annotated) - pos, "%s: ", sym);
+            if (n > 0)
+                pos += (size_t)n < sizeof(annotated) - pos ? (size_t)n : sizeof(annotated) - pos - 1;
+        }
+        size_t diss_len = strnlen(row->diss_str, sizeof(row->diss_str));
+        if (pos < sizeof(annotated) - 1) {
+            size_t copy = diss_len < sizeof(annotated) - 1 - pos ? diss_len : sizeof(annotated) - 1 - pos;
+            memcpy(annotated + pos, row->diss_str, copy);
+            pos += copy;
+        }
+        if (tag_len && pos + tag_len < sizeof(annotated)) {
+            memcpy(annotated + pos, tag, tag_len);
+            pos += tag_len;
+        }
+        if (cmt && pos < sizeof(annotated) - 1) {
+            int n = snprintf(annotated + pos, sizeof(annotated) - pos, " ; %s", cmt);
+            if (n > 0)
+                pos += (size_t)n < sizeof(annotated) - pos ? (size_t)n : sizeof(annotated) - pos - 1;
+        }
+        annotated[pos] = '\0';
+        append_clipped(ab, annotated, pos, available, 1);
+    } else if (tag_len && available > tag_len + 1) {
+        append_clipped(ab, row->diss_str, strnlen(row->diss_str, sizeof(row->diss_str)),
+                       available - tag_len, 1);
+        append_to_buffer(ab, tag, tag_len);
+    } else {
+        append_clipped(ab, row->diss_str, strnlen(row->diss_str, sizeof(row->diss_str)),
+                       available, 1);
+    }
+    if (styled)
         append_to_buffer(ab, "\x1b[m", 3);
 }
 
@@ -178,6 +316,10 @@ void draw_row_disassembler(size_t y, append_buffer *ab) {
 void editor_draw_rows(append_buffer *ab) {
     if (global_cfg.mode == DISASSEMBLER_MODE && global_cfg.disassembler_buffer)
         disassemble_block(global_cfg.cur_byte);
+    if (global_cfg.mode == TEXT_MODE && global_cfg.num_bytes && text_rows_vary()) {
+        draw_varying_rows(ab);
+        return;
+    }
 
     for (size_t y = 0; y < global_cfg.screenrows; ++y) {
         append_to_buffer(ab, "\x1b[K", 3);
@@ -260,10 +402,22 @@ void editor_draw_prompt(append_buffer *ab, const char *title, const char *input,
 
 static void draw_edit_prompt(append_buffer *ab) {
     if (global_cfg.goto_prompt && !global_cfg.edit_exit_prompt) {
-        char help[64];
-        snprintf(help, sizeof(help), "Range: 0..%zx", global_cfg.num_bytes);
-        editor_draw_prompt(ab, "Go to file offset (hex)", global_cfg.goto_input,
+        char help[160];
+        const char *last = addressing_history_last();
+        if (last)
+            snprintf(help, sizeof(help), "Range: 0..%zx | .VA +/-rel Nt OEP END | Last: %s",
+                     global_cfg.num_bytes, last);
+        else
+            snprintf(help, sizeof(help), "Range: 0..%zx | .VA +/-rel Nt OEP END",
+                     global_cfg.num_bytes);
+        editor_draw_prompt(ab, "Go to file offset / .VA", global_cfg.goto_input,
                            global_cfg.goto_length, help);
+        return;
+    }
+    if (global_cfg.rebase_prompt && !global_cfg.edit_exit_prompt) {
+        editor_draw_prompt(ab, "Rebase address (hex or *addr)", global_cfg.goto_input,
+                           global_cfg.goto_length,
+                           "Base at 0, *XX for cursor, Ctrl-F5 again for *0");
         return;
     }
     const char *save = global_cfg.edit_exit_prompt == 2 ? "s Save and quit" : "s Save and leave edit mode";
@@ -276,12 +430,47 @@ static void draw_edit_prompt(append_buffer *ab) {
     }
 }
 
+static unsigned int status_file_percentage(size_t cur, size_t total) {
+    if (!total)
+        return 0;
+    if (cur >= total)
+        return 100;
+    if (cur <= SIZE_MAX / 100)
+        return (unsigned int)((cur * 100) / total);
+    size_t step = total / 100;
+    if (!step)
+        return 100;
+    size_t pct = cur / step;
+    return pct > 100 ? 100u : (unsigned int)pct;
+}
+
+static const char *status_container_badge(void) {
+    const binaryInfo *info = architecture_binary_info();
+    if (!info || (info->status != BINARY_DETECTED && info->status != BINARY_UNSUPPORTED))
+        return NULL;
+    switch (info->format) {
+        case BINARY_FORMAT_ELF:       return "ELF";
+        case BINARY_FORMAT_PE:        return "PE";
+        case BINARY_FORMAT_TE:        return "TE";
+        case BINARY_FORMAT_MACHO:
+        case BINARY_FORMAT_MACHO_FAT: return "Mach-O";
+        case BINARY_FORMAT_MZ:        return "MZ";
+        case BINARY_FORMAT_NE:        return "NE";
+        case BINARY_FORMAT_LE:        return "LE";
+        case BINARY_FORMAT_LX:        return "LX";
+        case BINARY_FORMAT_NLM:       return "NLM";
+        default:                      return NULL;
+    }
+}
+
 void editor_draw_status_bar(append_buffer *ab) {
     size_t width = global_cfg.screencols;
-    char mode[48], status[160];
+    char mode[48], status[256];
     int compact = width < 64;
     if (global_cfg.editing) {
-        snprintf(mode, sizeof(mode), "EDIT %s%s", global_cfg.edit_ascii ? "ASCII" : "HEX",
+        const char *pane = global_cfg.mode == DISASSEMBLER_MODE ? "ASM"
+            : global_cfg.edit_ascii ? "ASCII" : "HEX";
+        snprintf(mode, sizeof(mode), "EDIT %s%s", pane,
                  hex_edit_dirty_count() ? "*" : "");
     } else if (global_cfg.mode == DISASSEMBLER_MODE && global_cfg.architecture != ARCH_X86) {
         snprintf(mode, sizeof(mode), "ASM %s", architecture_current_name());
@@ -299,15 +488,123 @@ void editor_draw_status_bar(append_buffer *ab) {
                  ? (compact ? "HEX" : HEX_MODE_STR)
                  : (compact ? "TEXT" : TEXT_MODE_STR));
     }
-    snprintf(status, sizeof(status), "%s %zu:%zu", mode,
-             global_cfg.cur_byte, global_cfg.num_bytes);
     const char *selection = architecture_selection_label();
-    if (global_cfg.mode == DISASSEMBLER_MODE && strlen(status) + strlen(selection) + 3 <= width)
-        snprintf(status, sizeof(status), "%s [%s] %zu:%zu", mode, selection,
+    if ((uint64_t)global_cfg.num_bytes > UINT32_MAX) {
+        char cur_str[24], total_str[24];
+        editor_format_offset(cur_str, sizeof(cur_str), global_cfg.cur_byte, 1);
+        editor_format_offset(total_str, sizeof(total_str), global_cfg.num_bytes, 1);
+        snprintf(status, sizeof(status), "%s %s:%s", mode, cur_str, total_str);
+        if (global_cfg.mode == DISASSEMBLER_MODE && strlen(status) + strlen(selection) + 3 <= width)
+            snprintf(status, sizeof(status), "%s [%s] %s:%s", mode, selection,
+                     cur_str, total_str);
+        if (strlen(status) > width)
+            snprintf(status, sizeof(status), "%s @%s", mode, cur_str);
+    } else {
+        snprintf(status, sizeof(status), "%s %zu:%zu", mode,
                  global_cfg.cur_byte, global_cfg.num_bytes);
-    if (strlen(status) > width)
-        snprintf(status, sizeof(status), "%s @%zx", mode, global_cfg.cur_byte);
+        if (global_cfg.mode == DISASSEMBLER_MODE && strlen(status) + strlen(selection) + 3 <= width)
+            snprintf(status, sizeof(status), "%s [%s] %zu:%zu", mode, selection,
+                     global_cfg.cur_byte, global_cfg.num_bytes);
+        if (strlen(status) > width)
+            snprintf(status, sizeof(status), "%s @%zx", mode, global_cfg.cur_byte);
+    }
+    size_t block_start = 0, block_end = 0;
+    if (block_bounds(&block_start, &block_end)) {
+        char blk[40];
+        size_t block_size = block_end - block_start + 1;
+        snprintf(blk, sizeof(blk), " BLK:%zu", block_size);
+        size_t len = strlen(status);
+        size_t blk_len = strlen(blk);
+        if (len + blk_len <= width && len + blk_len < sizeof(status))
+            memcpy(status + len, blk, blk_len + 1);
+    }
+    if (global_cfg.insert_mode) {
+        size_t len = strlen(status);
+        if (len + 4 <= width && len + 4 < sizeof(status))
+            memcpy(status + len, " INS", 5);
+    }
+    if (global_cfg.mode == TEXT_MODE && global_cfg.text_col_offset) {
+        char col_buf[32];
+        snprintf(col_buf, sizeof(col_buf), " COL:%zu", global_cfg.text_col_offset);
+        size_t len = strlen(status);
+        size_t col_len = strlen(col_buf);
+        if (len + col_len <= width && len + col_len < sizeof(status))
+            memcpy(status + len, col_buf, col_len + 1);
+    }
+    if (global_cfg.xlat_table) {
+        char xlat_buf[32];
+        snprintf(xlat_buf, sizeof(xlat_buf), " XLT:%s", xlat_current_name());
+        size_t len = strlen(status);
+        size_t xlat_len = strlen(xlat_buf);
+        if (len + xlat_len <= width && len + xlat_len < sizeof(status))
+            memcpy(status + len, xlat_buf, xlat_len + 1);
+    }
+    if (global_cfg.is_block_device) {
+        size_t len = strlen(status);
+        if (len + 4 <= width && len + 4 < sizeof(status))
+            memcpy(status + len, " DEV", 5);
+    }
     size_t status_len = strlen(status);
+    char macro_ind = macros_status_indicator();
+    if (macro_ind && status_len + 4 + 4 <= width &&
+        status_len + 4 < sizeof(status)) {
+        memmove(status + 4, status, status_len + 1);
+        status[0] = '[';
+        status[1] = macro_ind;
+        status[2] = ']';
+        status[3] = ' ';
+        status_len += 4;
+    }
+    char bmarks[BOOKMARK_COUNT + 1];
+    bookmarks_format(bmarks, sizeof(bmarks));
+    if (status_len + BOOKMARK_COUNT + 1 + 10 <= width &&
+        status_len + BOOKMARK_COUNT + 1 < sizeof(status)) {
+        memmove(status + BOOKMARK_COUNT + 1, status, status_len + 1);
+        memcpy(status, bmarks, BOOKMARK_COUNT);
+        status[BOOKMARK_COUNT] = ' ';
+        status_len += BOOKMARK_COUNT + 1;
+    }
+
+    /* Enriched status bar fields when terminal width permits, preserving at
+       least 16 columns for filename and spacing. */
+    const size_t filename_reserve = 16;
+    {
+        char pct_buf[16];
+        unsigned int pct = status_file_percentage(global_cfg.cur_byte, global_cfg.num_bytes);
+        snprintf(pct_buf, sizeof(pct_buf), " %u%%", pct);
+        size_t add_len = strlen(pct_buf);
+        if (status_len + add_len + filename_reserve <= width &&
+            status_len + add_len < sizeof(status)) {
+            memcpy(status + status_len, pct_buf, add_len + 1);
+            status_len += add_len;
+        }
+    }
+    {
+        char file_state = global_cfg.editing
+            ? (hex_edit_dirty_count() ? 'U' : 'W') : 'R';
+        char dir_flag = global_cfg.search_backward ? '<' : '>';
+        char scope_flag = global_cfg.search_block_only ? 'B' : 'F';
+        char flags_buf[16];
+        snprintf(flags_buf, sizeof(flags_buf), " [%c %c%c]",
+                 file_state, dir_flag, scope_flag);
+        size_t add_len = strlen(flags_buf);
+        if (status_len + add_len + filename_reserve <= width &&
+            status_len + add_len < sizeof(status)) {
+            memcpy(status + status_len, flags_buf, add_len + 1);
+            status_len += add_len;
+        }
+    }
+    const char *badge = status_container_badge();
+    if (badge) {
+        char badge_buf[24];
+        snprintf(badge_buf, sizeof(badge_buf), " [%s]", badge);
+        size_t add_len = strlen(badge_buf);
+        if (status_len + add_len + filename_reserve <= width &&
+            status_len + add_len < sizeof(status)) {
+            memcpy(status + status_len, badge_buf, add_len + 1);
+            status_len += add_len;
+        }
+    }
     if (status_len > width)
         status_len = width;
 
@@ -333,34 +630,96 @@ void editor_draw_message_bar(append_buffer *ab) {
     if (global_cfg.edit_exit_prompt) {
         message = global_cfg.screencols < 40 ? "s save d discard Esc stay"
             : "s save | d discard | Esc continue editing";
+    } else if (global_cfg.help_viewer && expired) {
+        message = help_message();
     } else if (global_cfg.goto_prompt && expired) {
-        message = "Enter go | Esc cancel";
+        message = global_cfg.screencols < 48 ? "Enter go | Up/PgDn hist | Esc cancel"
+            : "Enter go | Up/Down/PgDn history | Esc cancel";
+    } else if (global_cfg.rebase_prompt && expired) {
+        message = global_cfg.screencols < 48 ? "Enter apply | ^F5 *0 | Esc cancel"
+            : "Enter apply | Ctrl-F5 *0 at cursor | Esc cancel";
     } else if (global_cfg.search_prompt && expired) {
         message = search_prompt_message();
+    } else if (global_cfg.asm_prompt && expired) {
+        message = assembler_prompt_message();
+    } else if (global_cfg.calc_prompt && expired) {
+        message = calc_prompt_message();
+    } else if (global_cfg.block_ops_prompt && expired) {
+        message = block_ops_prompt_message();
     } else if (global_cfg.executable_browser && expired) {
         message = executable_browser_message();
+    } else if (global_cfg.strings_browser && expired) {
+        message = strings_browser_message();
+    } else if ((global_cfg.names_browser || global_cfg.names_prompt) && expired) {
+        message = names_message();
+    } else if (global_cfg.macro_manager && expired) {
+        message = macros_message();
+    } else if (global_cfg.plugin_menu && expired) {
+        message = plugin_menu_message();
+    } else if (global_cfg.device_write_prompt && expired) {
+        message = device_write_prompt_message();
+    } else if (global_cfg.device_menu && expired) {
+        message = device_menu_message();
+    } else if (global_cfg.refer_browser && expired) {
+        message = analysis_refer_message();
     } else if (global_cfg.architecture_menu) {
         message = global_cfg.screencols < 64 ? "Enter apply | Esc cancel"
             : "Up/Down j/k | PgUp/PgDn | Enter apply | Esc cancel | Ctrl-Q quit";
+    } else if (global_cfg.color_picker && expired) {
+        message = color_picker_message();
     } else if (expired) {
         if (global_cfg.editing) {
-            message = global_cfg.screencols < 40 ? "F9 save Tab Esc exit"
-                : "F9 save | Tab HEX/ASCII | F5 goto | F7 find | Esc/F10 exit | ^Q quit";
+            if (global_cfg.edit_from_disasm || global_cfg.mode == DISASSEMBLER_MODE) {
+                message = global_cfg.screencols < 40 ? "F9 save Tab asm Esc exit"
+                    : "F9 save | Tab assemble | F5 goto | F7 find | Esc/F10 exit | ^Q quit";
+            } else {
+                message = global_cfg.screencols < 40 ? "F9 save Tab Esc exit"
+                    : "F9 save | Tab HEX/ASCII | F5 goto | F7 find | Esc/F10 exit | ^Q quit";
+            }
         } else if (global_cfg.screencols < 40) {
             message = "^Q quit m F3 edit g goto s find";
         } else if (global_cfg.screencols < 72) {
             message = "^Q quit | m mode | F3 edit | g goto | s find | a arch";
-        } else {
+        } else if (global_cfg.screencols < 90) {
             message = "^Q quit | m mode | F3 edit | F5/g goto | F7/s find n/N next"
                 " | F8/b imports | a arch | e entry";
+        } else {
+            message = "F1 help | ^Q quit | m mode | F3 edit | F5/g goto | F7/s find"
+                " | F8/b exe | a arch | e entry";
         }
     }
     append_clipped(ab, message, strlen(message), global_cfg.screencols, 1);
 }
 
+/* Move the first row as little as needed to show the cursor. */
+static void scroll_varying_rows(void) {
+    size_t rows = global_cfg.screenrows;
+    size_t cursor = text_row_start(global_cfg.cur_byte);
+    size_t top = text_row_start(global_cfg.rowoff);
+    size_t row = top, distance = 0;
+    while (row < cursor && distance < 2 * rows) {
+        text_next_row(row, &row);
+        distance++;
+    }
+    if (row < cursor || cursor < top) {
+        /* Far away: put the cursor in the last row going down, or the first going up. */
+        top = cursor;
+        for (size_t y = 1; row < cursor && y < rows && top; ++y)
+            top = text_row_start(top - 1);
+    } else {
+        for (; distance >= rows; --distance)
+            text_next_row(top, &top);
+    }
+    global_cfg.rowoff = top;
+}
+
 void editor_scroll(void) {
     if (!global_cfg.screenrows || !global_cfg.cur_screencols)
         return;
+    if (global_cfg.mode == TEXT_MODE && text_rows_vary()) {
+        scroll_varying_rows();
+        return;
+    }
     if (global_cfg.cy < global_cfg.rowoff)
         global_cfg.rowoff = global_cfg.cy;
     if (global_cfg.cy - global_cfg.rowoff >= global_cfg.screenrows)
@@ -418,14 +777,40 @@ void editor_draw_screen(append_buffer *ab) {
     }
     file_refresh();
     int edit_view_valid = 1;
-    if (global_cfg.goto_prompt || global_cfg.edit_exit_prompt) {
+    if (global_cfg.edit_exit_prompt) {
+        draw_edit_prompt(ab);
+    } else if (global_cfg.help_viewer) {
+        help_draw(ab);
+    } else if (global_cfg.goto_prompt || global_cfg.rebase_prompt) {
         draw_edit_prompt(ab);
     } else if (global_cfg.search_prompt) {
         search_draw_prompt(ab);
+    } else if (global_cfg.asm_prompt) {
+        assembler_draw_prompt(ab);
+    } else if (global_cfg.calc_prompt) {
+        calc_draw_prompt(ab);
+    } else if (global_cfg.block_ops_prompt) {
+        block_ops_draw_prompt(ab);
     } else if (global_cfg.executable_browser) {
         executable_browser_draw(ab);
+    } else if (global_cfg.strings_browser) {
+        strings_browser_draw(ab);
+    } else if (global_cfg.names_browser || global_cfg.names_prompt) {
+        names_draw(ab);
+    } else if (global_cfg.macro_manager) {
+        macros_draw(ab);
+    } else if (global_cfg.plugin_menu) {
+        plugin_menu_draw(ab);
+    } else if (global_cfg.device_write_prompt) {
+        device_write_prompt_draw(ab);
+    } else if (global_cfg.device_menu) {
+        device_menu_draw(ab);
+    } else if (global_cfg.refer_browser) {
+        analysis_refer_draw(ab);
     } else if (global_cfg.architecture_menu) {
         draw_architecture_menu(ab);
+    } else if (global_cfg.color_picker) {
+        color_picker_draw(ab);
     } else if (global_cfg.editing && !(edit_view_valid = hex_edit_check_file())) {
         /* Pending edits no longer match the file; show the error and the exit
            controls instead of mixing the two. */
@@ -444,34 +829,68 @@ void editor_draw_screen(append_buffer *ab) {
     }
     editor_draw_status_bar(ab);
     editor_draw_message_bar(ab);
-    if (!global_cfg.edit_exit_prompt && (global_cfg.goto_prompt || global_cfg.search_prompt ||
-        (global_cfg.executable_browser && global_cfg.executable_prompt))) {
-        size_t length = global_cfg.goto_prompt ? global_cfg.goto_length
-            : global_cfg.search_prompt ? global_cfg.search_input_length : global_cfg.executable_input_length;
+    if (global_cfg.help_viewer && !global_cfg.edit_exit_prompt) {
+        append_position(ab, 1, 1);
+    } else if (!global_cfg.edit_exit_prompt && (global_cfg.goto_prompt || global_cfg.rebase_prompt ||
+        global_cfg.search_prompt || global_cfg.asm_prompt || global_cfg.calc_prompt ||
+        global_cfg.block_ops_prompt ||
+        global_cfg.names_prompt ||
+        (global_cfg.macro_manager && global_cfg.macro_prompt) ||
+        (global_cfg.executable_browser && global_cfg.executable_prompt) ||
+        (global_cfg.strings_browser && global_cfg.strings_prompt))) {
+        size_t length = (global_cfg.goto_prompt || global_cfg.rebase_prompt)
+            ? global_cfg.goto_length
+            : global_cfg.search_prompt ? global_cfg.search_input_length
+            : global_cfg.asm_prompt ? global_cfg.asm_input_length
+            : global_cfg.calc_prompt ? global_cfg.calc_input_length
+            : global_cfg.block_ops_prompt ? global_cfg.block_ops_input_length
+            : global_cfg.names_prompt
+                ? (global_cfg.names_prompt == 3 ? global_cfg.names_filter_length
+                                                : global_cfg.names_input_length)
+            : (global_cfg.macro_manager && global_cfg.macro_prompt) ? global_cfg.macro_input_length
+            : global_cfg.strings_browser ? global_cfg.strings_filter_length
+            : global_cfg.executable_input_length;
         size_t column = length + 3;
         if (column > global_cfg.screencols) column = global_cfg.screencols;
         append_position(ab, 2, column);
         append_to_buffer(ab, "\x1b[?25h", 6);
-    } else if (global_cfg.executable_browser && !global_cfg.edit_exit_prompt) {
+    } else if ((global_cfg.executable_browser || global_cfg.strings_browser ||
+                global_cfg.names_browser || global_cfg.macro_manager ||
+                global_cfg.plugin_menu || global_cfg.device_menu ||
+                global_cfg.device_write_prompt || global_cfg.refer_browser) &&
+               !global_cfg.edit_exit_prompt) {
         append_position(ab, 1, 1);
-    } else if (global_cfg.editing && edit_view_valid && !global_cfg.edit_exit_prompt &&
+    } else if (global_cfg.editing && global_cfg.mode == HEX_MODE &&
+               edit_view_valid && !global_cfg.edit_exit_prompt &&
                global_cfg.cur_byte < global_cfg.num_bytes) {
         size_t col = global_cfg.edit_ascii
             ? editor_offset_width() + 5 + 3 * global_cfg.cur_screencols + global_cfg.cx
             : editor_offset_width() + 3 + 3 * global_cfg.cx + (size_t)global_cfg.edit_nibble;
         append_position(ab, global_cfg.cy - global_cfg.rowoff + 1, col);
         append_to_buffer(ab, "\x1b[?25h", 6);
-    } else if (!global_cfg.architecture_menu && !global_cfg.edit_exit_prompt &&
+    } else if (!global_cfg.architecture_menu && !global_cfg.color_picker &&
+        !global_cfg.edit_exit_prompt &&
         global_cfg.mode == TEXT_MODE &&
         global_cfg.screenrows && global_cfg.screencols) {
+        size_t start = text_row_start(global_cfg.cur_byte);
         size_t cursor_row = global_cfg.cy - global_cfg.rowoff;
-        size_t cursor_col = global_cfg.cx;
+        size_t cursor_col = text_column(start, global_cfg.cur_byte);
+        if (text_rows_vary()) {
+            cursor_row = 0;
+            for (size_t row = global_cfg.rowoff; row < start; ++cursor_row)
+                text_next_row(row, &row);
+            /* A line ending after a full row has no column of its own. */
+            if (!text_rows_scroll() && cursor_col >= global_cfg.screencols)
+                cursor_col = global_cfg.screencols - 1;
+        }
         if (cursor_row >= global_cfg.screenrows)
             cursor_row = global_cfg.screenrows - 1;
-        if (cursor_col >= global_cfg.screencols)
-            cursor_col = global_cfg.screencols - 1;
-        append_position(ab, cursor_row + 1, cursor_col + 1);
-        append_to_buffer(ab, "\x1b[?25h", 6);
+        /* Leave the cursor hidden while its column is scrolled out of view. */
+        if (cursor_col >= global_cfg.text_col_offset &&
+            cursor_col - global_cfg.text_col_offset < global_cfg.screencols) {
+            append_position(ab, cursor_row + 1, cursor_col - global_cfg.text_col_offset + 1);
+            append_to_buffer(ab, "\x1b[?25h", 6);
+        }
     } else {
         append_position(ab, 1, 1);
     }

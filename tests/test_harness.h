@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 static int _tests_run    = 0;
 static int _tests_passed = 0;
@@ -75,6 +76,12 @@ static int _tests_failed = 0;
         printf("\n");                                                        \
         return _tests_failed ? EXIT_FAILURE : EXIT_SUCCESS;                  \
     } while (0)
+
+/* Temporary files carry the process ID, so that two builds can run their tests
+   at the same time. Declare with TEST_PATH, then call test_path() in main. */
+#define TEST_PATH(name) static char name[96]
+#define test_path(name, file)                                                \
+    snprintf((name), sizeof(name), "/tmp/lhiew-test-%ld-%s", (long)getpid(), (file))
 
 /* Zero out global_cfg for a clean test */
 #define RESET_GLOBAL_CFG()                                                   \

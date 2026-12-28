@@ -570,6 +570,81 @@ static void test_preview_stages_without_backup_and_never_saves(void) {
     ASSERT_EQ(disk_byte(1), 9);
 }
 
+/* Undo, redo and overlapping patches must agree with a plain copy of the bytes. */
+static void test_random_patches_undo_and_redo_match_a_model(void) {
+    enum { SIZE = 512, STEPS = 40 };
+    static uint8_t states[STEPS + 1][SIZE];
+    uint32_t seed = 12345;
+    for (size_t round = 0; round < 20; ++round) {
+        for (size_t i = 0; i < SIZE; ++i)
+            states[0][i] = (uint8_t)(i & 3);
+        ASSERT(open_bytes(states[0], SIZE));
+        ASSERT(hex_edit_begin());
+        size_t steps = 0;
+        for (size_t step = 0; step < STEPS; ++step) {
+            uint8_t bytes[3][SIZE];
+            hexPatch patches[3];
+            memcpy(states[steps + 1], states[steps], SIZE);
+            for (size_t p = 0; p < 3; ++p) {
+                seed = seed * 1103515245u + 12345u;
+                size_t offset = (seed >> 8) % SIZE, length = (seed >> 20) % 100;
+                if (length > SIZE - offset)
+                    length = SIZE - offset;
+                for (size_t i = 0; i < length; ++i) {
+                    seed = seed * 1103515245u + 12345u;
+                    /* Few values, so that many bytes return to the saved ones. */
+                    bytes[p][i] = (uint8_t)(seed >> 16 & 3);
+                }
+                patches[p] = (hexPatch){offset, bytes[p], length};
+                memcpy(states[steps + 1] + offset, bytes[p], length);
+            }
+            ASSERT(hex_edit_patch(patches, 3));
+            ASSERT(view_holds(states[steps + 1], SIZE));
+            if (memcmp(states[steps + 1], states[steps], SIZE))
+                steps++;
+            size_t changed = 0;
+            for (size_t i = 0; i < SIZE; ++i)
+                changed += states[steps][i] != states[0][i];
+            ASSERT_EQ(hex_edit_dirty_count(), changed);
+        }
+        for (size_t i = steps; i--;) {
+            ASSERT(hex_edit_undo());
+            ASSERT(view_holds(states[i], SIZE));
+        }
+        ASSERT_EQ(hex_edit_dirty_count(), 0u);
+        for (size_t i = 1; i <= steps; ++i) {
+            ASSERT(hex_edit_redo());
+            ASSERT(view_holds(states[i], SIZE));
+        }
+    }
+}
+
+static void test_edit_group_is_one_step_and_can_be_taken_back(void) {
+    const uint8_t bytes[] = {1, 2, 3, 4}, staged[] = {1, 9, 3, 4};
+    ASSERT(open_bytes(bytes, sizeof(bytes)));
+    ASSERT(hex_edit_begin());
+    ASSERT(hex_edit_set_byte(1, 9));
+    global_cfg.cur_byte = 2;
+
+    hex_edit_group_begin();
+    ASSERT(hex_edit_set_byte(0, 7));
+    ASSERT(hex_edit_set_byte(1, 8));
+    ASSERT(hex_edit_set_byte(0, 6));
+    ASSERT(hex_edit_group_end(0));
+    ASSERT(view_holds(staged, sizeof(staged)));
+    ASSERT_EQ(global_cfg.cur_byte, 2u);
+    ASSERT(!hex_edit_redo());
+
+    hex_edit_group_begin();
+    ASSERT(hex_edit_set_byte(0, 7));
+    ASSERT(hex_edit_set_byte(3, 8));
+    ASSERT(hex_edit_group_end(1));
+    ASSERT(hex_edit_undo());
+    ASSERT(view_holds(staged, sizeof(staged)));
+    ASSERT(hex_edit_undo());
+    ASSERT(view_holds(bytes, sizeof(bytes)));
+}
+
 int main(void) {
     printf("test_hex_edit:\n");
     RUN_TEST(test_private_edits_save_only_changed_bytes);
@@ -595,6 +670,8 @@ int main(void) {
     RUN_TEST(test_reedit_after_failed_sync_preserves_original_until_retry);
     RUN_TEST(test_failed_patch_growth_preserves_pending_edits);
     RUN_TEST(test_preview_stages_without_backup_and_never_saves);
+    RUN_TEST(test_random_patches_undo_and_redo_match_a_model);
+    RUN_TEST(test_edit_group_is_one_step_and_can_be_taken_back);
     cleanup();
     TEST_REPORT();
 }

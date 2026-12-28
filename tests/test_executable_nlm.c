@@ -251,6 +251,47 @@ static void test_nlm_percent_signs_are_literal_names(void) {
     executable_free(&info);
 }
 
+static void test_nlm_v3_and_module_subtypes(void) {
+    const struct {
+        uint32_t version;
+        uint32_t module_type;
+        const char *name;
+        const char *format;
+        const char *version_tag;
+    } cases[] = {
+        {3, 0, "UTIL.NLM", "NLM", "NLM v3 i386"},
+        {4, 1, "DRV.NLM", "LAN", "LAN v4 i386"},
+        {4, 2, "DRV.NLM", "DSK", "DSK v4 i386"},
+        {3, 3, "DRV.NLM", "NAM", "NAM v3 i386"},
+        {4, 14, "DRV.NLM", "HAM", "HAM v4 i386"},
+        {4, 15, "DRV.NLM", "CDM", "CDM v4 i386"},
+        {4, 5, "DRV.NLM", "MSL", "MSL v4 i386"},
+        {4, 0, "IDE.DSK", "DSK", "DSK v4 i386"},
+        {3, 0, "NE2000.LAN", "LAN", "LAN v3 i386"},
+        {4, 0, "LONG.NAM", "NAM", "NAM v4 i386"},
+        {4, 0, "AHA.HAM", "HAM", "HAM v4 i386"},
+        {4, 0, "DISK.CDM", "CDM", "CDM v4 i386"},
+        {4, 0, "SFT3.MSL", "MSL", "MSL v4 i386"},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        uint8_t data[512];
+        make_nlm(data);
+        put32(data + 24, cases[i].version);
+        memset(data + 28, 0, 14);
+        size_t len = strlen(cases[i].name);
+        data[28] = (uint8_t)len;
+        memcpy(data + 29, cases[i].name, len);
+        put32(data + 122, cases[i].module_type);
+        executableInfo info = {0};
+        executable_parse(memory_source(data, sizeof(data)), &info);
+        ASSERT_EQ(info.status, EXE_OK);
+        ASSERT_STR_EQ(info.format, cases[i].format);
+        ASSERT(strstr(info.rows[0].label, cases[i].version_tag) != NULL);
+        ASSERT(strstr(info.rows[0].label, cases[i].name) != NULL);
+        executable_free(&info);
+    }
+}
+
 int main(void) {
     RUN_TEST(test_nlm_navigation_and_imports);
     RUN_TEST(test_nlm_equal_length_renaming_preserves_references);
@@ -261,5 +302,6 @@ int main(void) {
     RUN_TEST(test_nlm_reference_inspection_limit);
     RUN_TEST(test_nlm_maximum_header_strings_and_every_truncation);
     RUN_TEST(test_nlm_percent_signs_are_literal_names);
+    RUN_TEST(test_nlm_v3_and_module_subtypes);
     TEST_REPORT();
 }

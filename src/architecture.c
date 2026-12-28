@@ -2,6 +2,7 @@
 #include "lhiew/architecture.h"
 #include "lhiew/archive.h"
 #include "lhiew/editor.h"
+#include "lhiew/executable.h"
 #include "lhiew/file_buffer.h"
 #include "lhiew/render.h"
 
@@ -49,6 +50,7 @@ static const architectureProfile profiles[] = {
 static binaryInfo detected;
 static const FILE *detected_file;
 static size_t detected_size;
+static int detected_prefer_mz;
 
 size_t architecture_profile_count(void) {
     return sizeof(profiles) / sizeof(profiles[0]);
@@ -74,13 +76,15 @@ int architecture_find(const char *id, size_t *index) {
 
 const binaryInfo *architecture_binary_info(void) {
     return global_cfg.binary_detected && detected_file == global_cfg.fp &&
-           detected_size == global_cfg.num_bytes ? &detected : NULL;
+           detected_size == global_cfg.num_bytes &&
+           detected_prefer_mz == global_cfg.prefer_mz_header ? &detected : NULL;
 }
 
 static void apply_spec(architectureSpec spec) {
     global_cfg.architecture = spec.id;
     global_cfg.disassembler_mode = spec.x86_mode;
     global_cfg.big_endian = spec.big_endian;
+    global_cfg.disasm_sync_active = 0;
     if (global_cfg.disassembler_buffer) {
         memset(global_cfg.disassembler_buffer, 0,
                global_cfg.screenrows * sizeof(disassemblerRow));
@@ -89,9 +93,18 @@ static void apply_spec(architectureSpec spec) {
 
 void architecture_detect_file(void) {
     byteSource file = file_source();
-    binary_detect(&file, &detected);
+    if (global_cfg.macho_slice_selected) {
+        if (!binary_detect_slice(&file, global_cfg.macho_slice, &detected)) {
+            global_cfg.macho_slice_selected = 0;
+            global_cfg.macho_slice = 0;
+            binary_detect(&file, &detected);
+        }
+    } else {
+        binary_detect(&file, &detected);
+    }
     detected_file = global_cfg.fp;
     detected_size = global_cfg.num_bytes;
+    detected_prefer_mz = global_cfg.prefer_mz_header;
     global_cfg.binary_detected = 1;
     global_cfg.architecture_manual = 0;
     global_cfg.architecture_menu = 0;
@@ -106,6 +119,39 @@ void architecture_detect_file(void) {
         architectureSpec unknown = {ARCH_UNKNOWN, MODE_LONG_COMPAT_32, 0};
         apply_spec(unknown);
     }
+}
+
+int architecture_select_slice(size_t index) {
+    byteSource file = file_source();
+    binaryInfo next;
+    if (!binary_detect_slice(&file, index, &next)) {
+        if (next.slice_count > 0 && index >= next.slice_count)
+            editor_set_status_message("Slice %zu out of range (0..%zu)",
+                                      index, next.slice_count - 1);
+        else if (next.format == BINARY_FORMAT_MACHO_FAT || next.format == BINARY_FORMAT_MACHO)
+            editor_set_status_message("Malformed universal Mach-O slice %zu", index);
+        else
+            editor_set_status_message("Not a universal Mach-O binary");
+        return 0;
+    }
+    detected = next;
+    detected_file = global_cfg.fp;
+    detected_size = global_cfg.num_bytes;
+    global_cfg.binary_detected = 1;
+    global_cfg.macho_slice = index;
+    global_cfg.macho_slice_selected = 1;
+    global_cfg.architecture_manual = 0;
+    global_cfg.architecture_menu = 0;
+    global_cfg.architecture_choice = 0;
+    if (detected.status == BINARY_DETECTED) {
+        apply_spec(detected.architecture);
+    } else {
+        architectureSpec unknown = {ARCH_UNKNOWN, MODE_LONG_COMPAT_32, 0};
+        apply_spec(unknown);
+    }
+    editor_set_status_message("Slice %zu/%zu: %s",
+                              index, detected.slice_count, architecture_current_name());
+    return 1;
 }
 
 static size_t matching_profile(void) {
@@ -128,6 +174,17 @@ const architectureProfile *architecture_active_profile(void) {
     return index ? &profiles[index] : NULL;
 }
 
+const char *architecture_spec_id(architectureSpec spec) {
+    for (size_t index = 1; index < architecture_profile_count(); ++index) {
+        const architectureSpec *p = &profiles[index].spec;
+        if (p->id == spec.id &&
+            p->big_endian == spec.big_endian &&
+            (p->id != ARCH_X86 || p->x86_mode == spec.x86_mode))
+            return profiles[index].id;
+    }
+    return "unsupported";
+}
+
 const char *architecture_current_name(void) {
     const architectureProfile *profile = architecture_active_profile();
     return profile ? profile->name : "Unsupported";
@@ -139,11 +196,16 @@ const char *architecture_detection_label(void) {
         return "Raw (choose architecture)";
     if (info->status == BINARY_MALFORMED)
         return "Malformed header";
-    if (info->status == BINARY_UNSUPPORTED)
+    if (info->status == BINARY_UNSUPPORTED) {
+        if (info->format == BINARY_FORMAT_MACHO_FAT)
+            return binary_format_name(info->format);
         return "Unsupported header/CPU";
+    }
     if (info->status == BINARY_ARCHIVE)
         return info->archive;
-    return binary_format_name(info->format);
+    if (info->subtype && info->subtype[0])
+        return info->subtype;
+    return binary_info_format_label(info);
 }
 
 const char *architecture_selection_label(void) {
@@ -167,7 +229,7 @@ void architecture_select(size_t index) {
         return;
     if (!index) {
         /* Re-detect even if a raw file was previously forced to another CPU. */
-        global_cfg.disassembler_mode = MODE_LONG_COMPAT_32;
+        global_cfg.disassembler_mode = global_cfg.default_x86_mode;
         architecture_detect_file();
     } else {
         apply_spec(profile->spec);
@@ -175,6 +237,25 @@ void architecture_select(size_t index) {
     }
     editor_set_status_message("%s: %s (%s)", index ? "Manual" : "Auto",
                               architecture_current_name(), architecture_detection_label());
+}
+
+int architecture_toggle_mz_header(void) {
+    const binaryInfo *info = architecture_binary_info();
+    if (!info) {
+        architecture_detect_file();
+        info = architecture_binary_info();
+    }
+    if (!info || !info->is_dual_header) {
+        editor_set_status_message("Not a dual-header MZ executable");
+        return 0;
+    }
+    global_cfg.prefer_mz_header = !global_cfg.prefer_mz_header;
+    architecture_detect_file();
+    executable_fixups_refresh();
+    editor_set_status_message("Active header: %s (%s)",
+                              architecture_detection_label(),
+                              architecture_current_name());
+    return 1;
 }
 
 int architecture_jump_to_entry(void) {
@@ -192,6 +273,48 @@ int architecture_region(size_t offset, binaryRegion *region) {
     return info && (info->status == BINARY_DETECTED ||
                     (info->status == BINARY_UNSUPPORTED && global_cfg.architecture_manual)) &&
            binary_region_at(&file, info, offset, region);
+}
+
+int architecture_enum_regions(int (*visit)(const binaryRegion *region, void *ctx),
+                              void *ctx) {
+    const binaryInfo *info = architecture_binary_info();
+    byteSource file = file_source();
+    return info && (info->status == BINARY_DETECTED ||
+                    (info->status == BINARY_UNSUPPORTED && global_cfg.architecture_manual)) &&
+           binary_enum_regions(&file, info, visit, ctx);
+}
+
+int architecture_address_to_offset(uint64_t address, size_t *offset) {
+    if (!offset || !global_cfg.num_bytes)
+        return 0;
+    const binaryInfo *info = architecture_binary_info();
+    if (info && (info->status == BINARY_DETECTED ||
+                 (info->status == BINARY_UNSUPPORTED && global_cfg.architecture_manual))) {
+        byteSource file = file_source();
+        return binary_offset_for_address(&file, info, address, offset);
+    }
+    if (address >= global_cfg.num_bytes)
+        return 0;
+    *offset = (size_t)address;
+    return 1;
+}
+
+int architecture_is_object_file(void) {
+    const binaryInfo *info = architecture_binary_info();
+    return info && info->format == BINARY_FORMAT_ELF && !info->table_count;
+}
+
+int architecture_address_to_offset_near(uint64_t address, size_t from, size_t *offset) {
+    binaryRegion region;
+    if (offset && architecture_region(from, &region)) {
+        if (address >= region.address && address - region.address < region.size) {
+            *offset = region.offset + (size_t)(address - region.address);
+            return 1;
+        }
+        if (architecture_is_object_file())
+            return 0;
+    }
+    return architecture_address_to_offset(address, offset);
 }
 
 size_t architecture_alignment(void) {

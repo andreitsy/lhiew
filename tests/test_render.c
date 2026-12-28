@@ -2,13 +2,15 @@
 #include "test_harness.h"
 #include "lhiew/append_buffer.h"
 #include "lhiew/editor.h"
+#include "lhiew/executable.h"
 #include "lhiew/file_buffer.h"
 #include "lhiew/hex_edit.h"
 #include "lhiew/render.h"
 
 #include <unistd.h>
 
-static const char *TMP_FILE = "/tmp/lhiew_test_render.bin";
+TEST_PATH(TMP_FILE);
+TEST_PATH(TMP_BACKUP);
 
 static void teardown(void);
 
@@ -44,7 +46,7 @@ static void teardown(void) {
     free(global_cfg.filename);
     global_cfg.filename = NULL;
     unlink(TMP_FILE);
-    unlink("/tmp/lhiew_test_render.bin.backup");
+    unlink(TMP_BACKUP);
 }
 
 static char *plain_output(const append_buffer *ab) {
@@ -471,7 +473,7 @@ static void test_rows_highlight_only_the_given_cursor(void) {
     global_cfg.cur_screencols = 8;
     /* The view's own cursor must not leak into a row drawn without one. */
     global_cfg.cur_byte = 5;
-    const disassemblerRow instruction = {5, 7, 5, "nop"};
+    const disassemblerRow instruction = {.start_byte = 5, .end_byte = 7, .address = 5, .diss_str = "nop"};
     append_buffer ab = ABUF_INIT;
     draw_hex_at(&ab, 5, 3, NO_CURSOR);
     draw_instruction(&ab, &instruction, NO_CURSOR);
@@ -494,7 +496,247 @@ static void test_rows_highlight_only_the_given_cursor(void) {
     teardown();
 }
 
+static void test_offset_formatting_up_to_four_gib_unchanged(void) {
+    char buf[24];
+    RESET_GLOBAL_CFG();
+    global_cfg.num_bytes = 256;
+    global_cfg.screencols = 120;
+    ASSERT_EQ(editor_offset_width(), (size_t)8);
+    ASSERT_EQ(editor_format_offset(buf, sizeof(buf), 0x10, 0), (size_t)8);
+    ASSERT_STR_EQ(buf, "00000010");
+    ASSERT_EQ(editor_format_offset(buf, sizeof(buf), 0x10, 1), (size_t)8);
+    ASSERT_STR_EQ(buf, "00000010");
+
+    /* Exact 4 GiB - 1 boundary still uses 8-digit 32-bit offsets. */
+    global_cfg.num_bytes = (size_t)UINT32_MAX;
+    global_cfg.cur_byte = (size_t)UINT32_MAX;
+    global_cfg.screencols = 120;
+    ASSERT_EQ(editor_offset_width(), (size_t)8);
+    ASSERT_EQ(editor_format_offset(buf, sizeof(buf), (size_t)UINT32_MAX, 0), (size_t)8);
+    ASSERT_STR_EQ(buf, "ffffffff");
+    ASSERT_EQ(editor_format_offset(buf, sizeof(buf), (size_t)UINT32_MAX, 1), (size_t)8);
+    ASSERT_STR_EQ(buf, "ffffffff");
+
+    append_buffer ab = ABUF_INIT;
+    editor_draw_status_bar(&ab);
+    char *plain = plain_output(&ab);
+    ASSERT(strstr(plain, "4294967295:4294967295") != NULL);
+    ASSERT(strchr(plain, '\'') == NULL);
+    free(plain);
+    free_append_buffer(&ab);
+}
+
+static void test_offset_formatting_above_four_gib(void) {
+    if (SIZE_MAX <= UINT32_MAX) {
+        printf("  SKIP 64-bit offsets on 32-bit size_t\n");
+        return;
+    }
+    char buf[24];
+    const size_t large_offset = (size_t)(UINT64_C(0x100000000) + 0x70);
+    const size_t large_size = (size_t)(UINT64_C(0x100000000) + 0x80);
+
+    /* Create a sparse > 4 GiB file with a few bytes at large_offset. */
+    FILE *f = fopen(TMP_FILE, "wb");
+    ASSERT(f != NULL);
+    ASSERT_EQ(ftruncate(fileno(f), (off_t)large_size), 0);
+    ASSERT_EQ(fseeko(f, (off_t)large_offset, SEEK_SET), 0);
+    const uint8_t bytes[16] = {0x90, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47,
+                               0x48, 0x49, 0x4a, 0x4b, 0x4c, 0x4d, 0x4e, 0x4f};
+    ASSERT_EQ(fwrite(bytes, 1, sizeof(bytes), f), sizeof(bytes));
+    ASSERT_EQ(fclose(f), 0);
+
+    RESET_GLOBAL_CFG();
+    global_cfg.fp = fopen(TMP_FILE, "rb");
+    global_cfg.filename = strdup(TMP_FILE);
+    ASSERT(global_cfg.fp != NULL && global_cfg.filename != NULL);
+    ASSERT(reload_file_in_editor());
+    ASSERT_EQ(global_cfg.num_bytes, large_size);
+    global_cfg.cur_byte = large_offset;
+
+    /* Wide screen (> 89 cols): high'low32 in gutter AND status bar. */
+    global_cfg.mode = HEX_MODE;
+    editor_resize(8, 90);
+    ASSERT_EQ(editor_offset_width(), (size_t)10);
+    ASSERT_EQ(editor_format_offset(buf, sizeof(buf), large_offset, 0), (size_t)10);
+    ASSERT_STR_EQ(buf, "1'00000070");
+    ASSERT_EQ(editor_format_offset(buf, sizeof(buf), 0, 0), (size_t)10);
+    ASSERT_STR_EQ(buf, "0'00000000");
+
+    append_buffer ab = ABUF_INIT;
+    draw_hex_at(&ab, large_offset, 16, large_offset);
+    char *plain = plain_output(&ab);
+    ASSERT(strncmp(plain, "1'00000070  90 41 42", 20) == 0);
+    ASSERT_EQ(strlen(plain), editor_offset_width() + 5 + global_cfg.cur_screencols * 4);
+    ASSERT(strlen(plain) <= global_cfg.screencols);
+    free(plain);
+    free_append_buffer(&ab);
+
+    const disassemblerRow row = {
+        .start_byte = large_offset,
+        .end_byte = large_offset + 1,
+        .address = (uint64_t)large_offset,
+        .diss_str = "nop",
+    };
+    draw_instruction(&ab, &row, large_offset);
+    plain = plain_output(&ab);
+    ASSERT(strncmp(plain, "1'00000070  ", 12) == 0);
+    ASSERT(strstr(plain, "nop") != NULL);
+    free(plain);
+    free_append_buffer(&ab);
+
+    editor_draw_status_bar(&ab);
+    plain = plain_output(&ab);
+    ASSERT(strstr(plain, "1'00000070:1'00000080") != NULL);
+    free(plain);
+    free_append_buffer(&ab);
+
+    editor_draw_screen(&ab);
+    ASSERT(frame_fits(&ab, 8, 90));
+    free_append_buffer(&ab);
+
+    /* Narrow screen (<= 79 cols): low 32 bits in gutter, full high'low32 in status bar. */
+    editor_resize(8, 79);
+    ASSERT_EQ(editor_offset_width(), (size_t)8);
+    ASSERT_EQ(editor_format_offset(buf, sizeof(buf), large_offset, 0), (size_t)8);
+    ASSERT_STR_EQ(buf, "00000070");
+    ASSERT_EQ(editor_format_offset(buf, sizeof(buf), large_offset, 1), (size_t)10);
+    ASSERT_STR_EQ(buf, "1'00000070");
+
+    draw_hex_at(&ab, large_offset, 16, large_offset);
+    plain = plain_output(&ab);
+    ASSERT(strncmp(plain, "00000070  90 41 42", 18) == 0);
+    ASSERT(strchr(plain, '\'') == NULL);
+    ASSERT_EQ(strlen(plain), editor_offset_width() + 5 + global_cfg.cur_screencols * 4);
+    ASSERT(strlen(plain) <= global_cfg.screencols);
+    free(plain);
+    free_append_buffer(&ab);
+
+    draw_instruction(&ab, &row, large_offset);
+    plain = plain_output(&ab);
+    ASSERT(strncmp(plain, "00000070  ", 10) == 0);
+    ASSERT(strchr(plain, '\'') == NULL);
+    free(plain);
+    free_append_buffer(&ab);
+
+    editor_draw_status_bar(&ab);
+    plain = plain_output(&ab);
+    ASSERT(strstr(plain, "1'00000070:1'00000080") != NULL);
+    free(plain);
+    free_append_buffer(&ab);
+
+    editor_draw_screen(&ab);
+    ASSERT(frame_fits(&ab, 8, 79));
+    free_append_buffer(&ab);
+
+    /* Commands have no status bar and print the offset in full. */
+    global_cfg.full_offsets = 1;
+    ASSERT_EQ(editor_offset_width(), (size_t)10);
+    ASSERT_EQ(editor_format_offset(buf, sizeof(buf), large_offset, 0), (size_t)10);
+    global_cfg.full_offsets = 0;
+
+    /* Very narrow screen (24 cols): status bar falls back to @high'low32 and still fits. */
+    editor_resize(5, 24);
+    ASSERT_EQ(editor_offset_width(), (size_t)8);
+    editor_draw_status_bar(&ab);
+    plain = plain_output(&ab);
+    ASSERT(strstr(plain, "@1'00000070") != NULL);
+    free(plain);
+    free_append_buffer(&ab);
+
+    editor_draw_screen(&ab);
+    ASSERT(frame_fits(&ab, 5, 24));
+    free_append_buffer(&ab);
+
+    /* Hex mode column layout stays consistent across widths for > 4 GiB files. */
+    const size_t widths[] = {24, 40, 79, 80, 90, 100, 120};
+    for (size_t i = 0; i < sizeof(widths) / sizeof(widths[0]); ++i) {
+        editor_resize(8, widths[i]);
+        ASSERT_EQ(editor_offset_width(), widths[i] > 79 ? (size_t)10 : (size_t)8);
+        ASSERT(global_cfg.cur_screencols * 4 + editor_offset_width() + 5 <= widths[i]);
+        draw_hex_at(&ab, large_offset, global_cfg.cur_screencols, large_offset);
+        plain = plain_output(&ab);
+        ASSERT_EQ(strlen(plain), global_cfg.cur_screencols * 4 + editor_offset_width() + 5);
+        ASSERT(strlen(plain) <= widths[i]);
+        free(plain);
+        free_append_buffer(&ab);
+    }
+
+    /* Multi-digit upper 32-bit offsets pad cleanly to the file's upper width. */
+    global_cfg.num_bytes = (size_t)UINT64_C(0x123400000000);
+    global_cfg.screencols = 120;
+    ASSERT_EQ(editor_offset_width(), (size_t)13);
+    ASSERT_EQ(editor_format_offset(buf, sizeof(buf), (size_t)UINT64_C(0x5600000010), 0), (size_t)13);
+    ASSERT_STR_EQ(buf, "0056'00000010");
+    global_cfg.screencols = 79;
+    ASSERT_EQ(editor_offset_width(), (size_t)8);
+    ASSERT_EQ(editor_format_offset(buf, sizeof(buf), (size_t)UINT64_C(0x5600000010), 0), (size_t)8);
+    ASSERT_STR_EQ(buf, "00000010");
+    ASSERT_EQ(editor_format_offset(buf, sizeof(buf), (size_t)UINT64_C(0x5600000010), 1), (size_t)13);
+    ASSERT_STR_EQ(buf, "0056'00000010");
+
+    /* Full 64-bit SIZE_MAX width is 8 + 1 + 8 = 17 on wide screens. */
+    global_cfg.num_bytes = SIZE_MAX;
+    global_cfg.screencols = 120;
+    ASSERT_EQ(editor_offset_width(), (size_t)17);
+    ASSERT_EQ(editor_format_offset(buf, sizeof(buf), SIZE_MAX, 0), (size_t)17);
+    ASSERT_STR_EQ(buf, "ffffffff'ffffffff");
+
+    teardown();
+}
+
+static void test_fixup_highlighting_in_hex_and_disasm(void) {
+    uint8_t mz[512];
+    memset(mz, 0x90, sizeof(mz));
+    memcpy(mz, "MZ", 2);
+    mz[2] = 0; mz[3] = 0;      /* last page = 512 */
+    mz[4] = 1; mz[5] = 0;      /* 1 page */
+    mz[6] = 1; mz[7] = 0;      /* 1 relocation */
+    mz[8] = 4; mz[9] = 0;      /* 4 paragraphs = 0x40 header bytes */
+    mz[24] = 0x1c; mz[25] = 0; /* e_lfarlc = 0x1c */
+    mz[0x1c] = 0; mz[0x1d] = 0;/* off = 0 */
+    mz[0x1e] = 0; mz[0x1f] = 0;/* seg = 0 -> file offset 0x40..0x41 */
+
+    ASSERT(setup_file_data(mz, sizeof(mz)));
+    ASSERT(executable_is_fixup(0x40));
+    ASSERT(executable_is_fixup(0x41));
+    ASSERT(!executable_is_fixup(0x42));
+
+    global_cfg.mode = HEX_MODE;
+    editor_resize(8, 80);
+
+    /* With cursor != NO_CURSOR, relocated bytes 0x40..0x41 get ANSI fixup color. */
+    append_buffer ab = ABUF_INIT;
+    draw_hex_at(&ab, 0x40, 4, 0x43);
+    append_to_buffer(&ab, "", 1);
+    ASSERT(strstr(ab.buffer, "\x1b[33m90\x1b[m") != NULL);
+    ASSERT(strstr(ab.buffer, "\x1b[7m90\x1b[m") != NULL);
+    free_append_buffer(&ab);
+
+    /* With NO_CURSOR (CLI output), zero ANSI escapes are emitted. */
+    draw_hex_at(&ab, 0x40, 4, NO_CURSOR);
+    ASSERT(memchr(ab.buffer, '\x1b', ab.len) == NULL);
+    free_append_buffer(&ab);
+
+    /* Disassembly row overlapping fixup gets highlighted when cursor != NO_CURSOR. */
+    const disassemblerRow row = {
+        .start_byte = 0x40, .end_byte = 0x42, .address = 0x40, .diss_str = "mov $0x90, %ax"
+    };
+    draw_instruction(&ab, &row, 0x43);
+    append_to_buffer(&ab, "", 1);
+    ASSERT(strstr(ab.buffer, "\x1b[33mmov $0x90, %ax\x1b[m") != NULL);
+    free_append_buffer(&ab);
+
+    draw_instruction(&ab, &row, NO_CURSOR);
+    ASSERT(memchr(ab.buffer, '\x1b', ab.len) == NULL);
+    free_append_buffer(&ab);
+
+    executable_fixups_clear();
+    teardown();
+}
+
 int main(void) {
+    test_path(TMP_FILE, "render.bin");
+    test_path(TMP_BACKUP, "render.bin.backup");
     printf("test_render:\n");
     RUN_TEST(test_draw_row_text_printable);
     RUN_TEST(test_draw_row_text_control_chars);
@@ -512,5 +754,8 @@ int main(void) {
     RUN_TEST(test_edit_cursor_and_prompts_fit_after_resize);
     RUN_TEST(test_long_prompts_scroll_and_sanitize_input);
     RUN_TEST(test_rows_highlight_only_the_given_cursor);
+    RUN_TEST(test_offset_formatting_up_to_four_gib_unchanged);
+    RUN_TEST(test_offset_formatting_above_four_gib);
+    RUN_TEST(test_fixup_highlighting_in_hex_and_disasm);
     TEST_REPORT();
 }

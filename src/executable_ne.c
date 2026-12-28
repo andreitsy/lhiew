@@ -80,6 +80,38 @@ malformed:
     return exe_error(info, EXE_MALFORMED, "Invalid or overlapping NE segment/relocation spans");
 }
 
+/* Parse NE Resident / Non-Resident Name Table exports (length-prefixed name
+   followed by 16-bit ordinal; ordinal 0 is the module name/description). */
+static int ne_export_table(byteSource *file, size_t start, size_t end,
+                           const char *scope, executableInfo *info) {
+    if (start >= end || end > file->size) return 1;
+    size_t cursor = start;
+    size_t count = 0;
+    while (cursor < end && count < 65536) {
+        size_t len = source_byte(file, cursor);
+        if (!len) break;
+        if (!byte_span(end, cursor + 1, len + 2)) break;
+        char name[256];
+        if (!source_read(file, cursor + 1, name, len)) return 0;
+        if (memchr(name, 0, len)) break;
+        name[len] = '\0';
+        uint16_t ordinal = source_le16(file, cursor + 1 + len);
+        if (ordinal > 0) {
+            executableRow *row = exe_add(info, EXE_EXPORT, cursor, 1 + len + 2,
+                                         "%s (#%u %s)", name, ordinal, scope);
+            if (!row) return 0;
+            row->ordinal = ordinal;
+            row->has_ordinal = 1;
+            row->name_offset = cursor + 1;
+            row->name_length = len;
+            row->editable = 0;
+        }
+        cursor += 1 + len + 2;
+        count++;
+    }
+    return 1;
+}
+
 int exe_parse_ne(byteSource *file, size_t header, executableInfo *info) {
     snprintf(info->format, sizeof(info->format), "NE");
     uint8_t h[64];
@@ -208,6 +240,22 @@ int exe_parse_ne(byteSource *file, size_t header, executableInfo *info) {
             }
             row->editable = 1;
         }
+    }
+
+    size_t resident_names = read_le16(h + 38);
+    if (resident_names >= 64 && resident_names < remaining) {
+        size_t res_start = header + resident_names;
+        size_t res_end = file->size;
+        if (modules && module_table > res_start && module_table < res_end)
+            res_end = module_table;
+        if (!ne_export_table(file, res_start, res_end, "resident", info))
+            return 0;
+    }
+    size_t nonres_off = read_le32(h + 44);
+    size_t nonres_len = read_le16(h + 32);
+    if (nonres_off && nonres_len && byte_span(file->size, nonres_off, nonres_len)) {
+        if (!ne_export_table(file, nonres_off, nonres_off + nonres_len, "non-resident", info))
+            return 0;
     }
     return 1;
 }

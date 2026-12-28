@@ -115,9 +115,9 @@ not fully describe CPU variants; the displayed profile makes that choice visible
   stored here; decoding uses file offsets within separate code/data boundaries.
   Other NLM CPUs and versions are explicitly unsupported.
 
-The separate [executable browser](executable-imports.md) handles PE, NE, LE, LX
-and i386 NLM imports and header/region rows. Its format coverage does not imply
-automatic architecture detection or runtime address mapping for every format.
+The separate [executable browser](executable-imports.md) lists the imports, headers
+and other tables of these formats. Its coverage does not imply runtime address
+mapping for every format.
 
 When an entry is absent or cannot be mapped, the first file-backed executable
 region is used where available. This is a viewing starting point, not execution
@@ -129,26 +129,25 @@ Decoders receive the mapped runtime PC where known, otherwise the file offset.
 Their native assembly conventions
 are retained: x86/ARM/AArch64 show absolute branch destinations, while Capstone's
 RISC-V JAL text uses the relative displacement (for example, `jal 8`). That
-displacement is not a file offset. Runtime addresses are not a separate gutter
-column or a virtual-address navigation feature.
+displacement is not a file offset. The gutter shows file offsets; F5 and `--offset`
+also accept a runtime address, written as `.401000`.
 
 ## Explicit limits and follow-up work
 
-- **Universal Mach-O:** detect and validate the slice table, report unsupported;
-  a slice chooser and per-slice address/mode state remain future work.
-- **Mixed modes:** ARM/Thumb mapping symbols and interworking, MIPS16/microMIPS/R6,
-  and PE ARM64EC/ARM64X need further handling. Unsupported MIPS flags and PE
-  hybrid machine IDs are reported as unsupported. Choose ARM/Thumb manually
-  for a mixed-mode location in otherwise supported files.
+- **Universal Mach-O:** no slice is chosen automatically. Until one is selected in
+  the F8 browser or with `--slice N`, the file is reported as unsupported.
+- **Mixed modes:** ARM/Thumb mapping symbols and interworking and MIPS16/microMIPS/R6
+  need further handling. Unsupported MIPS flags are reported as unsupported. Choose
+  ARM/Thumb manually for a mixed-mode location in otherwise supported files. The F8
+  browser lists the ARM64, ARM64EC and x64 code ranges of hybrid PE files.
 - **Other ISAs:** Alpha, PA-RISC, Xtensa, ARC, LoongArch, AVR, MSP430, VAX,
   8051, Z80 and many DSP/GPU sets need additional backends/profiles and tests.
   No promise of universal instruction coverage is made.
 - **Virtual machines:** JVM bytecode, .NET IL, WebAssembly and EVM need their own
   container/method handling; their presence cannot be inferred from native
   machine type alone. Classic BPF is not the eBPF profile.
-- **Legacy containers:** NE/LE/LX imports and headers can be browsed, but their
-  architecture detection and decoder address mapping still require more work.
-  NLM browsing/detection is limited to the primary i386 v4 image. COFF objects,
+- **Legacy containers:** NE and LE/LX select 16- or 32-bit x86 and map segments and
+  objects. NetWare detection covers i386 modules of versions 3 and 4. COFF objects,
   firmware containers, packed code and encrypted images need separate parsing or
   extraction.
 - **Archives and compressed files:** `archive.c` recognizes common formats by
@@ -156,9 +155,8 @@ column or a virtual-address navigation feature.
   assembly shows bytes until one is chosen manually. Formats without a reliable
   signature (`.lzma`, tar from before POSIX, binary cpio) are treated as raw, and
   a self-extracting archive as the executable it is.
-- **Navigation and analysis:** the header/import browser covers PE/NE/LE/LX/NLM;
-  symbols/exports, ELF/Mach-O/TE browser panels, VA goto, relocation application,
-  branch following and user-forced re-sync remain absent.
+- **Navigation and analysis:** relocations are highlighted but not applied, and
+  branches through a pointer cannot be followed.
   Backward decoding of variable-length instructions remains heuristic when a
   known boundary lies outside the bounded lookback.
 

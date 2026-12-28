@@ -15,6 +15,7 @@ from test_terminal_resize import Viewer
 
 
 F3 = b"\x1bOR"
+F7 = b"\x1b[18~"
 F8 = b"\x1b[19~"
 F9 = b"\x1b[20~"
 UP = b"\x1b[A"
@@ -303,6 +304,35 @@ class ExecutableBrowserTests(unittest.TestCase):
             viewer.press(b"d")
             viewer.wait_for_exit()
             self.assertEqual(path.read_bytes(), fixture.data)
+
+    def test_f8_f7_wildcard_filter(self):
+        fixture = pe_fixture()
+        path = self.fixture_file(fixture, "filter")
+        with self.viewer(path) as viewer:
+            self.open_browser(viewer, fixture)
+            viewer.press(F7)
+            viewer.expect(lambda frame: "Filter wildcard" in frame.lines[0], "filter prompt via F7")
+            viewer.press(b"exit*\r")
+            frame = viewer.expect(
+                lambda frame: "matched 1/3: exit*" in frame.lines[0],
+                "matched count shown in title")
+            self.assertIn("ExitProcess", "\n".join(frame.lines))
+            self.assertNotIn("Module KERNEL32.dll", "\n".join(frame.lines))
+            # Negated filter via '/'
+            viewer.press(b"/" + CLEAR + b"!*.dll\r")
+            frame = viewer.expect(
+                lambda frame: "matched 2/3: !*.dll" in frame.lines[0],
+                "negated filter excludes .dll module row")
+            self.assertNotIn("Module KERNEL32.dll", "\n".join(frame.lines))
+            # Esc clears active filter without closing browser
+            viewer.press(ESC)
+            frame = self.browser(viewer, fixture.format)
+            self.assertNotIn("matched", frame.lines[0])
+            self.assertIn("Module KERNEL32.dll", "\n".join(frame.lines))
+            # Second Esc closes browser
+            viewer.press(ESC)
+            viewer.expect_mode("text", 0, len(fixture.data))
+            viewer.quit()
 
     def test_external_truncation_keeps_browser_until_quit(self):
         fixture = pe_fixture()

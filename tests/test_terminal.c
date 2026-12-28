@@ -172,6 +172,19 @@ static void test_interrupted_mode_change_retries_until_it_applies(void) {
     ASSERT_EQ(memcmp(output, "\x1b[m\x1b[?25h", 9), 0);
 }
 
+static void test_mouse_mode_is_disabled_on_exit_when_enabled(void) {
+    reset_tcsetattr(NULL, 0);
+    const writeResult restore[] = {{16, 0}, {9, 0}};
+    reset_writes(restore, 2);
+    global_cfg.fp = NULL;
+    global_cfg.mouse_enabled = 1;
+    disable_raw_mode();
+    ASSERT_EQ(tcsetattr_calls, (size_t)1);
+    ASSERT_EQ(output_length, (size_t)25);
+    ASSERT_EQ(memcmp(output, "\x1b[?1000l\x1b[?1006l\x1b[m\x1b[?25h", 25), 0);
+    global_cfg.mouse_enabled = 0;
+}
+
 int main(void) {
     printf("test_terminal:\n");
     RUN_TEST(test_empty_write_accepts_null_without_a_syscall);
@@ -181,5 +194,6 @@ int main(void) {
     RUN_TEST(test_write_errors_stop_and_preserve_errno);
     RUN_TEST(test_zero_write_fails_without_retrying);
     RUN_TEST(test_interrupted_mode_change_retries_until_it_applies);
+    RUN_TEST(test_mouse_mode_is_disabled_on_exit_when_enabled);
     TEST_REPORT();
 }
