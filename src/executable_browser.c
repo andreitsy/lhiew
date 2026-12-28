@@ -1,5 +1,6 @@
 #include "lhiew/types.h"
 #include "lhiew/executable_browser.h"
+#include "lhiew/architecture.h"
 #include "lhiew/executable.h"
 #include "lhiew/editor.h"
 #include "lhiew/file_buffer.h"
@@ -15,6 +16,7 @@
 #include <unistd.h>
 
 static executableInfo browser;
+static int browser_show_slices;
 
 static int file_ready(void) {
     if (!hex_edit_check_file()) return 0;
@@ -206,9 +208,19 @@ static void switch_tab(executableTab tab) {
     global_cfg.statusmsg[0] = '\0';
 }
 
+static int has_slice_rows(void) {
+    for (size_t i = 0; i < browser.count; ++i)
+        if (browser.rows[i].is_slice)
+            return 1;
+    return 0;
+}
+
 static void refresh(void) {
     byteSource file = file_source();
-    executable_parse(&file, &browser);
+    if (global_cfg.macho_slice_selected && !browser_show_slices)
+        executable_parse_slice(&file, global_cfg.macho_slice, &browser);
+    else
+        executable_parse(&file, &browser);
     size_t count = visible_count();
     if (global_cfg.executable_choice >= count)
         global_cfg.executable_choice = count ? count - 1 : 0;
@@ -216,17 +228,21 @@ static void refresh(void) {
 
 void executable_browser_open(void) {
     if (!file_ready()) return;
+    browser_show_slices = 0;
     global_cfg.executable_imports = EXE_TAB_IMPORTS;
     global_cfg.executable_choice = 0;
     global_cfg.executable_prompt = 0;
     global_cfg.executable_filter[0] = '\0';
     global_cfg.executable_filter_length = 0;
     refresh();
+    if (browser.status == EXE_OK && tab_row_count(EXE_TAB_IMPORTS) == 0 && has_slice_rows())
+        global_cfg.executable_imports = EXE_TAB_HEADERS;
     global_cfg.executable_browser = 1;
     global_cfg.statusmsg[0] = '\0';
 }
 
 void executable_browser_close(void) {
+    browser_show_slices = 0;
     global_cfg.executable_browser = 0;
     global_cfg.executable_prompt = 0;
     global_cfg.executable_filter[0] = '\0';
@@ -466,10 +482,43 @@ void executable_browser_keypress(int key) {
         case ALT_F4:
             switch_tab(EXE_TAB_EXCEPTIONS);
             return;
+        case 's':
+        case 'S': {
+            if (!file_ready()) return;
+            const executableRow *row = selected();
+            if (row && row->is_slice) {
+                if (architecture_select_slice(row->slice_index)) {
+                    browser_show_slices = 0;
+                    global_cfg.executable_imports = EXE_TAB_HEADERS;
+                    global_cfg.executable_choice = 0;
+                    refresh();
+                }
+                return;
+            }
+            if (global_cfg.macho_slice_selected && !browser_show_slices) {
+                browser_show_slices = 1;
+                global_cfg.executable_imports = EXE_TAB_HEADERS;
+                global_cfg.executable_choice = 0;
+                refresh();
+                editor_set_status_message("Universal Mach-O slices: Enter decode, s inspect");
+            }
+            return;
+        }
         case '\r':
         case '\n': {
             if (!file_ready()) return;
             const executableRow *row = selected();
+            if (row && row->is_slice) {
+                if (architecture_select_slice(row->slice_index)) {
+                    global_cfg.mode = DISASSEMBLER_MODE;
+                    if (!architecture_jump_to_entry()) {
+                        global_cfg.cur_byte = row->offset;
+                        switch_mode();
+                    }
+                    executable_browser_close();
+                }
+                return;
+            }
             if (row && row->offset < global_cfg.num_bytes) {
                 global_cfg.cur_byte = row->offset;
                 global_cfg.mode = HEX_MODE;
@@ -583,9 +632,16 @@ const char *executable_browser_message(void) {
     if (global_cfg.executable_prompt == 5) return "Enter extract | ^U clear | Esc cancel";
     if (global_cfg.executable_prompt) return "Enter stage | ^U clear | Esc cancel";
     if (browser.message[0]) return browser.message;
+    const executableRow *row = selected();
+    if (row && row->is_slice)
+        return global_cfg.screencols < 48 ? "Enter decode s inspect Esc back"
+            : "Enter decode slice | s inspect slice | F7 filter | Esc back";
     if (global_cfg.executable_filter_length)
         return global_cfg.screencols < 48 ? "F7 filter Esc clear filter"
             : "F7 or / filter | Tab view | Enter hex | Esc clear filter";
+    if (global_cfg.macho_slice_selected && !browser_show_slices)
+        return global_cfg.screencols < 48 ? "Tab view s slices Enter hex Esc"
+            : "Tab view | s slices | F7 filter | Enter hex | Esc back";
     if (current_tab() == EXE_TAB_RESOURCES)
         return global_cfg.screencols < 48 ? "Tab view F2 extract Enter hex Esc"
             : "Tab view | F2 extract | F7 filter | Enter hex | Esc back";

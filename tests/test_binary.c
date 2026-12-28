@@ -270,10 +270,17 @@ static void test_pe_sections_modes_and_bounds(void) {
     }
     size_t section = make_pe(data, 1, 0xa641); /* ARM64EC hybrid. */
     binary_detect(memory_source(data, sizeof(data)), &info);
-    ASSERT_EQ(info.status, BINARY_UNSUPPORTED);
+    ASSERT_EQ(info.status, BINARY_DETECTED);
+    ASSERT_EQ(info.architecture.id, ARCH_AARCH64);
+    ASSERT_EQ(info.hybrid_pe, BINARY_HYBRID_PE_ARM64EC);
+    ASSERT_STR_EQ(binary_info_format_label(&info), "PE (ARM64EC)");
     put32(data + section + 20, UINT32_MAX, 0);
     binary_detect(memory_source(data, sizeof(data)), &info);
     ASSERT_EQ(info.status, BINARY_MALFORMED);
+    make_pe(data, 1, 0x0200); /* IA64 remains unsupported. */
+    binary_detect(memory_source(data, sizeof(data)), &info);
+    ASSERT_EQ(info.status, BINARY_UNSUPPORTED);
+    ASSERT_EQ(info.architecture.id, ARCH_UNKNOWN);
     make_pe(data, 1, 0x8664);
     put64(data + 88 + 24, UINT64_MAX - 10, 0);
     binary_detect(memory_source(data, sizeof(data)), &info);
@@ -651,6 +658,270 @@ static void test_nlm_malformed_and_unsupported_headers(void) {
     ASSERT_EQ(info.status, BINARY_UNSUPPORTED);
 }
 
+static void test_macho_fat_slices_and_detection(void) {
+    /* 32-bit and 64-bit universal Mach-O (BE & LE) with x86-64 and ARM64 slices. */
+    for (int wide = 0; wide <= 1; ++wide) {
+        for (int be = 0; be <= 1; ++be) {
+            uint8_t fat[2048];
+            uint8_t x86_slice[512];
+            uint8_t arm_slice[512];
+            memset(fat, 0, sizeof(fat));
+            make_macho(x86_slice, 1, 0, 0x01000007u);
+            make_macho(arm_slice, 1, 0, 0x0100000cu);
+            /* Distinguish slice entries: x86_64 entryoff=260, arm64 entryoff=264. */
+            put64(arm_slice + 32 + 152 + 8, 264, 0);
+
+            put32(fat, wide ? 0xcafebabfu : 0xcafebabeu, be);
+            put32(fat + 4, 2, be);
+            size_t stride = wide ? 32 : 20;
+            /* Slice 0: x86-64 at 0x200 (align 9 -> 512) */
+            put32(fat + 8 + 0, 0x01000007u, be);
+            put32(fat + 8 + 4, 3, be);
+            if (wide) {
+                put64(fat + 8 + 8, 0x200, be);
+                put64(fat + 8 + 16, sizeof(x86_slice), be);
+                put32(fat + 8 + 24, 9, be);
+            } else {
+                put32(fat + 8 + 8, 0x200, be);
+                put32(fat + 8 + 12, (uint32_t)sizeof(x86_slice), be);
+                put32(fat + 8 + 16, 9, be);
+            }
+            /* Slice 1: ARM64 at 0x400 (align 9 -> 512) */
+            uint8_t *s1 = fat + 8 + stride;
+            put32(s1 + 0, 0x0100000cu, be);
+            put32(s1 + 4, 0, be);
+            if (wide) {
+                put64(s1 + 8, 0x400, be);
+                put64(s1 + 16, sizeof(arm_slice), be);
+                put32(s1 + 24, 9, be);
+            } else {
+                put32(s1 + 8, 0x400, be);
+                put32(s1 + 12, (uint32_t)sizeof(arm_slice), be);
+                put32(s1 + 16, 9, be);
+            }
+            memcpy(fat + 0x200, x86_slice, sizeof(x86_slice));
+            memcpy(fat + 0x400, arm_slice, sizeof(arm_slice));
+
+            /* Default binary_detect stays backwards-compatible. */
+            binaryInfo info;
+            binary_detect(memory_source(fat, sizeof(fat)), &info);
+            ASSERT_EQ(info.status, BINARY_UNSUPPORTED);
+            ASSERT_EQ(info.format, BINARY_FORMAT_MACHO_FAT);
+            ASSERT_EQ(info.architecture.id, ARCH_UNKNOWN);
+            ASSERT_EQ(info.slice_count, (size_t)2);
+            ASSERT(!info.has_entry);
+
+            /* Slice enumeration. */
+            binaryFatSlice slices[4];
+            size_t count = 0;
+            ASSERT(binary_macho_fat_slices(memory_source(fat, sizeof(fat)), slices, 4, &count));
+            ASSERT_EQ(count, (size_t)2);
+            ASSERT_EQ(slices[0].cpu_type, 0x01000007u);
+            ASSERT_EQ(slices[0].offset, (size_t)0x200);
+            ASSERT_EQ(slices[0].size, sizeof(x86_slice));
+            ASSERT_EQ(slices[0].arch.id, ARCH_X86);
+            ASSERT_EQ(slices[0].arch.x86_mode, MODE_LONG_COMPAT_64);
+            ASSERT_STR_EQ(slices[0].name, "x86-64");
+            ASSERT_EQ(slices[1].cpu_type, 0x0100000cu);
+            ASSERT_EQ(slices[1].offset, (size_t)0x400);
+            ASSERT_EQ(slices[1].size, sizeof(arm_slice));
+            ASSERT_EQ(slices[1].arch.id, ARCH_AARCH64);
+            ASSERT_STR_EQ(slices[1].name, "ARM64");
+
+            /* Slice 0 detection, rebased entry, region and VA mapping. */
+            ASSERT(binary_detect_slice(memory_source(fat, sizeof(fat)), 0, &info));
+            ASSERT_EQ(info.status, BINARY_DETECTED);
+            ASSERT_EQ(info.format, BINARY_FORMAT_MACHO);
+            ASSERT(info.has_slice);
+            ASSERT_EQ(info.slice_index, (size_t)0);
+            ASSERT_EQ(info.slice_offset, (size_t)0x200);
+            ASSERT_EQ(info.slice_size, sizeof(x86_slice));
+            ASSERT_EQ(info.architecture.id, ARCH_X86);
+            ASSERT_EQ(info.architecture.x86_mode, MODE_LONG_COMPAT_64);
+            ASSERT(info.has_entry);
+            ASSERT_EQ(info.entry_offset, (size_t)(0x200 + 260));
+            binaryRegion region;
+            ASSERT(binary_region_at(memory_source(fat, sizeof(fat)), &info, 0x200 + 260, &region));
+            ASSERT_EQ(region.offset, (size_t)(0x200 + 256));
+            ASSERT_EQ(region.size, (size_t)16);
+            ASSERT_EQ(region.address, UINT64_C(0x100000100));
+            ASSERT(!binary_region_at(memory_source(fat, sizeof(fat)), &info, 0x400 + 260, &region));
+            size_t mapped = 0;
+            ASSERT(binary_address_to_offset(memory_source(fat, sizeof(fat)), &info,
+                                            UINT64_C(0x100000104), &mapped));
+            ASSERT_EQ(mapped, (size_t)(0x200 + 260));
+
+            /* Slice 1 detection and rebasing. */
+            ASSERT(binary_detect_slice(memory_source(fat, sizeof(fat)), 1, &info));
+            ASSERT_EQ(info.status, BINARY_DETECTED);
+            ASSERT_EQ(info.architecture.id, ARCH_AARCH64);
+            ASSERT_EQ(info.entry_offset, (size_t)(0x400 + 264));
+            ASSERT(binary_address_to_offset(memory_source(fat, sizeof(fat)), &info,
+                                            UINT64_C(0x100000108), &mapped));
+            ASSERT_EQ(mapped, (size_t)(0x400 + 264));
+
+            /* Out-of-range slice index rejected. */
+            ASSERT(!binary_detect_slice(memory_source(fat, sizeof(fat)), 2, &info));
+            ASSERT_EQ(info.format, BINARY_FORMAT_MACHO_FAT);
+            ASSERT_EQ(info.status, BINARY_UNSUPPORTED);
+            ASSERT_EQ(info.slice_count, (size_t)2);
+            ASSERT(!binary_detect_slice(memory_source(fat, sizeof(fat)), SIZE_MAX, &info));
+        }
+    }
+
+    /* Java class files share 0xCAFEBABE: reject nfat_arch > 64 and invalid slice bounds. */
+    uint8_t java21[256];
+    memset(java21, 0, sizeof(java21));
+    put32(java21, 0xcafebabeu, 1);
+    put16(java21 + 4, 0, 1);  /* minor_version = 0 */
+    put16(java21 + 6, 65, 1); /* Java 21 major_version = 65 (> 64) */
+    size_t count = 99;
+    ASSERT(!binary_macho_fat_slices(memory_source(java21, sizeof(java21)), NULL, 0, &count));
+    ASSERT_EQ(count, (size_t)0);
+    binaryInfo info;
+    binary_detect(memory_source(java21, sizeof(java21)), &info);
+    ASSERT_EQ(info.status, BINARY_MALFORMED);
+    ASSERT(!binary_detect_slice(memory_source(java21, sizeof(java21)), 0, &info));
+
+    /* Java 8 class (major=52 <= 64) fails slice bounds validation. */
+    uint8_t java8[2048];
+    memset(java8, 0, sizeof(java8));
+    put32(java8, 0xcafebabeu, 1);
+    put16(java8 + 4, 0, 1);
+    put16(java8 + 6, 52, 1);
+    put16(java8 + 8, 12, 1); /* constant_pool_count */
+    ASSERT(!binary_macho_fat_slices(memory_source(java8, sizeof(java8)), NULL, 0, &count));
+    binary_detect(memory_source(java8, sizeof(java8)), &info);
+    ASSERT_EQ(info.status, BINARY_MALFORMED);
+
+    /* Slice overlapping fat header is rejected. */
+    uint8_t overlap[256];
+    memset(overlap, 0, sizeof(overlap));
+    put32(overlap, 0xcafebabeu, 1);
+    put32(overlap + 4, 1, 1);
+    put32(overlap + 8 + 8, 16, 1);  /* offset 16 < header end 28 */
+    put32(overlap + 8 + 12, 64, 1);
+    put32(overlap + 8 + 16, 4, 1);
+    ASSERT(!binary_macho_fat_slices(memory_source(overlap, sizeof(overlap)), NULL, 0, &count));
+}
+
+static size_t make_hybrid_pe64(uint8_t data[4096], uint16_t machine) {
+    memset(data, 0, 4096);
+    memcpy(data, "MZ", 2);
+    put32(data + 60, 0x80, 0);
+    memcpy(data + 0x80, "PE\0\0", 4);
+    put16(data + 0x84, machine, 0);
+    put16(data + 0x86, 1, 0);
+    size_t opt = 0x98;
+    size_t opt_size = 240; /* 112 fixed + 16 * 8 directories */
+    put16(data + 0x94, (uint16_t)opt_size, 0);
+    put16(data + opt, 0x20b, 0);
+    put32(data + opt + 16, 0x1000, 0);
+    put64(data + opt + 24, UINT64_C(0x140000000), 0);
+    put32(data + opt + 32, 0x1000, 0);
+    put32(data + opt + 60, 0x200, 0);
+    put32(data + opt + 108, 16, 0);
+    size_t sec = opt + opt_size;
+    memcpy(data + sec, ".text", 5);
+    put32(data + sec + 8, 0xe00, 0);
+    put32(data + sec + 12, 0x1000, 0);
+    put32(data + sec + 16, 0xe00, 0);
+    put32(data + sec + 20, 0x200, 0);
+    put32(data + sec + 36, 0x60000020u, 0);
+    return opt + 112; /* Data directories offset */
+}
+
+static void test_hybrid_pe_arm64ec_and_arm64x(void) {
+    uint8_t data[4096];
+    binaryInfo info;
+
+    /* 1. ARM64EC (0xA641) with Load Config + CHPE metadata + CodeMap. */
+    size_t dirs = make_hybrid_pe64(data, 0xa641);
+    /* Directory 10 (Load Config) at RVA 0x1200 (file 0x400), size 0x100. */
+    put32(data + dirs + 10 * 8, 0x1200, 0);
+    put32(data + dirs + 10 * 8 + 4, 0x100, 0);
+    put32(data + 0x400 + 0x00, 0x100, 0);                     /* Size */
+    put64(data + 0x400 + 0xc8, UINT64_C(0x140001400), 0);     /* CHPEMetadataPointer */
+    /* CHPE Metadata at RVA 0x1400 (file 0x600) */
+    put32(data + 0x600 + 0x00, 1, 0);                         /* Version = 1 */
+    put32(data + 0x600 + 0x04, 0x1500, 0);                    /* CodeMap RVA */
+    put32(data + 0x600 + 0x08, 2, 0);                         /* CodeMapCount = 2 */
+    /* CodeMap at RVA 0x1500 (file 0x700): ARM64EC + AMD64 */
+    put32(data + 0x700 + 0, 0x1000u | 1u, 0);
+    put32(data + 0x700 + 4, 0x40, 0);
+    put32(data + 0x700 + 8, 0x1080u | 2u, 0);
+    put32(data + 0x700 + 12, 0x40, 0);
+
+    binary_detect(memory_source(data, sizeof(data)), &info);
+    ASSERT_EQ(info.status, BINARY_DETECTED);
+    ASSERT_EQ(info.format, BINARY_FORMAT_PE);
+    ASSERT_EQ(info.architecture.id, ARCH_AARCH64);
+    ASSERT_EQ(info.hybrid_pe, BINARY_HYBRID_PE_ARM64EC);
+    ASSERT_STR_EQ(binary_info_format_label(&info), "PE (ARM64EC)");
+
+    /* 2. AMD64 (0x8664) image carrying valid CHPE ARM64EC metadata. */
+    put16(data + 0x84, 0x8664, 0);
+    binary_detect(memory_source(data, sizeof(data)), &info);
+    ASSERT_EQ(info.status, BINARY_DETECTED);
+    ASSERT_EQ(info.architecture.id, ARCH_X86);
+    ASSERT_EQ(info.architecture.x86_mode, MODE_LONG_COMPAT_64);
+    ASSERT_EQ(info.hybrid_pe, BINARY_HYBRID_PE_ARM64EC);
+    ASSERT_STR_EQ(binary_info_format_label(&info), "PE (ARM64EC)");
+
+    /* 3. ARM64X: 0xAA64 + Load Config DVRT v1 with symbol=6 (IMAGE_DYNAMIC_RELOCATION_ARM64X). */
+    dirs = make_hybrid_pe64(data, 0xaa64);
+    put32(data + dirs + 10 * 8, 0x1200, 0);
+    put32(data + dirs + 10 * 8 + 4, 0x100, 0);
+    put32(data + 0x400 + 0x00, 0x100, 0);
+    put32(data + 0x400 + 0xe0, 0x600, 0); /* DynamicValueRelocTableOffset in sec 1 -> file 0x800 */
+    put16(data + 0x400 + 0xe4, 1, 0);     /* DynamicValueRelocTableSection = 1 */
+    /* DVRT v1 at file 0x800 */
+    put32(data + 0x800 + 0, 1, 0);        /* Version = 1 */
+    put32(data + 0x800 + 4, 16, 0);       /* Size = 12 hdr + 4 payload */
+    put64(data + 0x800 + 8, 6, 0);        /* IMAGE_DYNAMIC_RELOCATION_ARM64X */
+    put32(data + 0x800 + 16, 4, 0);       /* BaseRelocSize = 4 */
+
+    binary_detect(memory_source(data, sizeof(data)), &info);
+    ASSERT_EQ(info.status, BINARY_DETECTED);
+    ASSERT_EQ(info.architecture.id, ARCH_AARCH64);
+    ASSERT_EQ(info.hybrid_pe, BINARY_HYBRID_PE_ARM64X);
+    ASSERT_STR_EQ(binary_info_format_label(&info), "PE (ARM64X)");
+
+    /* 4. ARM64X via DVRT v2 referenced by DynamicValueRelocTable VA. */
+    dirs = make_hybrid_pe64(data, 0xa641);
+    put32(data + dirs + 10 * 8, 0x1200, 0);
+    put32(data + dirs + 10 * 8 + 4, 0x100, 0);
+    put32(data + 0x400 + 0x00, 0x100, 0);
+    put64(data + 0x400 + 0xc0, UINT64_C(0x140001600), 0); /* DVRT VA -> file 0x800 */
+    put32(data + 0x800 + 0, 2, 0);        /* Version = 2 */
+    put32(data + 0x800 + 4, 28, 0);       /* Size = 24 hdr + 4 payload */
+    put32(data + 0x800 + 8, 24, 0);       /* HeaderSize */
+    put32(data + 0x800 + 12, 4, 0);       /* FixupInfoSize */
+    put64(data + 0x800 + 16, 6, 0);       /* IMAGE_DYNAMIC_RELOCATION_ARM64X */
+
+    binary_detect(memory_source(data, sizeof(data)), &info);
+    ASSERT_EQ(info.status, BINARY_DETECTED);
+    ASSERT_EQ(info.architecture.id, ARCH_AARCH64);
+    ASSERT_EQ(info.hybrid_pe, BINARY_HYBRID_PE_ARM64X);
+    ASSERT_STR_EQ(binary_info_format_label(&info), "PE (ARM64X)");
+
+    /* 5. Non-ARM64X DVRT (symbol = 1) on normal ARM64 stays plain PE. */
+    dirs = make_hybrid_pe64(data, 0xaa64);
+    put32(data + dirs + 10 * 8, 0x1200, 0);
+    put32(data + dirs + 10 * 8 + 4, 0x100, 0);
+    put32(data + 0x400 + 0x00, 0x100, 0);
+    put32(data + 0x400 + 0xe0, 0x600, 0);
+    put16(data + 0x400 + 0xe4, 1, 0);
+    put32(data + 0x800 + 0, 1, 0);
+    put32(data + 0x800 + 4, 16, 0);
+    put64(data + 0x800 + 8, 1, 0); /* GUARD_RF_PROLOGUE, not ARM64X */
+    put32(data + 0x800 + 16, 4, 0);
+    binary_detect(memory_source(data, sizeof(data)), &info);
+    ASSERT_EQ(info.status, BINARY_DETECTED);
+    ASSERT_EQ(info.hybrid_pe, BINARY_HYBRID_PE_NONE);
+    ASSERT_STR_EQ(binary_info_format_label(&info), "PE");
+}
+
 int main(void) {
     RUN_TEST(test_elf_architectures_and_addresses);
     RUN_TEST(test_elf_machine_modes);
@@ -664,6 +935,8 @@ int main(void) {
     RUN_TEST(test_macho_main_uses_segment_address_and_permissions);
     RUN_TEST(test_nested_sections_limit_segment_mappings);
     RUN_TEST(test_macho_fat_is_explicitly_unsupported);
+    RUN_TEST(test_macho_fat_slices_and_detection);
+    RUN_TEST(test_hybrid_pe_arm64ec_and_arm64x);
     RUN_TEST(test_truncated_headers_and_raw_bytes);
     RUN_TEST(test_nlm_i386_images_and_entry);
     RUN_TEST(test_nlm_malformed_and_unsupported_headers);

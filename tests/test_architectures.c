@@ -290,6 +290,68 @@ static void test_universal_macho_requires_manual_slice_inspection(void) {
     assert_sequence(0x2100, x86_64, sizeof(x86_64) / sizeof(x86_64[0]));
 }
 
+static void test_universal_macho_slice_selection(void) {
+    open_fixture("macho_fat.bin");
+    ASSERT_EQ(global_cfg.macho_slice_selected, 0);
+    ASSERT_STR_EQ(architecture_detection_label(), "Mach-O universal");
+
+    /* Slice 0: AArch64 at offset 0x1000, entry 0x1100, runtime address 0x10100. */
+    ASSERT(architecture_select_slice(0));
+    ASSERT_EQ(global_cfg.macho_slice_selected, 1);
+    ASSERT_EQ(global_cfg.macho_slice, (size_t)0);
+    ASSERT_EQ(global_cfg.architecture, ARCH_AARCH64);
+    ASSERT_STR_EQ(architecture_detection_label(), "Mach-O");
+    const binaryInfo *info = architecture_binary_info();
+    ASSERT_NE(info, NULL);
+    ASSERT_EQ(info->status, BINARY_DETECTED);
+    ASSERT_EQ(info->format, BINARY_FORMAT_MACHO);
+    ASSERT(info->has_entry);
+    ASSERT_EQ(info->entry_offset, (size_t)0x1100);
+    ASSERT(architecture_jump_to_entry());
+    ASSERT_EQ(global_cfg.cur_byte, (size_t)0x1100);
+    ASSERT_EQ(disassemble_block(global_cfg.cur_byte), EXIT_SUCCESS);
+    assert_sequence(0x1100, aarch64, sizeof(aarch64) / sizeof(aarch64[0]));
+    const disassemblerRow *row0 = find_row(0x1100);
+    ASSERT_NE(row0, NULL);
+    ASSERT_EQ(row0->address, UINT64_C(0x10100));
+
+    /* Slice 1: x86-64 at offset 0x2000, entry 0x2100, runtime address 0x10100. */
+    ASSERT(architecture_select_slice(1));
+    ASSERT_EQ(global_cfg.macho_slice_selected, 1);
+    ASSERT_EQ(global_cfg.macho_slice, (size_t)1);
+    ASSERT_EQ(global_cfg.architecture, ARCH_X86);
+    ASSERT_EQ(global_cfg.disassembler_mode, MODE_LONG_COMPAT_64);
+    info = architecture_binary_info();
+    ASSERT_NE(info, NULL);
+    ASSERT_EQ(info->entry_offset, (size_t)0x2100);
+    ASSERT(architecture_jump_to_entry());
+    ASSERT_EQ(global_cfg.cur_byte, (size_t)0x2100);
+    ASSERT_EQ(disassemble_block(global_cfg.cur_byte), EXIT_SUCCESS);
+    assert_sequence(0x2100, x86_64, sizeof(x86_64) / sizeof(x86_64[0]));
+    const disassemblerRow *row1 = find_row(0x2100);
+    ASSERT_NE(row1, NULL);
+    ASSERT_EQ(row1->address, UINT64_C(0x10100));
+
+    /* Out-of-range slice fails without disturbing active slice 1. */
+    ASSERT(!architecture_select_slice(2));
+    ASSERT_EQ(global_cfg.macho_slice_selected, 1);
+    ASSERT_EQ(global_cfg.macho_slice, (size_t)1);
+    ASSERT_EQ(global_cfg.architecture, ARCH_X86);
+
+    /* Manual override followed by Auto restores active slice 1. */
+    architecture_select(find_profile(ARCH_ARM, 0, MODE_LONG_COMPAT_32));
+    ASSERT_EQ(global_cfg.architecture, ARCH_ARM);
+    architecture_select(0);
+    ASSERT_EQ(global_cfg.architecture, ARCH_X86);
+    ASSERT_EQ(global_cfg.disassembler_mode, MODE_LONG_COMPAT_64);
+
+    /* Opening a different file resets slice state. */
+    open_fixture("elf_aarch64.bin");
+    ASSERT_EQ(global_cfg.macho_slice_selected, 0);
+    ASSERT_EQ(global_cfg.macho_slice, (size_t)0);
+    ASSERT(!architecture_select_slice(0));
+}
+
 static void test_override_and_auto_restore_header(void) {
     open_fixture("elf_arm_le.bin");
     global_cfg.cur_byte = 0x104;
@@ -567,6 +629,7 @@ int main(void) {
     RUN_TEST(test_manual_profiles_for_every_decoder);
     RUN_TEST(test_manual_legacy_raw_files);
     RUN_TEST(test_universal_macho_requires_manual_slice_inspection);
+    RUN_TEST(test_universal_macho_slice_selection);
     RUN_TEST(test_override_and_auto_restore_header);
     RUN_TEST(test_mapped_branch_uses_virtual_address);
     RUN_TEST(test_truncated_and_invalid_instructions);

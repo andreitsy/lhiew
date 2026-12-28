@@ -1,6 +1,7 @@
 #include "lhiew/types.h"
 #include "lhiew/executable.h"
 #include "lhiew/archive.h"
+#include "lhiew/binary.h"
 #include "lhiew/file_buffer.h"
 #include "lhiew/render.h"
 #include "executable_internal.h"
@@ -815,6 +816,11 @@ void executable_parse(byteSource *file, executableInfo *info) {
             exe_parse_macho(file, info);
             goto finished;
         }
+        if (magic == 0xcafebabeu || magic == 0xcafebabfu ||
+            magic == 0xbebafecau || magic == 0xbfbafecau) {
+            exe_parse_macho_fat(file, info);
+            goto finished;
+        }
     }
     if (size >= 2 && !memcmp(data, "MZ", 2)) {
         if (size >= 64) {
@@ -848,6 +854,35 @@ void executable_parse(byteSource *file, executableInfo *info) {
                   "Browser supports ELF, PE, TE, Mach-O, NE, LE, LX, MZ and i386 NLM");
     }
 finished:
+    if (file->failed)
+        exe_error(info, EXE_MALFORMED, "Cannot read all executable tables");
+    if (info->status != EXE_OK) {
+        for (size_t i = 0; i < info->count; ++i)
+            info->rows[i].editable = 0;
+    }
+}
+
+void executable_parse_slice(byteSource *file, size_t slice_index, executableInfo *info) {
+    executable_free(info);
+    snprintf(info->format, sizeof(info->format), "Unknown");
+    if (!file || !file->size) {
+        exe_error(info, EXE_UNSUPPORTED, "No executable metadata in this file");
+        return;
+    }
+    binaryFatSlice slices[BINARY_FAT_MAX_SLICES];
+    size_t count = 0;
+    if (!binary_macho_fat_slices(file, slices, BINARY_FAT_MAX_SLICES, &count)) {
+        exe_error(info, EXE_UNSUPPORTED, "Not a universal Mach-O binary");
+        return;
+    }
+    if (slice_index >= count) {
+        char msg[128];
+        snprintf(msg, sizeof(msg), "Slice %zu out of range (0..%zu)",
+                 slice_index, count - 1);
+        exe_error(info, EXE_UNSUPPORTED, msg);
+        return;
+    }
+    exe_parse_macho_at(file, slices[slice_index].offset, slices[slice_index].size, info);
     if (file->failed)
         exe_error(info, EXE_MALFORMED, "Cannot read all executable tables");
     if (info->status != EXE_OK) {

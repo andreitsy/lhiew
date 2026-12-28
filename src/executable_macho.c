@@ -1,4 +1,5 @@
 #include "lhiew/types.h"
+#include "lhiew/binary.h"
 #include "executable_internal.h"
 
 #include <inttypes.h>
@@ -91,11 +92,14 @@ static int macho_vaddr_to_offset(const machoSeg *segs, size_t count,
     return 0;
 }
 
-int exe_parse_macho(byteSource *file, executableInfo *info) {
+int exe_parse_macho_at(byteSource *file, size_t base_offset, size_t slice_size,
+                       executableInfo *info) {
     snprintf(info->format, sizeof(info->format), "Mach-O");
-    size_t size = file->size;
+    if (!byte_span(file->size, base_offset, slice_size))
+        return exe_error(info, EXE_MALFORMED, "Mach-O slice extends past file");
+    size_t size = slice_size;
     uint8_t hdr[32];
-    if (size < 28 || !source_read(file, 0, hdr, size < 32 ? size : 32))
+    if (size < 28 || !source_read(file, base_offset, hdr, size < 32 ? size : 32))
         return exe_error(info, EXE_MALFORMED, "Truncated Mach-O header");
 
     uint32_t magic = read_le32(hdr);
@@ -120,7 +124,7 @@ int exe_parse_macho(byteSource *file, executableInfo *info) {
 
     snprintf(info->format, sizeof(info->format), "%s", wide ? "Mach-O 64" : "Mach-O 32");
     char cpu_buf[20], ft_buf[16];
-    if (!exe_add(info, EXE_HEADER, 0, header_size,
+    if (!exe_add(info, EXE_HEADER, base_offset, header_size,
                  "%s %s %s %s ncmds=%u flags=%08x",
                  info->format, be ? "BE" : "LE",
                  macho_cpu_name(cputype, cpu_buf),
@@ -134,8 +138,8 @@ int exe_parse_macho(byteSource *file, executableInfo *info) {
     int has_symtab = 0;
     uint32_t symoff = 0, nsyms = 0, stroff = 0, strsize = 0;
 
-    size_t offset = header_size;
-    size_t end = header_size + sizeofcmds;
+    size_t offset = base_offset + header_size;
+    size_t end = offset + sizeofcmds;
     int ok = 1;
 
     for (uint32_t i = 0; ok && i < ncmds; ++i) {
@@ -174,13 +178,14 @@ int exe_parse_macho(byteSource *file, executableInfo *info) {
                 ok = exe_error(info, EXE_MALFORMED, "Mach-O segment extends past file");
                 break;
             }
-            if (!macho_add_seg(&segs, &seg_count, &seg_cap, info, vmaddr, fileoff, filesize)) {
+            size_t abs_fileoff = base_offset + (size_t)fileoff;
+            if (!macho_add_seg(&segs, &seg_count, &seg_cap, info, vmaddr, abs_fileoff, filesize)) {
                 ok = 0;
                 break;
             }
             char segname[17];
             copy_fixed_name(p + 8, 16, segname);
-            size_t jump_off = filesize ? (size_t)fileoff : offset;
+            size_t jump_off = filesize ? abs_fileoff : offset;
             size_t jump_len = filesize ? (size_t)filesize : cmdsize;
             if (!exe_add(info, EXE_REGION, jump_off, jump_len,
                          "Segment %s vmaddr=%" PRIx64 " vmsize=%" PRIx64 " off=%" PRIx64 " size=%" PRIx64,
@@ -205,7 +210,7 @@ int exe_parse_macho(byteSource *file, executableInfo *info) {
                     ok = exe_error(info, EXE_MALFORMED, "Mach-O section extends past file");
                     break;
                 }
-                size_t sjump = (!zerofill && ssize) ? (size_t)soff : sect_hdr_off;
+                size_t sjump = (!zerofill && ssize) ? base_offset + (size_t)soff : sect_hdr_off;
                 size_t sjlen = (!zerofill && ssize) ? (size_t)ssize : stride;
                 if (!exe_add(info, EXE_REGION, sjump, sjlen,
                              "Section %s,%s addr=%" PRIx64 " size=%" PRIx64 " flags=%08x",
@@ -284,9 +289,11 @@ int exe_parse_macho(byteSource *file, executableInfo *info) {
             symoff > size || nsyms > (size - symoff) / stride) {
             ok = exe_error(info, EXE_MALFORMED, "Invalid Mach-O symbol/string table span");
         } else {
-            size_t str_end = (size_t)stroff + strsize;
+            size_t abs_symoff = base_offset + (size_t)symoff;
+            size_t abs_stroff = base_offset + (size_t)stroff;
+            size_t str_end = abs_stroff + strsize;
             for (uint32_t i = 0; ok && i < nsyms; ++i) {
-                size_t rec_off = (size_t)symoff + (size_t)i * stride;
+                size_t rec_off = abs_symoff + (size_t)i * stride;
                 uint8_t sym[16];
                 if (!source_read(file, rec_off, sym, stride)) { ok = 0; break; }
                 uint32_t n_strx = read_u32(sym, be);
@@ -296,7 +303,7 @@ int exe_parse_macho(byteSource *file, executableInfo *info) {
                 if (!n_strx || n_strx >= strsize) continue;
                 char name[256];
                 size_t chars, len;
-                if (!exe_name(file, (size_t)stroff + n_strx, str_end, 0,
+                if (!exe_name(file, abs_stroff + n_strx, str_end, 0,
                               name, &chars, &len) || !len)
                     continue;
                 size_t jump_off = rec_off;
@@ -318,6 +325,49 @@ int exe_parse_macho(byteSource *file, executableInfo *info) {
 
     free(segs);
     return ok;
+}
+
+int exe_parse_macho(byteSource *file, executableInfo *info) {
+    return exe_parse_macho_at(file, 0, file->size, info);
+}
+
+int exe_parse_macho_fat(byteSource *file, executableInfo *info) {
+    snprintf(info->format, sizeof(info->format), "Mach-O Fat");
+    uint8_t hdr[8];
+    if (file->size < 8 || !source_read(file, 0, hdr, sizeof(hdr)))
+        return exe_error(info, EXE_MALFORMED, "Truncated universal Mach-O header");
+    uint32_t magic = read_le32(hdr);
+    int be = magic == 0xbebafecau || magic == 0xbfbafecau;
+    int wide = magic == 0xcafebabfu || magic == 0xbfbafecau;
+    uint32_t raw_count = read_u32(hdr + 4, be);
+
+    binaryFatSlice slices[BINARY_FAT_MAX_SLICES];
+    size_t count = 0;
+    if (!binary_macho_fat_slices(file, slices, BINARY_FAT_MAX_SLICES, &count)) {
+        if (magic == 0xbebafecau && raw_count > BINARY_FAT_MAX_SLICES)
+            return exe_error(info, EXE_UNSUPPORTED,
+                             "Not a universal Mach-O binary (possible Java class file)");
+        return exe_error(info, EXE_MALFORMED, "Invalid universal Mach-O header");
+    }
+
+    snprintf(info->format, sizeof(info->format), "%s", wide ? "Mach-O Fat64" : "Mach-O Fat");
+    size_t stride = wide ? 32 : 20;
+    if (!exe_add(info, EXE_HEADER, 0, 8 + count * stride,
+                 "Mach-O universal (%s %s) slices=%zu",
+                 wide ? "64-bit" : "32-bit", be ? "BE" : "LE", count))
+        return 0;
+
+    for (size_t i = 0; i < count; ++i) {
+        executableRow *row = exe_add(info, EXE_REGION, slices[i].offset, slices[i].size,
+                                     "Slice #%zu %s cpu=0x%x sub=0x%x off=0x%zx size=0x%zx",
+                                     i, slices[i].name, slices[i].cpu_type,
+                                     slices[i].cpu_subtype, slices[i].offset, slices[i].size);
+        if (!row)
+            return 0;
+        row->is_slice = 1;
+        row->slice_index = i;
+    }
+    return 1;
 }
 
 int exe_parse_te(byteSource *file, executableInfo *info) {

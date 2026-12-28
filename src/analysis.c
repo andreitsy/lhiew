@@ -782,8 +782,12 @@ int analysis_inspect_offtbl(size_t start, size_t count, offTblList *out) {
     int container = container_is_active(&info);
     byteSource src = file_source();
     executableInfo exe = {0};
-    if (container)
-        executable_parse(&src, &exe);
+    if (container) {
+        if (global_cfg.macho_slice_selected)
+            executable_parse_slice(&src, global_cfg.macho_slice, &exe);
+        else
+            executable_parse(&src, &exe);
+    }
 
     int ok = 1;
     for (size_t i = 0; i < count; ++i) {

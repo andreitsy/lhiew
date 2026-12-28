@@ -1716,6 +1716,196 @@ class DeviceTests(CliTestCase):
             viewer.quit()
 
 
+class UniversalMachOAndHybridPeTests(CliTestCase):
+    @staticmethod
+    def fat_with_imports():
+        import struct
+
+        def thin64(cpu, dylib, sym):
+            buf = bytearray(0x400)
+            struct.pack_into("<IIIIIIII", buf, 0, 0xFEEDFACF, cpu, 0, 2, 4,
+                             72 + 80 + 24 + 56 + 24, 0, 0)
+            off = 32
+            struct.pack_into("<II16sQQQQIIII", buf, off, 0x19, 72 + 80, b"__TEXT",
+                             0x100000000, 0x400, 0x200, 0x100, 7, 5, 1, 0)
+            struct.pack_into("<16s16sQQIIIIIIII", buf, off + 72, b"__text", b"__TEXT",
+                             0x100000010, 0x20, 0x210, 0, 0, 0, 0x80000400, 0, 0, 0)
+            off += 72 + 80
+            struct.pack_into("<IIQQ", buf, off, 0x80000028, 24, 0x10, 0)
+            off += 24
+            struct.pack_into("<IIIIII", buf, off, 0x0C, 56, 24, 0, 0, 0)
+            buf[off + 24:off + 24 + len(dylib)] = dylib
+            off += 56
+            struct.pack_into("<IIIIII", buf, off, 0x02, 24, 0x300, 1, 0x340, 0x40)
+            buf[0x341:0x341 + len(sym)] = sym
+            struct.pack_into("<IBBHQ", buf, 0x300, 1, 0x0F, 1, 0, 0x100000010)
+            return bytes(buf)
+
+        s0 = thin64(0x01000007, b"/usr/lib/libSystem.B.dylib\0", b"_x64_entry\0")
+        s1 = thin64(0x0100000C, b"/usr/lib/libobjc.A.dylib\0", b"_arm64_entry\0")
+        fat = bytearray(0x1000)
+        struct.pack_into(">II", fat, 0, 0xCAFEBABE, 2)
+        struct.pack_into(">IIIII", fat, 8, 0x01000007, 3, 0x400, len(s0), 10)
+        struct.pack_into(">IIIII", fat, 28, 0x0100000C, 0, 0x800, len(s1), 10)
+        fat[0x400:0x400 + len(s0)] = s0
+        fat[0x800:0x800 + len(s1)] = s1
+        return bytes(fat)
+
+    @staticmethod
+    def hybrid_pe64(arm64x=False):
+        import struct
+
+        data = bytearray(0x1000)
+        data[:2] = b"MZ"
+        struct.pack_into("<I", data, 0x3C, 0x80)
+        data[0x80:0x84] = b"PE\0\0"
+        struct.pack_into("<HH", data, 0x84, 0xAA64 if arm64x else 0xA641, 1)
+        struct.pack_into("<H", data, 0x94, 240)
+        opt = 0x98
+        struct.pack_into("<H", data, opt, 0x20B)
+        struct.pack_into("<I", data, opt + 16, 0x1000)
+        struct.pack_into("<Q", data, opt + 24, 0x140000000)
+        struct.pack_into("<I", data, opt + 60, 0x200)
+        dirs = opt + 112
+        struct.pack_into("<I", data, dirs - 4, 16)
+        struct.pack_into("<II", data, dirs + 10 * 8, 0x1200, 0x100)
+        sec = opt + 240
+        data[sec:sec + 8] = b".text\0\0\0"
+        struct.pack_into("<IIII", data, sec + 8, 0xE00, 0x1000, 0xE00, 0x200)
+        struct.pack_into("<I", data, sec + 36, 0x60000020)
+
+        # Load Config at RVA 0x1200 (file 0x400)
+        struct.pack_into("<I", data, 0x400, 0x100)
+        struct.pack_into("<Q", data, 0x400 + 0xC8, 0x140001400)
+        if arm64x:
+            struct.pack_into("<I", data, 0x400 + 0xE0, 0x600)
+            struct.pack_into("<H", data, 0x400 + 0xE4, 1)
+            struct.pack_into("<IIQI", data, 0x800, 1, 16, 6, 4)
+
+        # CHPE metadata at RVA 0x1400 (file 0x600)
+        struct.pack_into("<III", data, 0x600, 1, 0x1500, 2)
+        struct.pack_into("<I", data, 0x600 + 0x28, 0x1080)
+        # CodeMap at RVA 0x1500 (file 0x700): ARM64 + AMD64/x64
+        struct.pack_into("<IIII", data, 0x700, 0x1000 | 0, 0x40, 0x1080 | 2, 0x60)
+        return bytes(data)
+
+    def test_universal_macho_info_disasm_headers_imports_and_errors(self):
+        fat_fixture = ARCHITECTURES / "macho_fat.bin"
+        info = self.json("info", fat_fixture)
+        self.assertEqual(info["detected"], "Mach-O universal")
+        self.assertEqual(info["architecture"], "unsupported")
+        self.assertIsNone(info["entry"])
+        self.assertEqual(len(info["slices"]), 2)
+        self.assertEqual(
+            [(s["index"], s["name"], s["offset"], s["architecture"]) for s in info["slices"]],
+            [(0, "ARM64", "0x1000", "aarch64"), (1, "x86-64", "0x2000", "x86-64")],
+        )
+        info_text = "\n".join(self.lines("info", fat_fixture))
+        self.assertIn("slices: 2", info_text)
+        self.assertIn("slice 0: ARM64", info_text)
+        self.assertIn("slice 1: x86-64", info_text)
+
+        # --slice 0 (AArch64) and --slice 1 (x86-64) info & disasm
+        info0 = self.json("info", fat_fixture, "--slice", "0")
+        self.assertEqual((info0["detected"], info0["architecture"], info0["entry"], info0["slice"]),
+                         ("Mach-O", "aarch64", "0x1100", 0))
+        info1 = self.json("info", fat_fixture, "--slice", "1")
+        self.assertEqual((info1["detected"], info1["architecture"], info1["entry"], info1["slice"]),
+                         ("Mach-O", "x86-64", "0x2100", 1))
+
+        dis0 = self.json("disasm", fat_fixture, "--slice", "0", "--count", "3")["rows"]
+        self.assertEqual([(r["offset"], r["address"], r["text"]) for r in dis0], [
+            ("0x1100", "0x10100", "mov x0, #1"),
+            ("0x1104", "0x10104", "add x0, x0, #2"),
+            ("0x1108", "0x10108", "ret"),
+        ])
+        dis1 = self.json("disasm", fat_fixture, "--slice", "1", "--count", "3")["rows"]
+        self.assertEqual([(r["offset"], r["address"], r["text"]) for r in dis1], [
+            ("0x2100", "0x10100", "mov $0x12345678, %rax"),
+            ("0x210a", "0x1010a", "add $0x01, %rax"),
+            ("0x210e", "0x1010e", "ret"),
+        ])
+
+        # headers without --slice lists slice rows; headers/imports with --slice inspects that slice
+        hdrs = self.json("headers", fat_fixture)
+        self.assertEqual((hdrs["format"], hdrs["status"]), ("Mach-O Fat", "ok"))
+        slice_rows = [r for r in hdrs["rows"] if "slice" in r]
+        self.assertEqual([(r["slice"], r["offset"]) for r in slice_rows], [(0, "0x1000"), (1, "0x2000")])
+
+        rich_fat = self.file(self.fat_with_imports(), "universal_rich.bin")
+        imp0 = self.json("imports", rich_fat, "--slice", "0")
+        self.assertEqual((imp0["format"], imp0["status"]), ("Mach-O 64", "ok"))
+        self.assertTrue(any("libSystem.B.dylib" in r["text"] for r in imp0["rows"]))
+        self.assertTrue(any("_x64_entry" in r["text"] and r["offset"] == "0x610" for r in imp0["rows"]))
+        imp1 = self.json("imports", rich_fat, "--slice", "1")
+        self.assertTrue(any("libobjc.A.dylib" in r["text"] for r in imp1["rows"]))
+        self.assertTrue(any("_arm64_entry" in r["text"] and r["offset"] == "0xa10" for r in imp1["rows"]))
+
+        # Error cases
+        self.assertIn("out of range", self.error("info", fat_fixture, "--slice", "2"))
+        self.assertIn("non-negative integer", self.error("disasm", fat_fixture, "--slice", "-1"))
+        self.assertIn("Not a universal Mach-O", self.error("info", ELF, "--slice", "0"))
+        java_class = self.file(b"\xca\xfe\xba\xbe\x00\x00\x00\x41" + bytes(64), "Main.class")
+        self.assertIn("Java", self.error("headers", java_class))
+        self.assertIn("Malformed", self.error("info", java_class, "--slice", "0"))
+
+    def test_interactive_f8_fat_macho_slice_chooser(self):
+        fat_fixture = ARCHITECTURES / "macho_fat.bin"
+        F8 = b"\x1b[19~"
+        DOWN = b"\x1b[B"
+        with Viewer(self.binary, fat_fixture, 100, 24) as viewer:
+            viewer.expect_mode("text", 0, fat_fixture.stat().st_size)
+            viewer.press(F8)
+            viewer.expect(
+                lambda f: "Mach-O Fat Headers/regions" in f.lines[0]
+                and any("Slice #0 ARM64" in l for l in f.lines)
+                and any("Slice #1 x86-64" in l for l in f.lines),
+                "F8 opens directly on fat Mach-O slice list",
+            )
+            # 's' on Slice #0 inspects Slice #0 headers inside F8
+            viewer.press(DOWN + b"s")
+            viewer.expect(
+                lambda f: "Mach-O 64 Headers/regions" in f.lines[0]
+                and any("ARM64" in l for l in f.lines)
+                and any("Segment __TEXT" in l for l in f.lines),
+                "s inspects selected slice headers in F8",
+            )
+            # 's' again returns to slice chooser; Enter on Slice #1 decodes x86-64 at 0x2100
+            viewer.press(b"s")
+            viewer.expect(
+                lambda f: "Mach-O Fat Headers/regions" in f.lines[0],
+                "s returns to slice chooser",
+            )
+            viewer.press(DOWN + DOWN + b"\r")
+            frame = viewer.expect_mode("asm", 0x2100, fat_fixture.stat().st_size)
+            self.assertIn("Disassembler 64-bit", frame.lines[-2])
+            self.assertTrue(any("mov $0x12345678, %rax" in l for l in frame.lines))
+            viewer.quit()
+
+    def test_hybrid_pe_arm64ec_and_arm64x_cli(self):
+        ec_path = self.file(self.hybrid_pe64(arm64x=False), "hybrid_ec.exe")
+        ax_path = self.file(self.hybrid_pe64(arm64x=True), "hybrid_ax.exe")
+
+        ec_info = self.json("info", ec_path)
+        self.assertEqual((ec_info["detected"], ec_info["architecture"], ec_info["entry"]),
+                         ("PE (ARM64EC)", "aarch64", "0x200"))
+        ec_hdr = self.json("headers", ec_path)
+        self.assertEqual((ec_hdr["format"], ec_hdr["status"]), ("PE32+ (ARM64EC)", "ok"))
+        ec_texts = [r["text"] for r in ec_hdr["rows"]]
+        self.assertTrue(any("CHPE/ARM64EC Metadata" in t for t in ec_texts))
+        self.assertTrue(any("CHPE CodeRange [ARM64]" in t for t in ec_texts))
+        self.assertTrue(any("CHPE CodeRange [AMD64/x64]" in t for t in ec_texts))
+
+        ax_info = self.json("info", ax_path)
+        self.assertEqual((ax_info["detected"], ax_info["architecture"], ax_info["entry"]),
+                         ("PE (ARM64X)", "aarch64", "0x200"))
+        ax_hdr = self.json("headers", ax_path)
+        self.assertEqual((ax_hdr["format"], ax_hdr["status"]), ("PE32+ (ARM64X)", "ok"))
+        ax_texts = [r["text"] for r in ax_hdr["rows"]]
+        self.assertTrue(any("DVRT v1" in t and "[ARM64X]" in t for t in ax_texts))
+        self.assertTrue(any("ARM64X Dynamic Relocation (symbol=6)" in t for t in ax_texts))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)

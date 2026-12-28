@@ -52,6 +52,7 @@ same edits.
 | Search and replace | `replace --hex`/`--text` with `--replace-hex`/`--replace-text` |
 | Extract strings: `Alt-F6`, `Tab`, `f`/`/` | `strings --min-len`, `strings --utf16`, `strings --filter` |
 | Executable browser: `F8`, `b`, then `Tab` / `F9` / `F12` / `Alt-F4` | `imports`, `headers`, `exports`, `resources`, `exceptions` |
+| Universal Mach-O slice chooser: `Enter` (decode) / `s` (inspect) on a slice row in `F8` | `info`, `disasm`, `headers`, `imports` with `--slice N` (0-based) |
 | Filter browser rows: `F7`, `/` in the browser | `imports --filter`, `headers --filter`, `exports --filter`, `resources --filter`, `exceptions --filter` |
 | Extract PE resource: `F2` in Resources tab | `resources --extract-offset OFF --output PATH` |
 | Bytes of a record: `Enter` in the browser | `hex --offset` with the record's offset |
@@ -96,7 +97,7 @@ there may be no further match from `next_offset` on.
 
 | Command | Fields |
 |---|---|
-| `info` | `size`, `detected`, `architecture`, `selection`, `entry` or `null` |
+| `info` | `size`, `detected`, `architecture`, `selection`, `entry` or `null`; plus `slices` array (and selected `slice`) for universal Mach-O |
 | `text`, `hex`, `disasm`, `search` | `rows`, each with `offset`, `bytes`, `text` and, for `disasm`, `address`; `next_offset` |
 | `strings` | `rows`, each with `offset`, `length`, `byte_length`, `encoding` (`ascii` or `utf16le`), `text`; `next_offset` |
 | `xrefs` | `target_offset`, `target_address`, `rows` (`offset`, `address`, `kind` `CALL`/`JMP`/`PTR`, `text`), `truncated` |

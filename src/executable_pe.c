@@ -21,6 +21,7 @@ typedef struct peView {
     size_t optional_size;
     size_t sections, section_count, headers;
     unsigned width;
+    uint16_t machine;
     uint64_t image_base;
     uint32_t timestamp;
     int bound;
@@ -191,6 +192,7 @@ static int pe_init_view(byteSource *file, size_t header, peView *pe,
         .section_count = source_le16(file, header + 6),
         .headers = source_le32(file, optional + 60),
         .width = wide ? 8u : 4u,
+        .machine = source_le16(file, header + 4),
         .image_base = wide ? source_le64(file, optional + 24)
                            : (uint64_t)source_le32(file, optional + 28),
         .timestamp = source_le32(file, header + 8),
@@ -815,6 +817,252 @@ static int pe_exceptions(const peView *pe, uint32_t rva, uint32_t length,
     return 1;
 }
 
+/* --- Directory 10: PE32+ Load Config Hybrid PE (ARM64EC / ARM64X CHPE & DVRT) --- */
+
+static const char *pe_chpe_range_type_name(uint32_t kind) {
+    switch (kind) {
+        case 0: return "ARM64";
+        case 1: return "ARM64EC";
+        case 2: return "AMD64/x64";
+        default: return "Unknown";
+    }
+}
+
+static int pe_load_config_hybrid(const peView *pe, uint32_t rva, uint32_t length,
+                                 executableInfo *info, peGuards *guards,
+                                 peGuards *dir_guards) {
+    if (pe->width != 8 || (!rva && !length))
+        return 1;
+    size_t lc_off = 0, lc_sec_end = 0;
+    if (!rva || length < 4 || !pe_rva(pe, rva, 4, &lc_off, &lc_sec_end))
+        return exe_error(info, EXE_MALFORMED, "Invalid PE load configuration directory");
+    uint32_t lc_size = source_le32(pe->file, lc_off);
+    size_t avail = lc_sec_end - lc_off;
+    size_t eff = (lc_size >= 4 && lc_size <= avail)
+        ? (size_t)lc_size : ((size_t)length <= avail ? (size_t)length : 0);
+    if (!eff)
+        return exe_error(info, EXE_MALFORMED, "Truncated PE load configuration directory");
+    if (!pe_guard_both(guards, dir_guards, info, lc_off, eff, PE_NAME | PE_ORDINAL))
+        return 0;
+    if (eff < 0xd0)
+        return 1;
+
+    uint64_t dvrt_va = source_le64(pe->file, lc_off + 0xc0);
+    uint64_t chpe_va = source_le64(pe->file, lc_off + 0xc8);
+    uint32_t dvrt_sec_off = eff >= 0xe8 ? source_le32(pe->file, lc_off + 0xe0) : 0;
+    uint16_t dvrt_sec = eff >= 0xe8 ? source_le16(pe->file, lc_off + 0xe4) : 0;
+    if (!dvrt_va && !chpe_va && !dvrt_sec)
+        return 1;
+
+    if (!exe_add(info, EXE_HEADER, lc_off, eff,
+                 "LoadConfig size=0x%zx CHPE=0x%" PRIx64 " DVRT=sec%u+0x%x",
+                 eff, chpe_va, (unsigned)dvrt_sec, dvrt_sec_off))
+        return 0;
+
+    int has_arm64x = 0;
+    if (dvrt_sec || dvrt_va) {
+        size_t dvrt_off = 0, dvrt_avail = 0;
+        int have_dvrt = 0;
+        if (dvrt_sec) {
+            if (dvrt_sec > pe->section_count)
+                return exe_error(info, EXE_MALFORMED, "Invalid PE DVRT section index");
+            uint8_t sec[40];
+            if (!source_read(pe->file, pe->sections + (size_t)(dvrt_sec - 1) * 40,
+                             sec, sizeof(sec)))
+                return 0;
+            uint32_t raw_size = read_le32(sec + 16);
+            uint32_t raw_ptr = read_le32(sec + 20);
+            if (dvrt_sec_off > raw_size || raw_size - dvrt_sec_off < 8 ||
+                !byte_span(pe->file->size, (uint64_t)raw_ptr + dvrt_sec_off, 8))
+                return exe_error(info, EXE_MALFORMED, "Invalid PE DVRT section offset");
+            dvrt_off = (size_t)raw_ptr + dvrt_sec_off;
+            dvrt_avail = (size_t)(raw_size - dvrt_sec_off);
+            have_dvrt = 1;
+        } else {
+            size_t dvrt_end = 0;
+            if (dvrt_va <= pe->image_base || dvrt_va - pe->image_base > UINT32_MAX ||
+                !pe_rva(pe, (uint32_t)(dvrt_va - pe->image_base), 8, &dvrt_off, &dvrt_end))
+                return exe_error(info, EXE_MALFORMED, "Invalid PE DVRT pointer");
+            dvrt_avail = dvrt_end - dvrt_off;
+            have_dvrt = 1;
+        }
+        if (have_dvrt) {
+            uint8_t dhdr[8];
+            if (!source_read(pe->file, dvrt_off, dhdr, sizeof(dhdr)))
+                return 0;
+            uint32_t ver = read_le32(dhdr);
+            uint32_t tbl_size = read_le32(dhdr + 4);
+            if ((ver != 1 && ver != 2) || !tbl_size || !byte_span(dvrt_avail, 8, tbl_size))
+                return exe_error(info, EXE_MALFORMED, "Invalid PE DVRT header");
+            if (!pe_guard_both(guards, dir_guards, info, dvrt_off, 8 + (size_t)tbl_size,
+                               PE_NAME | PE_ORDINAL))
+                return 0;
+            size_t cur = dvrt_off + 8;
+            size_t end = cur + tbl_size;
+            size_t entry_count = 0;
+            size_t arm64x_off = 0, arm64x_len = 0;
+            while (cur < end && entry_count < 256) {
+                size_t step = 0;
+                uint64_t sym = 0;
+                if (ver == 1) {
+                    uint8_t ent[12];
+                    if (!byte_span(end, cur, sizeof(ent)) ||
+                        !source_read(pe->file, cur, ent, sizeof(ent)))
+                        return exe_error(info, EXE_MALFORMED, "Truncated PE DVRT v1 entry");
+                    sym = read_le64(ent);
+                    uint32_t reloc_sz = read_le32(ent + 8);
+                    if (!byte_span(end, cur + sizeof(ent), reloc_sz))
+                        return exe_error(info, EXE_MALFORMED, "PE DVRT v1 entry exceeds table");
+                    step = sizeof(ent) + (size_t)reloc_sz;
+                } else {
+                    uint8_t ent[24];
+                    if (!byte_span(end, cur, sizeof(ent)) ||
+                        !source_read(pe->file, cur, ent, sizeof(ent)))
+                        return exe_error(info, EXE_MALFORMED, "Truncated PE DVRT v2 entry");
+                    uint32_t hdr_sz = read_le32(ent);
+                    uint32_t fixup_sz = read_le32(ent + 4);
+                    sym = read_le64(ent + 8);
+                    if (hdr_sz < sizeof(ent) || !byte_span(end, cur, hdr_sz) ||
+                        !byte_span(end, cur + hdr_sz, fixup_sz))
+                        return exe_error(info, EXE_MALFORMED, "PE DVRT v2 entry exceeds table");
+                    step = (size_t)hdr_sz + (size_t)fixup_sz;
+                }
+                if (sym == 6u) {
+                    has_arm64x = 1;
+                    arm64x_off = cur;
+                    arm64x_len = step;
+                }
+                cur += step;
+                entry_count++;
+            }
+            if (!exe_add(info, EXE_HEADER, dvrt_off, 8 + (size_t)tbl_size,
+                         "DVRT v%u size=0x%x entries=%zu%s",
+                         ver, tbl_size, entry_count, has_arm64x ? " [ARM64X]" : ""))
+                return 0;
+            if (has_arm64x) {
+                if (!exe_add(info, EXE_REGION, arm64x_off, arm64x_len,
+                             "ARM64X Dynamic Relocation (symbol=6) size=0x%zx", arm64x_len))
+                    return 0;
+                snprintf(info->format, sizeof(info->format), "PE32+ (ARM64X)");
+            }
+        }
+    }
+
+    if (chpe_va) {
+        if (chpe_va <= pe->image_base || chpe_va - pe->image_base > UINT32_MAX)
+            return exe_error(info, EXE_MALFORMED, "Invalid PE CHPE metadata pointer");
+        uint32_t chpe_rva = (uint32_t)(chpe_va - pe->image_base);
+        size_t chpe_off = 0, chpe_sec_end = 0;
+        if (!pe_rva(pe, chpe_rva, 0x50, &chpe_off, &chpe_sec_end))
+            return exe_error(info, EXE_MALFORMED, "Invalid PE CHPE metadata span");
+        uint8_t meta[0x50];
+        if (!source_read(pe->file, chpe_off, meta, sizeof(meta)))
+            return 0;
+        uint32_t ver = read_le32(meta + 0x00);
+        uint32_t code_map_rva = read_le32(meta + 0x04);
+        uint32_t code_map_count = read_le32(meta + 0x08);
+        uint32_t ranges_ep_rva = read_le32(meta + 0x0c);
+        uint32_t redir_rva = read_le32(meta + 0x10);
+        uint32_t alt_entry_rva = read_le32(meta + 0x28);
+        uint32_t aux_iat_rva = read_le32(meta + 0x2c);
+        uint32_t ranges_ep_count = read_le32(meta + 0x30);
+        uint32_t redir_count = read_le32(meta + 0x34);
+        uint32_t extra_rfe_rva = read_le32(meta + 0x40);
+        uint32_t extra_rfe_size = read_le32(meta + 0x44);
+        if (ver < 1 || ver > 2)
+            return exe_error(info, EXE_MALFORMED, "Unsupported PE CHPE metadata version");
+        size_t meta_len = (ver >= 2 && chpe_sec_end - chpe_off >= 0x5c) ? 0x5c : 0x50;
+        if (!pe_guard_both(guards, dir_guards, info, chpe_off, meta_len, PE_NAME | PE_ORDINAL))
+            return 0;
+        if (!has_arm64x && strcmp(info->format, "PE32+ (ARM64X)") != 0)
+            snprintf(info->format, sizeof(info->format), "PE32+ (ARM64EC)");
+        if (!exe_add(info, EXE_HEADER, chpe_off, meta_len,
+                     "CHPE/ARM64EC Metadata v%u CodeMap=%u AltEntry=0x%08x AuxIAT=0x%08x Redir=%u",
+                     ver, code_map_count, alt_entry_rva, aux_iat_rva, redir_count))
+            return 0;
+        if (alt_entry_rva) {
+            size_t alt_off = chpe_off + 0x28, dummy_end = 0;
+            if (!pe_rva(pe, alt_entry_rva, 1, &alt_off, &dummy_end))
+                alt_off = chpe_off + 0x28;
+            if (!exe_add(info, EXE_HEADER, alt_off, 4,
+                         "CHPE AlternateEntryPoint RVA=%08x", alt_entry_rva))
+                return 0;
+        }
+        if (code_map_count) {
+            if (code_map_count > 4096)
+                return exe_error(info, EXE_LIMIT, "PE CHPE CodeMap exceeds browser limit (4096)");
+            size_t cm_off = 0, cm_end = 0;
+            size_t cm_bytes = (size_t)code_map_count * 8;
+            if (!code_map_rva || !pe_rva(pe, code_map_rva, cm_bytes, &cm_off, &cm_end))
+                return exe_error(info, EXE_MALFORMED, "Invalid PE CHPE CodeMap span");
+            if (!pe_guard_both(guards, dir_guards, info, cm_off, cm_bytes, PE_NAME | PE_ORDINAL))
+                return 0;
+            for (uint32_t i = 0; i < code_map_count; ++i) {
+                uint8_t ent[8];
+                size_t ent_off = cm_off + (size_t)i * 8;
+                if (!source_read(pe->file, ent_off, ent, sizeof(ent)))
+                    return 0;
+                uint32_t raw_start = read_le32(ent);
+                uint32_t range_len = read_le32(ent + 4);
+                uint32_t range_type = raw_start & 3u;
+                uint32_t range_rva = raw_start & ~3u;
+                size_t jump_off = ent_off, dummy_end = 0;
+                if (range_rva && pe_rva(pe, range_rva, range_len ? range_len : 1,
+                                        &jump_off, &dummy_end)) {
+                    /* Resolved to mapped code range file offset. */
+                } else {
+                    jump_off = ent_off;
+                }
+                uint64_t end_rva64 = (uint64_t)range_rva + range_len;
+                if (!exe_add(info, EXE_REGION, jump_off, range_len ? range_len : 8,
+                             "CHPE CodeRange [%s] RVA=%08x..%08" PRIx64 " size=0x%x",
+                             pe_chpe_range_type_name(range_type),
+                             range_rva, end_rva64, range_len))
+                    return 0;
+            }
+        }
+        if (redir_rva && redir_count) {
+            if (redir_count > 4096)
+                return exe_error(info, EXE_LIMIT, "PE CHPE Redirection table exceeds limit (4096)");
+            size_t rd_off = 0, rd_end = 0;
+            size_t rd_bytes = (size_t)redir_count * 8;
+            if (!pe_rva(pe, redir_rva, rd_bytes, &rd_off, &rd_end))
+                return exe_error(info, EXE_MALFORMED, "Invalid PE CHPE Redirection table span");
+            if (!pe_guard_both(guards, dir_guards, info, rd_off, rd_bytes, PE_NAME | PE_ORDINAL))
+                return 0;
+            if (!exe_add(info, EXE_HEADER, rd_off, rd_bytes,
+                         "CHPE RedirectionMetadata RVA=%08x count=%u", redir_rva, redir_count))
+                return 0;
+        }
+        if (extra_rfe_rva && extra_rfe_size) {
+            size_t er_off = 0, er_end = 0;
+            if (!pe_rva(pe, extra_rfe_rva, extra_rfe_size, &er_off, &er_end))
+                return exe_error(info, EXE_MALFORMED, "Invalid PE CHPE ExtraRFETable span");
+            if (!pe_guard_both(guards, dir_guards, info, er_off, extra_rfe_size,
+                               PE_NAME | PE_ORDINAL))
+                return 0;
+            if (!exe_add(info, EXE_HEADER, er_off, extra_rfe_size,
+                         "CHPE ExtraRFETable RVA=%08x size=0x%x", extra_rfe_rva, extra_rfe_size))
+                return 0;
+        }
+        if (ranges_ep_rva && ranges_ep_count) {
+            if (ranges_ep_count > 4096)
+                return exe_error(info, EXE_LIMIT, "PE CHPE entry range table exceeds limit (4096)");
+            size_t ep_off = 0, ep_end = 0;
+            size_t ep_bytes = (size_t)ranges_ep_count * 12;
+            if (!pe_rva(pe, ranges_ep_rva, ep_bytes, &ep_off, &ep_end))
+                return exe_error(info, EXE_MALFORMED, "Invalid PE CHPE CodeRangesToEntryPoints span");
+            if (!pe_guard_both(guards, dir_guards, info, ep_off, ep_bytes, PE_NAME | PE_ORDINAL))
+                return 0;
+            if (!exe_add(info, EXE_HEADER, ep_off, ep_bytes,
+                         "CHPE CodeRangesToEntryPoints RVA=%08x count=%u",
+                         ranges_ep_rva, ranges_ep_count))
+                return 0;
+        }
+    }
+    return 1;
+}
+
 /* --- Structured editable fixed-width PE header & section fields --- */
 
 static int pe_add_hex_field(executableInfo *info, const peGuards *dir_guards,
@@ -961,6 +1209,12 @@ static int pe_directories(peView *pe, size_t table,
         ok = pe_exceptions(pe, source_le32(pe->file, table + 24),
                            source_le32(pe->file, table + 28), info, &guards, &dir_guards);
     }
+    /* Load Configuration / Hybrid PE CHPE & DVRT (index 10). */
+    if (ok && pe->width == 8 && directories > 10) {
+        ok = pe_load_config_hybrid(pe, source_le32(pe->file, table + 10 * 8),
+                                   source_le32(pe->file, table + 10 * 8 + 4),
+                                   info, &guards, &dir_guards);
+    }
 
     if (ok) {
         pe_guard_edits(&guards, info);
@@ -981,12 +1235,21 @@ int exe_parse_pe(byteSource *file, size_t header, executableInfo *info) {
     uint32_t directories = 0;
     if (!pe_init_view(file, header, &pe, &wide, &dir_table, &directories, info))
         return 0;
-    snprintf(info->format, sizeof(info->format), "%s", wide ? "PE32+" : "PE32");
+    const char *hybrid_tag = "";
+    if (wide && pe.machine == 0xa641) {
+        snprintf(info->format, sizeof(info->format), "PE32+ (ARM64EC)");
+        hybrid_tag = " (ARM64EC)";
+    } else if (wide && pe.machine == 0xa64e) {
+        snprintf(info->format, sizeof(info->format), "PE32+ (ARM64X)");
+        hybrid_tag = " (ARM64X)";
+    } else {
+        snprintf(info->format, sizeof(info->format), "%s", wide ? "PE32+" : "PE32");
+    }
     char utc[28];
     executable_format_utc(pe.timestamp, utc);
     if (!exe_add(info, EXE_HEADER, header, 24 + pe.optional_size,
-                 "%s machine=%04x sections=%zu entry RVA=%08x time=%s",
-                 info->format, source_le16(file, header + 4), pe.section_count,
+                 "%s machine=%04x%s sections=%zu entry RVA=%08x time=%s",
+                 wide ? "PE32+" : "PE32", pe.machine, hybrid_tag, pe.section_count,
                  source_le32(file, pe.optional + 16), utc)) return 0;
     int ok = pe_sections(&pe, info) &&
              pe_directories(&pe, dir_table, directories, info);

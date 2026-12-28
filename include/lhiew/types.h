@@ -130,6 +130,8 @@ typedef struct editorConfig {
     int               architecture_menu;
     size_t            architecture_choice;
     int               binary_detected;
+    size_t            macho_slice;
+    int               macho_slice_selected;
     int               editing;
     int               insert_mode;
     int               edit_ascii;

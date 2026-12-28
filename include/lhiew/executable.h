@@ -37,6 +37,8 @@ typedef struct executableRow {
     uint64_t field_max;          /* Upper bound for an editable hex header field. */
     int has_ordinal;             /* Nonzero when ordinal metadata is populated. */
     int is_hex_field;            /* Nonzero when ordinal_offset holds a hex header field. */
+    int is_slice;                /* Nonzero for a universal Mach-O slice row. */
+    size_t slice_index;          /* 0-based slice index when is_slice is nonzero. */
     int editable;
 } executableRow;
 
@@ -62,6 +64,7 @@ typedef struct executableFixups {
 
 /* Initialize with {0}; parse/free own the dynamically allocated row list. */
 void executable_parse(byteSource *file, executableInfo *info);
+void executable_parse_slice(byteSource *file, size_t slice_index, executableInfo *info);
 void executable_free(executableInfo *info);
 
 /* Format a 32-bit Unix timestamp (e.g. PE COFF TimeDateStamp) as UTC:

@@ -3,6 +3,8 @@
 #include "lhiew/types.h"
 #include "lhiew/byte_source.h"
 
+#define BINARY_FAT_MAX_SLICES 64
+
 typedef enum binaryDetectStatus {
     BINARY_RAW = 0,
     BINARY_DETECTED,
@@ -24,6 +26,21 @@ typedef enum binaryFormat {
     BINARY_FORMAT_LX,
     BINARY_FORMAT_NLM,
 } binaryFormat;
+
+typedef enum binaryHybridPe {
+    BINARY_HYBRID_PE_NONE = 0,
+    BINARY_HYBRID_PE_ARM64EC = 1,
+    BINARY_HYBRID_PE_ARM64X = 2,
+} binaryHybridPe;
+
+typedef struct binaryFatSlice {
+    uint32_t cpu_type;
+    uint32_t cpu_subtype;
+    size_t offset;
+    size_t size;
+    architectureSpec arch;
+    char name[32];
+} binaryFatSlice;
 
 typedef struct binaryRegion {
     size_t offset;
@@ -53,9 +70,19 @@ typedef struct binaryInfo {
     size_t stripped_size;
     size_t data_offset;
     size_t data_size;
+    /* Universal Mach-O slice state and Hybrid PE metadata. */
+    size_t slice_offset;
+    size_t slice_size;
+    size_t slice_index;
+    size_t slice_count;
+    int has_slice;
+    binaryHybridPe hybrid_pe;
 } binaryInfo;
 
 void binary_detect(byteSource *file, binaryInfo *info);
+int binary_macho_fat_slices(byteSource *file, binaryFatSlice *slices,
+                            size_t max_slices, size_t *out_count);
+int binary_detect_slice(byteSource *file, size_t slice_index, binaryInfo *info);
 int binary_region_at(byteSource *file, const binaryInfo *info,
                      size_t offset, binaryRegion *region);
 /* Visit mapped regions of info in table order. visit returns nonzero to continue,
@@ -68,3 +95,4 @@ int binary_address_to_offset(byteSource *file, const binaryInfo *info,
 int binary_offset_for_address(byteSource *file, const binaryInfo *info,
                               uint64_t address, size_t *offset);
 const char *binary_format_name(binaryFormat format);
+const char *binary_info_format_label(const binaryInfo *info);

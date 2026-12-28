@@ -273,6 +273,8 @@ int open_file(const char *filename) {
     global_cfg.device_write_prompt = 0;
     global_cfg.disasm_sync_active = 0;
     global_cfg.jump_stack_count = 0;
+    global_cfg.macho_slice = 0;
+    global_cfg.macho_slice_selected = 0;
     block_clear();
     bookmarks_clear_all();
     color_markers_clear();

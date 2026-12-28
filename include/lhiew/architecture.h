@@ -16,6 +16,8 @@ int architecture_find(const char *id, size_t *index);
 size_t architecture_current_profile(void);
 /* Profile decoding the file now, selected or detected; NULL if unsupported. */
 const architectureProfile *architecture_active_profile(void);
+/* Stable command-line ID for spec, or "unsupported". */
+const char *architecture_spec_id(architectureSpec spec);
 const char *architecture_current_name(void);
 const char *architecture_detection_label(void);
 /* How the active profile was chosen: "manual", "auto" or "auto/raw". */
@@ -24,6 +26,8 @@ const char *architecture_selection_label(void);
    Choosing an architecture by hand says that it is not. */
 int architecture_report_archive(void);
 void architecture_select(size_t index);
+/* Select a 0-based slice in a universal Mach-O binary. Nonzero on success. */
+int architecture_select_slice(size_t index);
 void architecture_detect_file(void);
 /* Nonzero after moving the cursor to the detected entry. */
 int architecture_jump_to_entry(void);

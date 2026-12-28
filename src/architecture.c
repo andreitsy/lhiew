@@ -90,7 +90,15 @@ static void apply_spec(architectureSpec spec) {
 
 void architecture_detect_file(void) {
     byteSource file = file_source();
-    binary_detect(&file, &detected);
+    if (global_cfg.macho_slice_selected) {
+        if (!binary_detect_slice(&file, global_cfg.macho_slice, &detected)) {
+            global_cfg.macho_slice_selected = 0;
+            global_cfg.macho_slice = 0;
+            binary_detect(&file, &detected);
+        }
+    } else {
+        binary_detect(&file, &detected);
+    }
     detected_file = global_cfg.fp;
     detected_size = global_cfg.num_bytes;
     global_cfg.binary_detected = 1;
@@ -107,6 +115,39 @@ void architecture_detect_file(void) {
         architectureSpec unknown = {ARCH_UNKNOWN, MODE_LONG_COMPAT_32, 0};
         apply_spec(unknown);
     }
+}
+
+int architecture_select_slice(size_t index) {
+    byteSource file = file_source();
+    binaryInfo next;
+    if (!binary_detect_slice(&file, index, &next)) {
+        if (next.slice_count > 0 && index >= next.slice_count)
+            editor_set_status_message("Slice %zu out of range (0..%zu)",
+                                      index, next.slice_count - 1);
+        else if (next.format == BINARY_FORMAT_MACHO_FAT || next.format == BINARY_FORMAT_MACHO)
+            editor_set_status_message("Malformed universal Mach-O slice %zu", index);
+        else
+            editor_set_status_message("Not a universal Mach-O binary");
+        return 0;
+    }
+    detected = next;
+    detected_file = global_cfg.fp;
+    detected_size = global_cfg.num_bytes;
+    global_cfg.binary_detected = 1;
+    global_cfg.macho_slice = index;
+    global_cfg.macho_slice_selected = 1;
+    global_cfg.architecture_manual = 0;
+    global_cfg.architecture_menu = 0;
+    global_cfg.architecture_choice = 0;
+    if (detected.status == BINARY_DETECTED) {
+        apply_spec(detected.architecture);
+    } else {
+        architectureSpec unknown = {ARCH_UNKNOWN, MODE_LONG_COMPAT_32, 0};
+        apply_spec(unknown);
+    }
+    editor_set_status_message("Slice %zu/%zu: %s",
+                              index, detected.slice_count, architecture_current_name());
+    return 1;
 }
 
 static size_t matching_profile(void) {
@@ -129,6 +170,17 @@ const architectureProfile *architecture_active_profile(void) {
     return index ? &profiles[index] : NULL;
 }
 
+const char *architecture_spec_id(architectureSpec spec) {
+    for (size_t index = 1; index < architecture_profile_count(); ++index) {
+        const architectureSpec *p = &profiles[index].spec;
+        if (p->id == spec.id &&
+            p->big_endian == spec.big_endian &&
+            (p->id != ARCH_X86 || p->x86_mode == spec.x86_mode))
+            return profiles[index].id;
+    }
+    return "unsupported";
+}
+
 const char *architecture_current_name(void) {
     const architectureProfile *profile = architecture_active_profile();
     return profile ? profile->name : "Unsupported";
@@ -140,11 +192,14 @@ const char *architecture_detection_label(void) {
         return "Raw (choose architecture)";
     if (info->status == BINARY_MALFORMED)
         return "Malformed header";
-    if (info->status == BINARY_UNSUPPORTED)
+    if (info->status == BINARY_UNSUPPORTED) {
+        if (info->format == BINARY_FORMAT_MACHO_FAT)
+            return binary_format_name(info->format);
         return "Unsupported header/CPU";
+    }
     if (info->status == BINARY_ARCHIVE)
         return info->archive;
-    return binary_format_name(info->format);
+    return binary_info_format_label(info);
 }
 
 const char *architecture_selection_label(void) {

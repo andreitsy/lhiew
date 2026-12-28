@@ -46,7 +46,7 @@
 enum { CLI_OK = 0, CLI_NO_MATCH = 1, CLI_ERROR = 2 };
 
 typedef enum cliArgument {
-    OPT_OFFSET = 0, OPT_AROUND, OPT_COUNT, OPT_ARCH, OPT_BASE, OPT_SYNTAX, OPT_WIDTH, OPT_HEX, OPT_TEXT,
+    OPT_OFFSET = 0, OPT_AROUND, OPT_COUNT, OPT_ARCH, OPT_BASE, OPT_SYNTAX, OPT_SLICE, OPT_WIDTH, OPT_HEX, OPT_TEXT,
     OPT_ASM, OPT_REPLACE_HEX, OPT_REPLACE_TEXT, OPT_IGNORE_CASE,
     OPT_BACKWARD, OPT_NAME, OPT_ORDINAL, OPT_EXPR, OPT_PROGRAM, OPT_SCRIPT, OPT_XOR,
     OPT_OUTPUT, OPT_DEST_OFFSET, OPT_EXTRACT_OFFSET, OPT_MODE, OPT_INSERT, OPT_NOP, OPT_RANDOM,
@@ -68,6 +68,7 @@ static const cliOption option_table[OPT_LIMIT] = {
     [OPT_ARCH] = {"--arch", "ID", "Decode for this architecture, not the detected one"},
     [OPT_BASE] = {"--base", "ADDR", "Rebase disassembly addresses (hex or *ADDR for cursor)"},
     [OPT_SYNTAX] = {"--syntax", "STYLE", "x86 disassembly syntax: att (default) or intel"},
+    [OPT_SLICE] = {"--slice", "N", "Select 0-based slice index in a universal Mach-O binary"},
     [OPT_WIDTH] = {"--width", "N", "Terminal width in columns, or unit width (1, 2, 4, 8) for crypt"},
     [OPT_HEX] = {"--hex", "BYTES", "Hex byte pairs (or ?? wildcard in search/replace)"},
     [OPT_TEXT] = {"--text", "TEXT", "The bytes of TEXT, without escape sequences"},
@@ -277,14 +278,45 @@ static int go_to(const char *text) {
 static int run_info(const cliOptions *options) {
     (void)options;
     const architectureProfile *profile = architecture_active_profile();
+    byteSource file = file_source();
+    binaryFatSlice slices[BINARY_FAT_MAX_SLICES];
+    size_t slice_count = 0;
+    int is_fat = binary_macho_fat_slices(&file, slices, BINARY_FAT_MAX_SLICES, &slice_count);
+
     put(json ? "{\"size\":%zu" : "size: %zu\n", global_cfg.num_bytes);
     put(json ? ",\"detected\":\"%s\"" : "detected: %s\n", architecture_detection_label());
     put(json ? ",\"architecture\":\"%s\",\"selection\":\"%s\"" : "architecture: %s (%s)\n",
         profile ? profile->id : "unsupported", architecture_selection_label());
     if (architecture_jump_to_entry())
-        put(json ? ",\"entry\":\"0x%zx\"}\n" : "entry: 0x%zx\n", global_cfg.cur_byte);
+        put(json ? ",\"entry\":\"0x%zx\"" : "entry: 0x%zx\n", global_cfg.cur_byte);
     else
-        put_text(json ? ",\"entry\":null}\n" : "entry: none\n");
+        put_text(json ? ",\"entry\":null" : "entry: none\n");
+    if (global_cfg.macho_slice_selected)
+        put(json ? ",\"slice\":%zu" : "slice: %zu\n", global_cfg.macho_slice);
+    if (is_fat) {
+        if (json) {
+            put_text(",\"slices\":[");
+            for (size_t i = 0; i < slice_count; ++i) {
+                put("%s{\"index\":%zu,\"name\":", i ? ",\n" : "\n", i);
+                put_json_string(slices[i].name, strlen(slices[i].name));
+                put(",\"cpu_type\":\"0x%" PRIx32 "\",\"cpu_subtype\":\"0x%" PRIx32
+                    "\",\"offset\":\"0x%zx\",\"size\":%zu,\"architecture\":\"%s\"}",
+                    slices[i].cpu_type, slices[i].cpu_subtype,
+                    slices[i].offset, slices[i].size,
+                    architecture_spec_id(slices[i].arch));
+            }
+            put_text("\n]");
+        } else {
+            put("slices: %zu\n", slice_count);
+            for (size_t i = 0; i < slice_count; ++i) {
+                put("  slice %zu: %s offset=0x%zx size=0x%zx (%s)\n",
+                    i, slices[i].name, slices[i].offset, slices[i].size,
+                    architecture_spec_id(slices[i].arch));
+            }
+        }
+    }
+    if (json)
+        put_text("}\n");
     return CLI_OK;
 }
 
@@ -440,6 +472,8 @@ static void put_record(const executableRow *row) {
     } else if (row->ordinal_offset != SIZE_MAX || row->has_ordinal) {
         put(",\"ordinal\":%" PRIu32, row->ordinal);
     }
+    if (row->is_slice)
+        put(",\"slice\":%zu", row->slice_index);
     put(",\"editable\":%s}", row->editable ? "true" : "false");
 }
 
@@ -461,7 +495,10 @@ static int list_records(const cliOptions *options, executableTab tab) {
     size_t filter_len = filter ? strlen(filter) : 0;
     size_t shown = 0;
     byteSource file = file_source();
-    executable_parse(&file, &records);
+    if (global_cfg.macho_slice_selected)
+        executable_parse_slice(&file, global_cfg.macho_slice, &records);
+    else
+        executable_parse(&file, &records);
     if (json) {
         put("{\"format\":\"%s\",\"status\":\"%s\",\"message\":", records.format,
             statuses[records.status]);
@@ -519,7 +556,10 @@ static int run_resources(const cliOptions *options) {
         return report("offset '%s': %s", extract_arg, errbuf);
     file_refresh();
     byteSource file = file_source();
-    executable_parse(&file, &records);
+    if (global_cfg.macho_slice_selected)
+        executable_parse_slice(&file, global_cfg.macho_slice, &records);
+    else
+        executable_parse(&file, &records);
     if (records.status != EXE_OK)
         return report("%s", records.message);
     const executableRow *match = NULL;
@@ -685,7 +725,10 @@ static int run_edit_import(const cliOptions *options) {
     if (!options->values[OPT_OFFSET] || !value || (name && options->values[OPT_ORDINAL]))
         return report("edit-import needs --offset and either --name or --ordinal");
     byteSource file = file_source();
-    executable_parse(&file, &records);
+    if (global_cfg.macho_slice_selected)
+        executable_parse_slice(&file, global_cfg.macho_slice, &records);
+    else
+        executable_parse(&file, &records);
     if (records.status != EXE_OK)
         return report("%s", records.message);
     const executableRow *row = NULL;
@@ -1562,14 +1605,14 @@ static int run_devices(const cliOptions *options) {
 #define EDITING (BIT(OPT_OFFSET) | BIT(OPT_DRY_RUN) | BIT(OPT_JSON))
 
 static const cliCommand commands[] = {
-    {"info", run_info, HEX_MODE, BIT(OPT_JSON), 0,
+    {"info", run_info, HEX_MODE, BIT(OPT_SLICE) | BIT(OPT_JSON), 0,
      "Show the size, detected format, architecture and entry point"},
     {"hex", run_bytes, HEX_MODE, LISTING, 256,
      "Show bytes in hexadecimal and as text"},
     {"text", run_bytes, TEXT_MODE, LISTING, 1024,
      "Show bytes as text"},
     {"disasm", run_disasm, DISASSEMBLER_MODE,
-     LISTING | BIT(OPT_AROUND) | BIT(OPT_ARCH) | BIT(OPT_BASE) | BIT(OPT_SYNTAX), 32,
+     LISTING | BIT(OPT_AROUND) | BIT(OPT_ARCH) | BIT(OPT_BASE) | BIT(OPT_SYNTAX) | BIT(OPT_SLICE), 32,
      "Show instructions, by default from the entry point"},
     {"search", run_search, HEX_MODE,
      LISTING | BIT(OPT_HEX) | BIT(OPT_TEXT) | BIT(OPT_BACKWARD) | BIT(OPT_IGNORE_CASE), 100,
@@ -1593,9 +1636,9 @@ static const cliCommand commands[] = {
      BIT(OPT_PATTERN) | BIT(OPT_OFFSET) | BIT(OPT_COUNT) | BIT(OPT_ARCH) |
          BIT(OPT_BASE) | BIT(OPT_SYNTAX) | BIT(OPT_JSON),
      100, "Search instructions for a / wildcard sequence (1..16 instructions)"},
-    {"imports", run_imports, HEX_MODE, BIT(OPT_FILTER) | BIT(OPT_JSON), 0,
+    {"imports", run_imports, HEX_MODE, BIT(OPT_FILTER) | BIT(OPT_SLICE) | BIT(OPT_JSON), 0,
      "List imported modules and symbols (ELF, PE, TE, Mach-O, NE, LE, LX, MZ, NLM)"},
-    {"headers", run_headers, HEX_MODE, BIT(OPT_FILTER) | BIT(OPT_JSON), 0,
+    {"headers", run_headers, HEX_MODE, BIT(OPT_FILTER) | BIT(OPT_SLICE) | BIT(OPT_JSON), 0,
      "List headers, sections and segments (ELF, PE, TE, Mach-O, NE, LE, LX, MZ, NLM)"},
     {"exports", run_exports, HEX_MODE, BIT(OPT_FILTER) | BIT(OPT_JSON), 0,
      "List exported symbols (PE, NE, LE, LX)"},
@@ -1738,6 +1781,18 @@ static cliArgument read_argument(const cliCommand *command, char ***next, const 
     return option;
 }
 
+static int read_nonneg_number(const char *text, size_t *number) {
+    char *end;
+    if (!text || text[0] < '0' || text[0] > '9')
+        return 0;
+    errno = 0;
+    unsigned long long value = strtoull(text, &end, 10);
+    if (*end || errno || (size_t)value != value)
+        return 0;
+    *number = (size_t)value;
+    return 1;
+}
+
 static int read_number(const char *text, size_t *number) {
     char *end;
     int hex = text[0] == '0' && (text[1] == 'x' || text[1] == 'X');
@@ -1809,6 +1864,18 @@ static int open_view(const cliOptions *options, const char *file) {
         report("cannot open '%s': %s", file,
                errno == EINVAL ? "Not a regular file or block device" : strerror(errno));
         return 0;
+    }
+    const char *slice_arg = options->values[OPT_SLICE];
+    if (slice_arg) {
+        size_t slice_index = 0;
+        if (!read_nonneg_number(slice_arg, &slice_index)) {
+            report("--slice '%s' is not a non-negative integer", slice_arg);
+            return 0;
+        }
+        if (!architecture_select_slice(slice_index)) {
+            report("--slice %zu: %s", slice_index, global_cfg.statusmsg);
+            return 0;
+        }
     }
     if (architecture)
         architecture_select(profile);

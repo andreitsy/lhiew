@@ -18,6 +18,9 @@ int exe_parse_linear(byteSource *file, size_t header, executableInfo *info);
 int exe_parse_nlm(byteSource *file, executableInfo *info);
 int exe_parse_elf(byteSource *file, executableInfo *info);
 int exe_parse_macho(byteSource *file, executableInfo *info);
+int exe_parse_macho_at(byteSource *file, size_t base_offset, size_t slice_size,
+                       executableInfo *info);
+int exe_parse_macho_fat(byteSource *file, executableInfo *info);
 int exe_parse_te(byteSource *file, executableInfo *info);
 int exe_parse_mz(byteSource *file, executableInfo *info);
 int exe_fixups_add(executableFixups *fixups, size_t start, size_t length);
