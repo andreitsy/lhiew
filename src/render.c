@@ -573,6 +573,11 @@ void editor_draw_status_bar(append_buffer *ab) {
         if (len + blk_len <= width && len + blk_len < sizeof(status))
             memcpy(status + len, blk, blk_len + 1);
     }
+    if (global_cfg.insert_mode) {
+        size_t len = strlen(status);
+        if (len + 4 <= width && len + 4 < sizeof(status))
+            memcpy(status + len, " INS", 5);
+    }
     if (global_cfg.mode == TEXT_MODE && global_cfg.text_col_offset) {
         char col_buf[32];
         snprintf(col_buf, sizeof(col_buf), " COL:%zu", global_cfg.text_col_offset);

@@ -1,5 +1,6 @@
 #include "lhiew/types.h"
 #include "lhiew/cli.h"
+#include "byte_reader.h"
 #include "lhiew/addressing.h"
 #include "lhiew/analysis.h"
 #include "lhiew/append_buffer.h"
@@ -48,7 +49,7 @@ typedef enum cliArgument {
     OPT_OFFSET = 0, OPT_AROUND, OPT_COUNT, OPT_ARCH, OPT_BASE, OPT_SYNTAX, OPT_WIDTH, OPT_HEX, OPT_TEXT,
     OPT_ASM, OPT_REPLACE_HEX, OPT_REPLACE_TEXT, OPT_IGNORE_CASE,
     OPT_BACKWARD, OPT_NAME, OPT_ORDINAL, OPT_EXPR, OPT_PROGRAM, OPT_SCRIPT, OPT_XOR,
-    OPT_OUTPUT, OPT_DEST_OFFSET, OPT_EXTRACT_OFFSET, OPT_NOP, OPT_RANDOM,
+    OPT_OUTPUT, OPT_DEST_OFFSET, OPT_EXTRACT_OFFSET, OPT_MODE, OPT_INSERT, OPT_NOP, OPT_RANDOM,
     OPT_MIN_LEN, OPT_FILTER, OPT_UTF16, OPT_MODULE, OPT_PATTERN,
     OPT_DRY_RUN, OPT_JSON, OPT_HELP, OPT_LIMIT,
     ARG_FILE, ARG_END, ARG_INVALID
@@ -81,9 +82,11 @@ static const cliOption option_table[OPT_LIMIT] = {
     [OPT_PROGRAM] = {"--program", "TEXT", "Crypt VM instructions (separated by newlines)"},
     [OPT_SCRIPT] = {"--script", "PATH", "Read Crypt VM instructions from a .cry file"},
     [OPT_XOR] = {"--xor", "HEX", "Repeating hexadecimal XOR key, such as \"de ad\""},
-    [OPT_OUTPUT] = {"--output", "PATH", "Destination file path for extract or resources"},
-    [OPT_DEST_OFFSET] = {"--dest-offset", "OFFSET", "Destination offset (0x..., 0, or append)"},
+    [OPT_OUTPUT] = {"--output", "PATH", "Destination file path for extract, print-block or resources"},
+    [OPT_DEST_OFFSET] = {"--dest-offset", "OFFSET", "Destination offset (0x..., 0, or append for extract)"},
     [OPT_EXTRACT_OFFSET] = {"--extract-offset", "OFFSET", "Resource file offset to extract to --output"},
+    [OPT_MODE] = {"--mode", "MODE", "Formatted export mode for print-block: hex (default) or disasm"},
+    [OPT_INSERT] = {"--insert", NULL, "Insert copied bytes instead of overwriting in copy-block"},
     [OPT_NOP] = {"--nop", NULL, "Fill with architecture-appropriate NOP bytes"},
     [OPT_RANDOM] = {"--random", NULL, "Fill with random bytes"},
     [OPT_MIN_LEN] = {"--min-len", "N", "Minimum string length (default 4, minimum 4)"},
@@ -862,6 +865,205 @@ static int run_extract(const cliOptions *options) {
     return CLI_OK;
 }
 
+static int parse_file_offset_arg(const char *arg, size_t *target) {
+    if (!cli_offset_allowed(arg)) {
+        report("offset '%s' needs a 0x prefix, unless it is 0, entry or end", arg);
+        return 0;
+    }
+    char errbuf[160] = {0};
+    if (!addressing_parse_goto(arg, strlen(arg), target, errbuf, sizeof(errbuf))) {
+        report("offset '%s': %s", arg, errbuf);
+        return 0;
+    }
+    return 1;
+}
+
+static int run_print_block(const cliOptions *options) {
+    if (!options->values[OPT_OFFSET] || !options->values[OPT_COUNT] || !options->values[OPT_OUTPUT])
+        return report("print-block needs --offset, --count and --output");
+    editorMode mode = HEX_MODE;
+    const char *mode_name = "hex";
+    const char *mode_arg = options->values[OPT_MODE];
+    if (mode_arg) {
+        if (!strcasecmp(mode_arg, "hex")) {
+            mode = HEX_MODE;
+            mode_name = "hex";
+        } else if (!strcasecmp(mode_arg, "disasm")) {
+            mode = DISASSEMBLER_MODE;
+            mode_name = "disasm";
+        } else {
+            return report("unknown mode '%s'; use hex or disasm", mode_arg);
+        }
+    }
+    size_t offset = global_cfg.cur_byte;
+    size_t count = options->count;
+    if (!byte_span(global_cfg.num_bytes, offset, count))
+        return report("the print-block range at 0x%zx (%zu bytes) exceeds the file size 0x%zx",
+                      offset, count, global_cfg.num_bytes);
+    size_t end = offset + count - 1;
+    const char *output_path = options->values[OPT_OUTPUT];
+    if (!block_ops_export_formatted(offset, end, mode, output_path))
+        return report_status();
+    if (json) {
+        put("{\"offset\":\"0x%zx\",\"count\":%zu,\"mode\":\"%s\",\"output\":",
+            offset, count, mode_name);
+        put_json_string(output_path, strlen(output_path));
+        put_text("}\n");
+    } else {
+        put("Printed %zu byte%s (%s) to %s\n",
+            count, count == 1 ? "" : "s", mode_name, output_path);
+    }
+    return CLI_OK;
+}
+
+static int run_insert(const cliOptions *options) {
+    if (!options->values[OPT_OFFSET] || !options->values[OPT_COUNT])
+        return report("insert needs --offset and --count");
+    size_t offset = global_cfg.cur_byte;
+    size_t count = options->count;
+    size_t old_size = global_cfg.num_bytes;
+    if (count > SIZE_MAX - old_size ||
+        (uint64_t)old_size > (uint64_t)INT64_MAX - (uint64_t)count)
+        return report("resulting file size overflow");
+    size_t new_size = old_size + count;
+    int dry_run = options->values[OPT_DRY_RUN] != NULL;
+    if (dry_run) {
+        if (!block_ops_can_modify())
+            return report_status();
+    } else if (!block_ops_insert_zeros(offset, count)) {
+        return report_status();
+    }
+    if (json) {
+        put("{\"offset\":\"0x%zx\",\"count\":%zu,\"old_size\":%zu,\"new_size\":%zu,\"saved\":%s}\n",
+            offset, count, old_size, new_size, dry_run ? "false" : "true");
+    } else if (dry_run) {
+        put("Dry run: would insert %zu NUL byte%s at 0x%zx (size %zu -> %zu)\n",
+            count, count == 1 ? "" : "s", offset, old_size, new_size);
+    } else {
+        put("Inserted %zu NUL byte%s at 0x%zx (size %zu -> %zu)\n",
+            count, count == 1 ? "" : "s", offset, old_size, new_size);
+    }
+    return CLI_OK;
+}
+
+static int run_delete(const cliOptions *options) {
+    if (!options->values[OPT_OFFSET] || !options->values[OPT_COUNT])
+        return report("delete needs --offset and --count");
+    size_t offset = global_cfg.cur_byte;
+    size_t count = options->count;
+    size_t old_size = global_cfg.num_bytes;
+    if (!byte_span(old_size, offset, count))
+        return report("the delete range at 0x%zx (%zu bytes) exceeds the file size 0x%zx",
+                      offset, count, old_size);
+    size_t end = offset + count - 1;
+    size_t new_size = old_size - count;
+    int dry_run = options->values[OPT_DRY_RUN] != NULL;
+    if (dry_run) {
+        if (!block_ops_can_modify())
+            return report_status();
+    } else if (!block_ops_delete_range(offset, end)) {
+        return report_status();
+    }
+    if (json) {
+        put("{\"offset\":\"0x%zx\",\"count\":%zu,\"old_size\":%zu,\"new_size\":%zu,\"saved\":%s}\n",
+            offset, count, old_size, new_size, dry_run ? "false" : "true");
+    } else if (dry_run) {
+        put("Dry run: would delete %zu byte%s at 0x%zx (size %zu -> %zu)\n",
+            count, count == 1 ? "" : "s", offset, old_size, new_size);
+    } else {
+        put("Deleted %zu byte%s at 0x%zx (size %zu -> %zu)\n",
+            count, count == 1 ? "" : "s", offset, old_size, new_size);
+    }
+    return CLI_OK;
+}
+
+static int run_copy_block(const cliOptions *options) {
+    if (!options->values[OPT_OFFSET] || !options->values[OPT_COUNT] ||
+        !options->values[OPT_DEST_OFFSET])
+        return report("copy-block needs --offset, --count and --dest-offset");
+    size_t offset = global_cfg.cur_byte;
+    size_t count = options->count;
+    size_t old_size = global_cfg.num_bytes;
+    int insert = options->values[OPT_INSERT] != NULL;
+    if (!byte_span(old_size, offset, count))
+        return report("the copy-block source range at 0x%zx (%zu bytes) exceeds the file size 0x%zx",
+                      offset, count, old_size);
+    size_t dest = 0;
+    if (!parse_file_offset_arg(options->values[OPT_DEST_OFFSET], &dest))
+        return CLI_ERROR;
+    size_t new_size = old_size;
+    if (insert) {
+        if (count > SIZE_MAX - old_size ||
+            (uint64_t)old_size > (uint64_t)INT64_MAX - (uint64_t)count)
+            return report("resulting file size overflow");
+        new_size = old_size + count;
+    } else if (!byte_span(old_size, dest, count)) {
+        return report("destination range at 0x%zx (%zu bytes) exceeds the file size 0x%zx (use --insert to grow)",
+                      dest, count, old_size);
+    }
+    size_t end = offset + count - 1;
+    int dry_run = options->values[OPT_DRY_RUN] != NULL;
+    if (dry_run) {
+        if (!block_ops_can_modify())
+            return report_status();
+    } else if (!block_ops_copy_range(offset, end, dest, insert)) {
+        return report_status();
+    }
+    if (json) {
+        put("{\"offset\":\"0x%zx\",\"count\":%zu,\"dest_offset\":\"0x%zx\",\"insert\":%s,"
+            "\"old_size\":%zu,\"new_size\":%zu,\"saved\":%s}\n",
+            offset, count, dest, insert ? "true" : "false",
+            old_size, new_size, dry_run ? "false" : "true");
+    } else if (dry_run) {
+        put("Dry run: would copy %zu byte%s from 0x%zx to 0x%zx (%s, size %zu -> %zu)\n",
+            count, count == 1 ? "" : "s", offset, dest,
+            insert ? "insert" : "overwrite", old_size, new_size);
+    } else {
+        put("Copied %zu byte%s from 0x%zx to 0x%zx (%s, size %zu -> %zu)\n",
+            count, count == 1 ? "" : "s", offset, dest,
+            insert ? "insert" : "overwrite", old_size, new_size);
+    }
+    return CLI_OK;
+}
+
+static int run_move_block(const cliOptions *options) {
+    if (!options->values[OPT_OFFSET] || !options->values[OPT_COUNT] ||
+        !options->values[OPT_DEST_OFFSET])
+        return report("move-block needs --offset, --count and --dest-offset");
+    size_t offset = global_cfg.cur_byte;
+    size_t count = options->count;
+    size_t old_size = global_cfg.num_bytes;
+    if (!byte_span(old_size, offset, count))
+        return report("the move-block source range at 0x%zx (%zu bytes) exceeds the file size 0x%zx",
+                      offset, count, old_size);
+    size_t dest = 0;
+    if (!parse_file_offset_arg(options->values[OPT_DEST_OFFSET], &dest))
+        return CLI_ERROR;
+    if (!byte_span(old_size, dest, count))
+        return report("destination range at 0x%zx (%zu bytes) exceeds the file size 0x%zx",
+                      dest, count, old_size);
+    size_t end = offset + count - 1;
+    int dry_run = options->values[OPT_DRY_RUN] != NULL;
+    if (dry_run) {
+        if (!block_ops_can_modify())
+            return report_status();
+    } else if (!block_ops_move_range(offset, end, dest)) {
+        return report_status();
+    }
+    if (json) {
+        put("{\"offset\":\"0x%zx\",\"count\":%zu,\"dest_offset\":\"0x%zx\","
+            "\"old_size\":%zu,\"new_size\":%zu,\"saved\":%s}\n",
+            offset, count, dest, old_size, old_size, dry_run ? "false" : "true");
+    } else if (dry_run) {
+        put("Dry run: would move %zu byte%s from 0x%zx to 0x%zx (size %zu)\n",
+            count, count == 1 ? "" : "s", offset, dest, old_size);
+    } else {
+        put("Moved %zu byte%s from 0x%zx to 0x%zx (size %zu)\n",
+            count, count == 1 ? "" : "s", offset, dest, old_size);
+    }
+    return CLI_OK;
+}
+
 static void put_range(size_t offset, size_t count, char sign) {
     size_t left = count;
     global_cfg.cur_byte = offset;
@@ -1416,6 +1618,22 @@ static const cliCommand commands[] = {
      BIT(OPT_OFFSET) | BIT(OPT_COUNT) | BIT(OPT_OUTPUT) | BIT(OPT_DEST_OFFSET) |
      BIT(OPT_XOR) | BIT(OPT_JSON), 0,
      "Write a byte range to an output file, with optional offset, append or XOR"},
+    {"print-block", run_print_block, HEX_MODE,
+     BIT(OPT_OFFSET) | BIT(OPT_COUNT) | BIT(OPT_OUTPUT) | BIT(OPT_MODE) |
+     BIT(OPT_ARCH) | BIT(OPT_BASE) | BIT(OPT_SYNTAX) | BIT(OPT_WIDTH) | BIT(OPT_JSON), 0,
+     "Export a byte range as formatted hex or disassembly text"},
+    {"insert", run_insert, HEX_MODE,
+     EDITING | BIT(OPT_COUNT), 0,
+     "Insert NUL bytes at --offset, growing FILE (with FILE.backup)"},
+    {"delete", run_delete, HEX_MODE,
+     EDITING | BIT(OPT_COUNT), 0,
+     "Delete --count bytes at --offset, truncating FILE (with FILE.backup)"},
+    {"copy-block", run_copy_block, HEX_MODE,
+     EDITING | BIT(OPT_COUNT) | BIT(OPT_DEST_OFFSET) | BIT(OPT_INSERT), 0,
+     "Copy a byte range within FILE (overwrite or --insert, with FILE.backup)"},
+    {"move-block", run_move_block, HEX_MODE,
+     EDITING | BIT(OPT_COUNT) | BIT(OPT_DEST_OFFSET), 0,
+     "Move a byte range within FILE preserving file size (with FILE.backup)"},
     {"fill", run_fill, HEX_MODE,
      EDITING | BIT(OPT_COUNT) | BIT(OPT_HEX) | BIT(OPT_TEXT) | BIT(OPT_NOP) |
      BIT(OPT_RANDOM) | BIT(OPT_ARCH), 0,
@@ -1561,6 +1779,9 @@ static int read_options(cliOptions *options, const char **file) {
 static int open_view(const cliOptions *options, const char *file) {
     /* Instruction text is never cut by default. */
     size_t width = options->command->mode == DISASSEMBLER_MODE ? 256 : 80, profile = 0;
+    if (!strcmp(options->command->name, "print-block") &&
+        options->values[OPT_MODE] && !strcasecmp(options->values[OPT_MODE], "disasm"))
+        width = 256;
     const char *value = options->values[OPT_WIDTH];
     if (value && strcmp(options->command->name, "crypt") != 0 &&
         (!read_number(value, &width) || width < SCREENCOLS_MIN || width > UINT16_MAX)) {

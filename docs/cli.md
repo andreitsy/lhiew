@@ -59,7 +59,12 @@ same edits.
 | Edit bytes and save: `F3`, `Tab`, `F9` | `patch --hex`, `patch --text` |
 | Inline x86/AVX assembler: `A` or `F3`, `Tab` in Disassembler mode (`F4` variants) | `patch --asm` (with `--arch`, `--base`) |
 | Block PutBlk: `F2` | `extract --offset --count --output` |
+| Formatted block print/export: `Shift-F4` | `print-block --offset --count --output [--mode hex\|disasm]` |
 | Block fill: `Alt-F2` | `fill --hex`, `fill --text`, `fill --nop`, `fill --random` |
+| Insert NUL bytes: `Shift-F3` | `insert --offset --count` |
+| Delete block & truncate: `Shift-F2` | `delete --offset --count` |
+| In-file block copy (`Ins` insert/overwrite): `Shift-F5` | `copy-block --offset --count --dest-offset [--insert]` |
+| In-file block move: `Shift-F6` | `move-block --offset --count --dest-offset` |
 | Transform bytes with Crypt VM or XOR | `crypt --program`, `crypt --script`, `crypt --xor` |
 | Try an edit, then discard it: `d` | `--dry-run` |
 | Calculator: `Alt-=`, `=` | `calc --expr` |
@@ -104,6 +109,10 @@ there may be no further match from `next_offset` on.
 | `patch`, `edit-import`, `crypt`, `fill` | `before` and `after` rows, `changed` bytes, `saved` |
 | `replace` | `before` and `after` rows, `matches`, `changed` bytes, `saved` |
 | `extract` | `offset`, `count`, `output`, `dest_offset` (`0x...` or `"append"`), `written` |
+| `print-block` | `offset`, `count`, `mode` (`"hex"` or `"disasm"`), `output` |
+| `insert`, `delete` | `offset`, `count`, `old_size`, `new_size`, `saved` |
+| `copy-block` | `offset`, `count`, `dest_offset`, `insert`, `old_size`, `new_size`, `saved` |
+| `move-block` | `offset`, `count`, `dest_offset`, `old_size`, `new_size`, `saved` |
 | `calc` | `hex`, `unsigned`, `signed`, `octal`, `binary` |
 | `devices` | `devices`, each with `name`, `path`, `major`, `minor`, `blocks`, `size`, `human_size`, `type` (`disk` or `partition`) |
 | `plugin` | `plugin`, `code`, `status`, `changed`, `saved`, `reloaded`, `offset` |
@@ -181,6 +190,28 @@ key:
 ```sh
 lhiew extract a.out --offset 0x100 --count 64 --output slice.bin --xor "5a"
 lhiew extract a.out --offset 0x140 --count 32 --output slice.bin --dest-offset append
+```
+
+`print-block` exports `--count` bytes starting at `--offset` as formatted plain
+text into `--output`, using `--mode hex` (default) or `--mode disasm` (with
+optional `--arch`, `--base`, `--syntax`, and user symbol `<name>:` labels and
+`; <comment>` annotations loaded from `FILE.names`):
+
+```sh
+lhiew print-block a.out --offset 0x0 --count 64 --output dump.txt --mode hex
+lhiew print-block exit.elf --offset entry --count 12 --output code.asm --mode disasm --syntax intel
+```
+
+`insert`, `delete`, `copy-block`, and `move-block` rebuild `FILE` safely through
+a sibling temporary file in bounded 64 KiB chunks (`fsync`, atomic `rename`,
+parent directory `fsync`), first preserving the original bytes in `FILE.backup`
+unless `--dry-run` is given:
+
+```sh
+lhiew insert data.bin --offset 0x10 --count 32
+lhiew delete data.bin --offset 0x10 --count 32 --dry-run
+lhiew copy-block data.bin --offset 0x0 --count 16 --dest-offset 0x8 --insert
+lhiew move-block data.bin --offset 0x0 --count 16 --dest-offset 0x20
 ```
 
 `fill` overwrites `--count` bytes starting at `--offset` with a repeating

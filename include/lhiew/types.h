@@ -131,6 +131,7 @@ typedef struct editorConfig {
     size_t            architecture_choice;
     int               binary_detected;
     int               editing;
+    int               insert_mode;
     int               edit_ascii;
     int               edit_nibble;
     int               edit_from_disasm;

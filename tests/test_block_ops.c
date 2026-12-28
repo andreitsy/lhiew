@@ -6,6 +6,10 @@
 #include "lhiew/editor.h"
 #include "lhiew/file_buffer.h"
 #include "lhiew/hex_edit.h"
+#include "lhiew/input.h"
+#include "lhiew/names.h"
+#include "lhiew/render.h"
+#include "lhiew/terminal.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -31,6 +35,7 @@ static void cleanup_files(void) {
     free(global_cfg.filename);
     global_cfg.filename = NULL;
     unlink(TMP_ACTIVE);
+    rmdir(TMP_BACKUP);
     unlink(TMP_BACKUP);
     unlink(TMP_OUT);
     unlink(TMP_IN);
@@ -404,6 +409,464 @@ static void test_interactive_prompts_put_get_fill(void) {
     cleanup_files();
 }
 
+static void test_export_formatted_hex_and_disasm_with_names(void) {
+    /* x86-64: mov eax, 0x3c; mov edi, 0x2a; syscall */
+    const uint8_t code[12] = {
+        0xb8, 0x3c, 0x00, 0x00, 0x00,
+        0xbf, 0x2a, 0x00, 0x00, 0x00,
+        0x0f, 0x05,
+    };
+    open_active(code, sizeof(code));
+    global_cfg.architecture = ARCH_X86;
+    global_cfg.disassembler_mode = MODE_LONG_COMPAT_64;
+    global_cfg.architecture_manual = 1;
+
+    ASSERT(names_set_symbol(0, "exit_entry"));
+    ASSERT(names_set_comment(0, "exit syscall number"));
+    ASSERT(names_set_symbol(10, "$do_syscall"));
+    ASSERT(names_set_comment(10, "invoke kernel"));
+
+    /* Formatted Hex export */
+    ASSERT(block_ops_export_formatted(0, sizeof(code) - 1, HEX_MODE, TMP_OUT));
+    uint8_t *raw = NULL;
+    size_t raw_len = 0;
+    ASSERT(read_file_bytes(TMP_OUT, &raw, &raw_len));
+    char *hex_txt = malloc(raw_len + 1);
+    ASSERT(hex_txt != NULL);
+    memcpy(hex_txt, raw, raw_len);
+    hex_txt[raw_len] = '\0';
+    free(raw);
+    ASSERT(strchr(hex_txt, '\x1b') == NULL);
+    ASSERT(strstr(hex_txt, "00000000  b8 3c 00 00 00 bf 2a 00 00 00 0f 05") != NULL);
+    free(hex_txt);
+
+    /* Formatted Disasm export with <name>: labels and ; <comment> annotations */
+    ASSERT(block_ops_export_formatted(0, sizeof(code) - 1, DISASSEMBLER_MODE, TMP_OUT));
+    ASSERT(read_file_bytes(TMP_OUT, &raw, &raw_len));
+    char *asm_txt = malloc(raw_len + 1);
+    ASSERT(asm_txt != NULL);
+    memcpy(asm_txt, raw, raw_len);
+    asm_txt[raw_len] = '\0';
+    free(raw);
+    ASSERT(strchr(asm_txt, '\x1b') == NULL);
+    ASSERT(strstr(asm_txt, "exit_entry:\n00000000  ") != NULL);
+    ASSERT(strstr(asm_txt, "mov $0x3C, %eax ; exit syscall number\n") != NULL);
+    ASSERT(strstr(asm_txt, "mov $0x2A, %edi\n") != NULL);
+    ASSERT(strstr(asm_txt, "$do_syscall:\n0000000a  ") != NULL);
+    ASSERT(strstr(asm_txt, "syscall ; invoke kernel\n") != NULL);
+    free(asm_txt);
+
+    /* Intel syntax export */
+    global_cfg.intel_syntax = 1;
+    ASSERT(block_ops_export_formatted(0, 4, DISASSEMBLER_MODE, TMP_OUT));
+    ASSERT(read_file_bytes(TMP_OUT, &raw, &raw_len));
+    asm_txt = malloc(raw_len + 1);
+    ASSERT(asm_txt != NULL);
+    memcpy(asm_txt, raw, raw_len);
+    asm_txt[raw_len] = '\0';
+    free(raw);
+    ASSERT(strstr(asm_txt, "mov eax, 0x3C ; exit syscall number\n") != NULL);
+    free(asm_txt);
+
+    /* Reject invalid ranges, empty path, and overwriting the open file */
+    ASSERT(!block_ops_export_formatted(0, 4, HEX_MODE, ""));
+    ASSERT(!block_ops_export_formatted(6, 4, HEX_MODE, TMP_OUT));
+    ASSERT(!block_ops_export_formatted(0, sizeof(code), HEX_MODE, TMP_OUT));
+    ASSERT(!block_ops_export_formatted(0, 4, HEX_MODE, TMP_ACTIVE));
+
+    cleanup_files();
+}
+
+static void test_insert_zeros_and_delete_truncate(void) {
+    const uint8_t orig[8] = {'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'};
+    open_active(orig, sizeof(orig));
+    ASSERT_EQ(chmod(TMP_ACTIVE, 0755), 0);
+
+    /* Rejected calls create no backup */
+    ASSERT(!block_ops_insert_zeros(0, 0));
+    ASSERT(!block_ops_insert_zeros(9, 2));
+    ASSERT(!block_ops_delete_range(5, 3));
+    ASSERT(!block_ops_delete_range(0, 8));
+    ASSERT(access(TMP_BACKUP, F_OK) != 0);
+
+    /* Insert 4 NULs in the middle at offset 3 */
+    ASSERT(block_ops_insert_zeros(3, 4));
+    ASSERT_EQ(global_cfg.num_bytes, (size_t)12);
+    ASSERT_EQ(global_cfg.cur_byte, (size_t)3);
+    struct stat st;
+    ASSERT_EQ(stat(TMP_ACTIVE, &st), 0);
+    ASSERT_EQ((st.st_mode & 0777), (mode_t)0755);
+
+    uint8_t buf[16];
+    ASSERT(file_read(0, buf, 12));
+    const uint8_t expected1[12] = {'A', 'B', 'C', 0, 0, 0, 0, 'D', 'E', 'F', 'G', 'H'};
+    ASSERT(memcmp(buf, expected1, 12) == 0);
+
+    /* Insert 2 NULs at EOF */
+    ASSERT(block_ops_insert_zeros(12, 2));
+    ASSERT_EQ(global_cfg.num_bytes, (size_t)14);
+    ASSERT(file_read(0, buf, 14));
+    ASSERT_EQ(buf[12], (uint8_t)0);
+    ASSERT_EQ(buf[13], (uint8_t)0);
+
+    /* Delete [3, 6] (the 4 inserted NULs) and trailing 2 NULs */
+    ASSERT(block_ops_delete_range(3, 6));
+    ASSERT_EQ(global_cfg.num_bytes, (size_t)10);
+    ASSERT(block_ops_delete_range(8, 9));
+    ASSERT_EQ(global_cfg.num_bytes, (size_t)8);
+    ASSERT(file_read(0, buf, 8));
+    ASSERT(memcmp(buf, orig, 8) == 0);
+
+    /* Delete entire file -> truncates cleanly to 0 bytes */
+    ASSERT(block_ops_delete_range(0, 7));
+    ASSERT_EQ(global_cfg.num_bytes, (size_t)0);
+    ASSERT_EQ(global_cfg.cur_byte, (size_t)0);
+
+    /* Insert into empty 0-byte file */
+    ASSERT(block_ops_insert_zeros(0, 5));
+    ASSERT_EQ(global_cfg.num_bytes, (size_t)5);
+    ASSERT(file_read(0, buf, 5));
+    for (size_t i = 0; i < 5; ++i)
+        ASSERT_EQ(buf[i], (uint8_t)0);
+
+    /* Original .backup was preserved untouched across all operations */
+    uint8_t *backup = NULL;
+    size_t backup_len = 0;
+    ASSERT(read_file_bytes(TMP_BACKUP, &backup, &backup_len));
+    ASSERT_EQ(backup_len, sizeof(orig));
+    ASSERT(memcmp(backup, orig, sizeof(orig)) == 0);
+    free(backup);
+
+    /* Multi-chunk (> 64 KiB) insert and delete */
+    const size_t big = 150000;
+    uint8_t *big_orig = malloc(big);
+    ASSERT(big_orig != NULL);
+    for (size_t i = 0; i < big; ++i)
+        big_orig[i] = (uint8_t)((i * 29 + 7) & 0xff);
+    open_active(big_orig, big);
+
+    const size_t ins_off = 70000;
+    const size_t ins_cnt = 70000;
+    ASSERT(block_ops_insert_zeros(ins_off, ins_cnt));
+    ASSERT_EQ(global_cfg.num_bytes, big + ins_cnt);
+
+    uint8_t *disk = NULL;
+    size_t disk_len = 0;
+    ASSERT(read_file_bytes(TMP_ACTIVE, &disk, &disk_len));
+    ASSERT_EQ(disk_len, big + ins_cnt);
+    ASSERT(memcmp(disk, big_orig, ins_off) == 0);
+    for (size_t i = 0; i < ins_cnt; ++i)
+        ASSERT_EQ(disk[ins_off + i], (uint8_t)0);
+    ASSERT(memcmp(disk + ins_off + ins_cnt, big_orig + ins_off, big - ins_off) == 0);
+    free(disk);
+
+    ASSERT(block_ops_delete_range(ins_off, ins_off + ins_cnt - 1));
+    ASSERT_EQ(global_cfg.num_bytes, big);
+    ASSERT(read_file_bytes(TMP_ACTIVE, &disk, &disk_len));
+    ASSERT_EQ(disk_len, big);
+    ASSERT(memcmp(disk, big_orig, big) == 0);
+    free(disk);
+    free(big_orig);
+
+    cleanup_files();
+}
+
+static void test_copy_range_overwrite_and_insert_overlapping(void) {
+    /* 1. Overlapping forward overwrite: "ABCDEFGH", copy [1..4] ("BCDE") to dest 3 */
+    open_active("ABCDEFGH", 8);
+    ASSERT(block_ops_copy_range(1, 4, 3, 0));
+    ASSERT_EQ(global_cfg.num_bytes, (size_t)8);
+    uint8_t out[16];
+    ASSERT(file_read(0, out, 8));
+    ASSERT(memcmp(out, "ABCBCDEH", 8) == 0);
+
+    /* 2. Overlapping backward overwrite: "ABCDEFGH", copy [3..6] ("DEFG") to dest 1 */
+    open_active("ABCDEFGH", 8);
+    ASSERT(block_ops_copy_range(3, 6, 1, 0));
+    ASSERT_EQ(global_cfg.num_bytes, (size_t)8);
+    ASSERT(file_read(0, out, 8));
+    ASSERT(memcmp(out, "ADEFGFGH", 8) == 0);
+
+    /* 3. Overwrite past EOF fails cleanly without creating backup */
+    open_active("ABCDEFGH", 8);
+    ASSERT(!block_ops_copy_range(0, 3, 6, 0));
+    ASSERT(access(TMP_BACKUP, F_OK) != 0);
+
+    /* 4. Overlapping insert: "ABCDEFGH", copy [1..4] ("BCDE") to dest 2 with insert=1 */
+    ASSERT(block_ops_copy_range(1, 4, 2, 1));
+    ASSERT_EQ(global_cfg.num_bytes, (size_t)12);
+    ASSERT(file_read(0, out, 12));
+    ASSERT(memcmp(out, "ABBCDECDEFGH", 12) == 0);
+
+    /* 5. Insert copy at EOF */
+    ASSERT(block_ops_copy_range(0, 1, 12, 1));
+    ASSERT_EQ(global_cfg.num_bytes, (size_t)14);
+    ASSERT(file_read(0, out, 14));
+    ASSERT(memcmp(out, "ABBCDECDEFGHAB", 14) == 0);
+
+    /* Backup still holds original "ABCDEFGH" */
+    uint8_t *backup = NULL;
+    size_t backup_len = 0;
+    ASSERT(read_file_bytes(TMP_BACKUP, &backup, &backup_len));
+    ASSERT_EQ(backup_len, (size_t)8);
+    ASSERT(memcmp(backup, "ABCDEFGH", 8) == 0);
+    free(backup);
+
+    /* 6. Multi-chunk (> 64 KiB) overlapping overwrite copy */
+    const size_t big = 140000;
+    uint8_t *src = malloc(big);
+    uint8_t *expected = malloc(big);
+    ASSERT(src != NULL && expected != NULL);
+    for (size_t i = 0; i < big; ++i)
+        src[i] = (uint8_t)((i * 41 + 3) & 0xff);
+    memcpy(expected, src, big);
+    memmove(expected + 50000, expected + 10000, 80000);
+
+    open_active(src, big);
+    ASSERT(block_ops_copy_range(10000, 89999, 50000, 0));
+    ASSERT_EQ(global_cfg.num_bytes, big);
+    uint8_t *disk = NULL;
+    size_t disk_len = 0;
+    ASSERT(read_file_bytes(TMP_ACTIVE, &disk, &disk_len));
+    ASSERT_EQ(disk_len, big);
+    ASSERT(memcmp(disk, expected, big) == 0);
+    free(disk);
+    free(expected);
+    free(src);
+
+    cleanup_files();
+}
+
+static void test_move_range_forward_backward_and_overlapping(void) {
+    /* Non-overlapping forward and backward inverse */
+    open_active("0123456789AB", 12);
+    ASSERT(block_ops_move_range(0, 3, 8));
+    ASSERT_EQ(global_cfg.num_bytes, (size_t)12);
+    uint8_t out[16];
+    ASSERT(file_read(0, out, 12));
+    ASSERT(memcmp(out, "456789AB0123", 12) == 0);
+
+    ASSERT(block_ops_move_range(8, 11, 0));
+    ASSERT_EQ(global_cfg.num_bytes, (size_t)12);
+    ASSERT(file_read(0, out, 12));
+    ASSERT(memcmp(out, "0123456789AB", 12) == 0);
+
+    /* Overlapping forward move: [2..4] ("234") -> dest 3 on "0123456789" */
+    open_active("0123456789", 10);
+    ASSERT(block_ops_move_range(2, 4, 3));
+    ASSERT_EQ(global_cfg.num_bytes, (size_t)10);
+    ASSERT(file_read(0, out, 10));
+    ASSERT(memcmp(out, "0152346789", 10) == 0);
+
+    /* Overlapping backward inverse: [3..5] ("234") -> dest 2 */
+    ASSERT(block_ops_move_range(3, 5, 2));
+    ASSERT_EQ(global_cfg.num_bytes, (size_t)10);
+    ASSERT(file_read(0, out, 10));
+    ASSERT(memcmp(out, "0123456789", 10) == 0);
+
+    /* Self-move and invalid bounds */
+    ASSERT(block_ops_move_range(2, 4, 2));
+    ASSERT(file_read(0, out, 10));
+    ASSERT(memcmp(out, "0123456789", 10) == 0);
+    ASSERT(!block_ops_move_range(2, 4, 8));
+    ASSERT(!block_ops_move_range(5, 2, 0));
+
+    /* Multi-chunk (> 64 KiB) overlapping forward & backward move round-trip */
+    const size_t big = 140000;
+    uint8_t *src = malloc(big);
+    ASSERT(src != NULL);
+    for (size_t i = 0; i < big; ++i)
+        src[i] = (uint8_t)((i * 19 + 1) & 0xff);
+    open_active(src, big);
+
+    ASSERT(block_ops_move_range(10000, 89999, 45000));
+    ASSERT_EQ(global_cfg.num_bytes, big);
+    uint8_t *disk = NULL;
+    size_t disk_len = 0;
+    ASSERT(read_file_bytes(TMP_ACTIVE, &disk, &disk_len));
+    ASSERT_EQ(disk_len, big);
+    ASSERT(memcmp(disk, src, 10000) == 0);
+    ASSERT(memcmp(disk + 10000, src + 90000, 35000) == 0);
+    ASSERT(memcmp(disk + 45000, src + 10000, 80000) == 0);
+    ASSERT(memcmp(disk + 125000, src + 125000, 15000) == 0);
+    free(disk);
+
+    ASSERT(block_ops_move_range(45000, 124999, 10000));
+    ASSERT(read_file_bytes(TMP_ACTIVE, &disk, &disk_len));
+    ASSERT_EQ(disk_len, big);
+    ASSERT(memcmp(disk, src, big) == 0);
+    free(disk);
+    free(src);
+
+    cleanup_files();
+}
+
+static void test_structural_ops_safety_dirty_edits_backup_and_readonly(void) {
+    const uint8_t orig[8] = {'1', '2', '3', '4', '5', '6', '7', '8'};
+    open_active(orig, sizeof(orig));
+
+    /* Pending unsaved in-place hex edit causes ALL structural ops to refuse */
+    ASSERT(hex_edit_begin());
+    ASSERT(hex_edit_set_byte(0, 'X'));
+    ASSERT_EQ(hex_edit_dirty_count(), (size_t)1);
+
+    ASSERT(!block_ops_delete_range(1, 2));
+    ASSERT(strstr(global_cfg.statusmsg, "save") != NULL ||
+           strstr(global_cfg.statusmsg, "discard") != NULL);
+    ASSERT(!block_ops_insert_zeros(2, 4));
+    ASSERT(!block_ops_copy_range(0, 2, 4, 0));
+    ASSERT(!block_ops_copy_range(0, 2, 4, 1));
+    ASSERT(!block_ops_move_range(0, 2, 4));
+    ASSERT_EQ(hex_edit_dirty_count(), (size_t)1);
+    ASSERT_EQ(global_cfg.num_bytes, sizeof(orig));
+
+    /* Saving the hex edit clears dirty count; structural op then succeeds and preserves original backup */
+    ASSERT(hex_edit_save());
+    ASSERT_EQ(hex_edit_dirty_count(), (size_t)0);
+    ASSERT(block_ops_insert_zeros(1, 2));
+    ASSERT(!global_cfg.editing);
+    ASSERT_EQ(global_cfg.num_bytes, (size_t)10);
+    uint8_t got[10];
+    ASSERT(file_read(0, got, 10));
+    ASSERT(memcmp(got, "X\0\0" "2345678", 10) == 0);
+
+    uint8_t *backup = NULL;
+    size_t backup_len = 0;
+    ASSERT(read_file_bytes(TMP_BACKUP, &backup, &backup_len));
+    ASSERT_EQ(backup_len, sizeof(orig));
+    ASSERT(memcmp(backup, orig, sizeof(orig)) == 0);
+    free(backup);
+
+    /* Unsafe .backup directory refuses all structural operations */
+    open_active(orig, sizeof(orig));
+    ASSERT_EQ(mkdir(TMP_BACKUP, 0700), 0);
+    ASSERT(!block_ops_delete_range(0, 1));
+    ASSERT(strstr(global_cfg.statusmsg, ".backup") != NULL);
+    ASSERT(!block_ops_insert_zeros(0, 2));
+    ASSERT(!block_ops_copy_range(0, 1, 2, 0));
+    ASSERT(!block_ops_move_range(0, 1, 2));
+    ASSERT_EQ(global_cfg.num_bytes, sizeof(orig));
+    rmdir(TMP_BACKUP);
+
+    /* Read-only file refuses all structural operations and creates no backup */
+    open_active(orig, sizeof(orig));
+    ASSERT_EQ(chmod(TMP_ACTIVE, 0444), 0);
+    ASSERT(!block_ops_delete_range(0, 1));
+    ASSERT(strstr(global_cfg.statusmsg, "read-only") != NULL);
+    ASSERT(!block_ops_insert_zeros(0, 2));
+    ASSERT(!block_ops_copy_range(0, 1, 2, 0));
+    ASSERT(!block_ops_move_range(0, 1, 2));
+    ASSERT(access(TMP_BACKUP, F_OK) != 0);
+    ASSERT_EQ(chmod(TMP_ACTIVE, 0644), 0);
+
+    cleanup_files();
+}
+
+static void test_interactive_resize_print_prompts_and_ins_key(void) {
+    open_active("ABCDEFGH", 8);
+
+    /* Ins toggles insert_mode and shows INS in status bar */
+    ASSERT_EQ(global_cfg.insert_mode, 0);
+    append_buffer ab = ABUF_INIT;
+    editor_draw_status_bar(&ab);
+    append_to_buffer(&ab, "", 1);
+    ASSERT(strstr(ab.buffer, " INS") == NULL);
+    free_append_buffer(&ab);
+
+    editor_dispatch_key(INS_KEY);
+    ASSERT_EQ(global_cfg.insert_mode, 1);
+    editor_draw_status_bar(&ab);
+    append_to_buffer(&ab, "", 1);
+    ASSERT(strstr(ab.buffer, " INS") != NULL);
+    free_append_buffer(&ab);
+
+    /* Mark [0, 3] ("ABCD") */
+    global_cfg.cur_byte = 0;
+    ASSERT(block_toggle_mark());
+    global_cfg.cur_byte = 3;
+    ASSERT(block_toggle_mark());
+
+    /* Shift-F4 formatted block export prompt */
+    editor_dispatch_key(SHIFT_F4);
+    ASSERT_EQ(global_cfg.block_ops_prompt, (int)BLOCK_OPS_PROMPT_PRINT);
+    ASSERT_EQ(global_cfg.block_ops_mode, (int)HEX_MODE);
+    block_ops_draw_prompt(&ab);
+    append_to_buffer(&ab, "", 1);
+    ASSERT(strstr(ab.buffer, "Print block [HEX]") != NULL);
+    free_append_buffer(&ab);
+    type_string(TMP_OUT);
+    block_ops_keypress('\r');
+    ASSERT_EQ(global_cfg.block_ops_prompt, (int)BLOCK_OPS_PROMPT_NONE);
+    uint8_t *printed = NULL;
+    size_t printed_len = 0;
+    ASSERT(read_file_bytes(TMP_OUT, &printed, &printed_len));
+    ASSERT(printed_len > 0);
+    ASSERT(memmem(printed, printed_len, "41 42 43 44", 11) != NULL);
+    free(printed);
+
+    /* Shift-F5 copy prompt inherits insert_mode = 1 */
+    global_cfg.cur_byte = 4;
+    switch_mode();
+    editor_dispatch_key(SHIFT_F5);
+    ASSERT_EQ(global_cfg.block_ops_prompt, (int)BLOCK_OPS_PROMPT_COPY);
+    ASSERT_EQ(global_cfg.block_ops_mode, 1);
+    ASSERT_STR_EQ(global_cfg.block_ops_input, "0x4");
+    block_ops_keypress('\r');
+    ASSERT_EQ(global_cfg.block_ops_prompt, (int)BLOCK_OPS_PROMPT_NONE);
+    ASSERT_EQ(global_cfg.num_bytes, (size_t)12);
+    uint8_t check[16];
+    ASSERT(file_read(0, check, 12));
+    ASSERT(memcmp(check, "ABCDABCDEFGH", 12) == 0);
+
+    /* Shift-F3 insert NULs prompt */
+    global_cfg.cur_byte = 0;
+    switch_mode();
+    editor_dispatch_key(SHIFT_F3);
+    ASSERT_EQ(global_cfg.block_ops_prompt, (int)BLOCK_OPS_PROMPT_INSERT);
+    type_string("2");
+    block_ops_keypress('\r');
+    ASSERT_EQ(global_cfg.block_ops_prompt, (int)BLOCK_OPS_PROMPT_NONE);
+    ASSERT_EQ(global_cfg.num_bytes, (size_t)14);
+    ASSERT(file_read(0, check, 4));
+    ASSERT(memcmp(check, "\0\0AB", 4) == 0);
+
+    /* Mark [0, 1] and Shift-F2 delete confirmation prompt */
+    global_cfg.cur_byte = 0;
+    ASSERT(block_toggle_mark());
+    global_cfg.cur_byte = 1;
+    ASSERT(block_toggle_mark());
+    editor_dispatch_key(SHIFT_F2);
+    ASSERT_EQ(global_cfg.block_ops_prompt, (int)BLOCK_OPS_PROMPT_DELETE);
+    /* Non-'y' input keeps prompt open and does not delete */
+    type_string("n");
+    block_ops_keypress('\r');
+    ASSERT_EQ(global_cfg.block_ops_prompt, (int)BLOCK_OPS_PROMPT_DELETE);
+    ASSERT_EQ(global_cfg.num_bytes, (size_t)14);
+    block_ops_keypress(CTRL_KEY('u'));
+    type_string("y");
+    block_ops_keypress('\r');
+    ASSERT_EQ(global_cfg.block_ops_prompt, (int)BLOCK_OPS_PROMPT_NONE);
+    ASSERT_EQ(global_cfg.num_bytes, (size_t)12);
+
+    /* Mark [0, 3] ("ABCD") and Shift-F6 move prompt to 0x8 */
+    global_cfg.cur_byte = 0;
+    ASSERT(block_toggle_mark());
+    global_cfg.cur_byte = 3;
+    ASSERT(block_toggle_mark());
+    global_cfg.cur_byte = 8;
+    switch_mode();
+    editor_dispatch_key(SHIFT_F6);
+    ASSERT_EQ(global_cfg.block_ops_prompt, (int)BLOCK_OPS_PROMPT_MOVE);
+    ASSERT_STR_EQ(global_cfg.block_ops_input, "0x8");
+    block_ops_keypress('\r');
+    ASSERT_EQ(global_cfg.block_ops_prompt, (int)BLOCK_OPS_PROMPT_NONE);
+    ASSERT_EQ(global_cfg.num_bytes, (size_t)12);
+    ASSERT(file_read(0, check, 12));
+    ASSERT(memcmp(check, "ABCDEFGHABCD", 12) == 0);
+
+    cleanup_files();
+}
+
 int main(void) {
     printf("test_block_ops:\n");
     RUN_TEST(test_nop_bytes_all_architectures);
@@ -411,5 +874,11 @@ int main(void) {
     RUN_TEST(test_get_overwrite_offset_xor_bounds_and_backup);
     RUN_TEST(test_fill_pattern_nop_and_random);
     RUN_TEST(test_interactive_prompts_put_get_fill);
+    RUN_TEST(test_export_formatted_hex_and_disasm_with_names);
+    RUN_TEST(test_insert_zeros_and_delete_truncate);
+    RUN_TEST(test_copy_range_overwrite_and_insert_overlapping);
+    RUN_TEST(test_move_range_forward_backward_and_overlapping);
+    RUN_TEST(test_structural_ops_safety_dirty_edits_backup_and_readonly);
+    RUN_TEST(test_interactive_resize_print_prompts_and_ins_key);
     TEST_REPORT();
 }

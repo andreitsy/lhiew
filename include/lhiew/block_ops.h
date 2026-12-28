@@ -13,6 +13,11 @@ typedef enum blockOpsPromptKind {
     BLOCK_OPS_PROMPT_PUT,
     BLOCK_OPS_PROMPT_GET,
     BLOCK_OPS_PROMPT_FILL,
+    BLOCK_OPS_PROMPT_PRINT,
+    BLOCK_OPS_PROMPT_DELETE,
+    BLOCK_OPS_PROMPT_INSERT,
+    BLOCK_OPS_PROMPT_COPY,
+    BLOCK_OPS_PROMPT_MOVE,
 } blockOpsPromptKind;
 
 typedef enum blockOpsFillMode {
@@ -72,10 +77,56 @@ int block_ops_fill_random(size_t offset, size_t length,
                           int seeded, uint64_t seed,
                           char *errbuf, size_t errbuf_size);
 
-/* Interactive viewer prompts for F2 (PutBlk), Ctrl-F2 (GetBlk), Alt-F2 (Fill). */
+/* Stream [start, end] (inclusive) formatted as plain text into output_path:
+   - HEX_MODE: rows via draw_hex_at(..., NO_CURSOR)
+   - DISASSEMBLER_MODE: rows via disassemble_from + draw_instruction(..., NO_CURSOR),
+     prepending "<symbol>:\n" from names_get_symbol(row->start_byte) and appending
+     " ; <comment>" from names_get_comment(row->start_byte)
+   - TEXT_MODE: rows via draw_text_at
+   Sets global_cfg.statusmsg on error or success. Returns 1 on success, 0 on error. */
+int block_ops_export_formatted(size_t start, size_t end, editorMode mode,
+                               const char *output_path);
+
+/* Check whether the currently open regular file can undergo a structural rewrite
+   (open regular file, no pending unsaved hex edits, writable, unchanged since open)
+   without creating a backup or modifying disk state. Sets statusmsg on failure. */
+int block_ops_can_modify(void);
+
+/* Remove inclusive byte range [start, end] and truncate the file by
+   (end - start + 1) bytes via a bounded-memory transactional temp-file rebuild.
+   Secures <filename>.backup first and refuses when unsaved hex edits exist. */
+int block_ops_delete_range(size_t start, size_t end);
+
+/* Insert count NUL bytes at offset (0 <= offset <= num_bytes), growing the file
+   by count via a bounded-memory transactional temp-file rebuild.
+   Secures <filename>.backup first and refuses when unsaved hex edits exist. */
+int block_ops_insert_zeros(size_t offset, size_t count);
+
+/* Copy inclusive byte range [start, end] to dest:
+   - insert != 0: inserts the copied bytes at dest (0 <= dest <= num_bytes),
+     growing the file by (end - start + 1)
+   - insert == 0: overwrites [dest, dest + (end - start + 1)) in place
+   Handles overlapping source and destination safely via streamed temp file.
+   Secures <filename>.backup first and refuses when unsaved hex edits exist. */
+int block_ops_copy_range(size_t start, size_t end, size_t dest, int insert);
+
+/* Move inclusive byte range [start, end] so it starts at dest
+   (dest + (end - start + 1) <= num_bytes), preserving total file length and
+   handling overlapping forward/backward moves safely via streamed temp file.
+   Secures <filename>.backup first and refuses when unsaved hex edits exist. */
+int block_ops_move_range(size_t start, size_t end, size_t dest);
+
+/* Interactive viewer prompts for F2 (PutBlk), Ctrl-F2 (GetBlk), Alt-F2 (Fill),
+   Shift-F4 (Print), Shift-F2 (Delete), Shift-F3 (Insert), Shift-F5 (Copy),
+   and Shift-F6 (Move). */
 void block_ops_open_put(void);
 void block_ops_open_get(void);
 void block_ops_open_fill(void);
+void block_ops_open_print(void);
+void block_ops_open_delete(void);
+void block_ops_open_insert(void);
+void block_ops_open_copy(void);
+void block_ops_open_move(void);
 void block_ops_keypress(int key);
 void block_ops_draw_prompt(append_buffer *ab);
 const char *block_ops_prompt_message(void);

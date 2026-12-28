@@ -1511,6 +1511,177 @@ class PeTablesAndFixupsTests(CliTestCase):
         self.assertEqual(imgbase_rows[0]["value"], "0x180000000")
         self.assertTrue(Path(f"{path}.backup").exists())
 
+    def test_print_block_hex_and_disasm_with_names(self):
+        elf_copy = self.file(ELF.read_bytes(), "exit_print.elf")
+        names_file = Path(f"{elf_copy}.names")
+        names_file.write_text("78 _entry_label\n78 ; load exit syscall\n82 $kernel_trap\n82 ; trap\n")
+        hex_out = self.directory / "block_hex.txt"
+        asm_out = self.directory / "block_asm.txt"
+
+        res_hex = self.json("print-block", elf_copy, "--offset", "entry", "--count", "12",
+                            "--output", hex_out)
+        self.assertEqual(res_hex, {"offset": "0x78", "count": 12,
+                                   "mode": "hex", "output": str(hex_out)})
+        hex_text = hex_out.read_text()
+        self.assertNotIn("\x1b", hex_text)
+        self.assertIn("00000078  b8 3c 00 00 00 bf 2a 00 00 00 0f 05", hex_text)
+
+        res_asm = self.json("print-block", elf_copy, "--offset", "entry", "--count", "12",
+                            "--output", asm_out, "--mode", "disasm")
+        self.assertEqual(res_asm, {"offset": "0x78", "count": 12,
+                                   "mode": "disasm", "output": str(asm_out)})
+        asm_text = asm_out.read_text()
+        self.assertNotIn("\x1b", asm_text)
+        self.assertIn("_entry_label:\n00000078  ", asm_text)
+        self.assertIn("mov $0x3C, %eax ; load exit syscall\n", asm_text)
+        self.assertIn("$kernel_trap:\n00000082  ", asm_text)
+        self.assertIn("syscall ; trap\n", asm_text)
+
+        # Validation errors leave no bogus output
+        bad_out = self.directory / "never_printed.txt"
+        self.assertIn("unknown mode", self.error("print-block", elf_copy, "--offset", "0",
+                                                 "--count", "4", "--output", bad_out,
+                                                 "--mode", "bogus"))
+        self.assertIn("exceeds the file size", self.error("print-block", elf_copy,
+                                                          "--offset", "0x80", "--count", "16",
+                                                          "--output", bad_out))
+        self.assertIn("over the open file", self.error("print-block", elf_copy, "--offset", "0",
+                                                       "--count", "4", "--output", elf_copy))
+        self.assertFalse(bad_out.exists())
+
+    def test_insert_delete_copy_move_cli_and_backup(self):
+        orig = b"ABCDEFGH"
+        path = self.file(orig, "struct.bin")
+
+        # 1. insert --dry-run does not modify file or create backup
+        ins_dry = self.json("insert", path, "--offset", "0x3", "--count", "4", "--dry-run")
+        self.assertEqual(ins_dry, {"offset": "0x3", "count": 4,
+                                   "old_size": 8, "new_size": 12, "saved": False})
+        self.assertEqual(path.read_bytes(), orig)
+        self.assertFalse(Path(f"{path}.backup").exists())
+
+        # 2. insert saves and creates backup
+        ins_ok = self.json("insert", path, "--offset", "0x3", "--count", "4")
+        self.assertEqual(ins_ok, {"offset": "0x3", "count": 4,
+                                  "old_size": 8, "new_size": 12, "saved": True})
+        self.assertEqual(path.read_bytes(), b"ABC\x00\x00\x00\x00DEFGH")
+        self.assertEqual(Path(f"{path}.backup").read_bytes(), orig)
+
+        # 3. delete --dry-run and real delete
+        del_dry = self.json("delete", path, "--offset", "0x3", "--count", "4", "--dry-run")
+        self.assertEqual(del_dry, {"offset": "0x3", "count": 4,
+                                   "old_size": 12, "new_size": 8, "saved": False})
+        self.assertEqual(len(path.read_bytes()), 12)
+        del_ok = self.json("delete", path, "--offset", "0x3", "--count", "4")
+        self.assertEqual(del_ok, {"offset": "0x3", "count": 4,
+                                  "old_size": 12, "new_size": 8, "saved": True})
+        self.assertEqual(path.read_bytes(), orig)
+
+        # 4. copy-block overlapping overwrite and --insert
+        cpy_dry = self.json("copy-block", path, "--offset", "0x1", "--count", "4",
+                            "--dest-offset", "0x3", "--dry-run")
+        self.assertEqual(cpy_dry, {"offset": "0x1", "count": 4, "dest_offset": "0x3",
+                                   "insert": False, "old_size": 8, "new_size": 8, "saved": False})
+        self.assertEqual(path.read_bytes(), orig)
+
+        cpy_ovr = self.json("copy-block", path, "--offset", "0x1", "--count", "4",
+                            "--dest-offset", "0x3")
+        self.assertEqual(cpy_ovr["saved"], True)
+        self.assertEqual(path.read_bytes(), b"ABCBCDEH")
+
+        cpy_ins = self.json("copy-block", path, "--offset", "0x0", "--count", "3",
+                            "--dest-offset", "0x8", "--insert")
+        self.assertEqual((cpy_ins["insert"], cpy_ins["old_size"], cpy_ins["new_size"], cpy_ins["saved"]),
+                         (True, 8, 11, True))
+        self.assertEqual(path.read_bytes(), b"ABCBCDEHABC")
+
+        # 5. move-block overlapping forward and backward inverse
+        mv_path = self.file(b"0123456789", "move.bin")
+        mv_dry = self.json("move-block", mv_path, "--offset", "0x2", "--count", "3",
+                           "--dest-offset", "0x3", "--dry-run")
+        self.assertEqual(mv_dry, {"offset": "0x2", "count": 3, "dest_offset": "0x3",
+                                  "old_size": 10, "new_size": 10, "saved": False})
+        self.assertEqual(mv_path.read_bytes(), b"0123456789")
+        self.assertFalse(Path(f"{mv_path}.backup").exists())
+
+        mv_fwd = self.json("move-block", mv_path, "--offset", "0x2", "--count", "3",
+                           "--dest-offset", "0x3")
+        self.assertEqual(mv_fwd["saved"], True)
+        self.assertEqual(mv_path.read_bytes(), b"0152346789")
+        self.assertEqual(Path(f"{mv_path}.backup").read_bytes(), b"0123456789")
+
+        mv_back = self.json("move-block", mv_path, "--offset", "0x3", "--count", "3",
+                            "--dest-offset", "0x2")
+        self.assertEqual(mv_back["saved"], True)
+        self.assertEqual(mv_path.read_bytes(), b"0123456789")
+
+        # Original backup on struct.bin stayed intact across all operations
+        self.assertEqual(Path(f"{path}.backup").read_bytes(), orig)
+
+        # Validation & safety errors leave untouched file clean with no backup
+        untouched = self.file(b"12345678", "untouched_struct.bin")
+        self.assertIn("exceeds the file size",
+                      self.error("delete", untouched, "--offset", "0x6", "--count", "4"))
+        self.assertIn("--insert",
+                      self.error("copy-block", untouched, "--offset", "0x0", "--count", "4",
+                                 "--dest-offset", "0x6"))
+        self.assertIn("exceeds the file size",
+                      self.error("move-block", untouched, "--offset", "0x0", "--count", "4",
+                                 "--dest-offset", "0x6"))
+        untouched.chmod(0o444)
+        self.assertIn("read-only",
+                      self.error("insert", untouched, "--offset", "0", "--count", "4", "--dry-run"))
+        self.assertIn("read-only",
+                      self.error("delete", untouched, "--offset", "0", "--count", "2"))
+        untouched.chmod(0o644)
+        self.assertEqual(untouched.read_bytes(), b"12345678")
+        self.assertFalse(Path(f"{untouched}.backup").exists())
+
+    def test_interactive_block_print_insert_delete_pty(self):
+        orig = b"ABCDEFGH"
+        path = self.file(orig, "pty_block.bin")
+        printed = self.directory / "pty_print.txt"
+        INS = b"\x1b[2~"
+        SHIFT_F2 = b"\x1b[1;2Q"
+        SHIFT_F3 = b"\x1b[1;2R"
+        SHIFT_F4 = b"\x1b[1;2S"
+        SHIFT_F5 = b"\x1b[15;2~"
+        SHIFT_F6 = b"\x1b[17;2~"
+        with Viewer(self.binary, path, 80, 24) as viewer:
+            viewer.expect_mode("text", 0, 8)
+            # Switch to Hex mode, toggle Ins -> Insert mode
+            viewer.press(b"m" + INS)
+            viewer.expect(lambda f: " INS" in f.lines[-2], "INS indicator in status bar")
+            # Mark [0, 3] ("ABCD") and Shift-F4 export
+            viewer.press(b"*lll*" + SHIFT_F4)
+            viewer.expect(lambda f: "Print block [HEX]" in f.lines[0], "Shift-F4 prompt")
+            viewer.press(str(printed).encode() + b"\r")
+            viewer.expect(lambda f: "Printed 4 bytes" in f.lines[-1], "printed block")
+            # Shift-F5 copy (Insert mode) at cursor (0x3 -> dest 0x4)
+            viewer.press(b"l" + SHIFT_F5)
+            viewer.expect(lambda f: "Copy block [INSERT]" in f.lines[0], "Shift-F5 prompt")
+            viewer.press(b"\r")
+            viewer.expect_mode("hex", 4, 12)
+            # Shift-F3 insert 2 NULs at offset 0
+            viewer.press(b"g0\r" + SHIFT_F3)
+            viewer.expect(lambda f: "Insert NUL bytes" in f.lines[0], "Shift-F3 prompt")
+            viewer.press(b"2\r")
+            viewer.expect_mode("hex", 0, 14)
+            # Mark [0, 1] and Shift-F2 delete
+            viewer.press(b"*l*" + SHIFT_F2)
+            viewer.expect(lambda f: "Delete block" in f.lines[0], "Shift-F2 prompt")
+            viewer.press(b"y\r")
+            viewer.expect_mode("hex", 0, 12)
+            # Mark [0, 3] and Shift-F6 move to 0x8
+            viewer.press(b"*lll*g8\r" + SHIFT_F6)
+            viewer.expect(lambda f: "Move block" in f.lines[0], "Shift-F6 prompt")
+            viewer.press(b"\r")
+            viewer.expect_mode("hex", 8, 12)
+            viewer.quit()
+        self.assertIn("41 42 43 44", printed.read_text())
+        self.assertEqual(path.read_bytes(), b"ABCDEFGHABCD")
+        self.assertEqual(Path(f"{path}.backup").read_bytes(), orig)
+
 
 class DeviceTests(CliTestCase):
     def test_devices_cli_text_json_and_errors(self):

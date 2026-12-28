@@ -1,13 +1,19 @@
 #include "lhiew/types.h"
 #include "lhiew/block_ops.h"
 #include "byte_reader.h"
+#include "file_state.h"
 #include "lhiew/architecture.h"
 #include "lhiew/block.h"
 #include "lhiew/crypt.h"
+#include "lhiew/disassembler.h"
+#include "lhiew/editor.h"
+#include "lhiew/file_backup.h"
 #include "lhiew/file_buffer.h"
 #include "lhiew/hex_edit.h"
 #include "lhiew/input.h"
+#include "lhiew/names.h"
 #include "lhiew/render.h"
+#include "lhiew/terminal.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -16,10 +22,12 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
-#define BLOCK_OPS_CHUNK_SIZE 16384u
+#define BLOCK_OPS_CHUNK_SIZE   16384u
+#define BLOCK_OPS_REBUILD_CHUNK (64u * 1024u)
 
 #if defined(__GNUC__) || defined(__clang__)
 #define BLOCK_OPS_PRINTF __attribute__((format(printf, 3, 4)))
@@ -498,6 +506,621 @@ int block_ops_fill_random(size_t offset, size_t length,
     return ok;
 }
 
+/* --- Formatted block export (Shift-F4 / print-block) --- */
+
+static int write_all_seq(int fd, const uint8_t *buf, size_t len) {
+    return write_all_fd(fd, buf, len, 1, 0);
+}
+
+typedef struct exportDisasmCtx {
+    int fd;
+    size_t end;
+    append_buffer ab;
+    int io_error;
+} exportDisasmCtx;
+
+static int export_disasm_visit(const disassemblerRow *row, void *context) {
+    exportDisasmCtx *ctx = context;
+    if (row->start_byte > ctx->end)
+        return 0;
+    const char *sym = names_get_symbol(row->start_byte);
+    if (sym) {
+        append_to_buffer(&ctx->ab, sym, strlen(sym));
+        append_to_buffer(&ctx->ab, ":\n", 2);
+    }
+    draw_instruction(&ctx->ab, row, NO_CURSOR);
+    const char *cmt = names_get_comment(row->start_byte);
+    if (cmt) {
+        append_to_buffer(&ctx->ab, " ; ", 3);
+        append_to_buffer(&ctx->ab, cmt, strlen(cmt));
+    }
+    append_to_buffer(&ctx->ab, "\n", 1);
+    if (ctx->ab.len >= BLOCK_OPS_REBUILD_CHUNK) {
+        if (!write_all_seq(ctx->fd, (const uint8_t *)ctx->ab.buffer, ctx->ab.len)) {
+            ctx->io_error = errno;
+            return 0;
+        }
+        ctx->ab.len = 0;
+    }
+    return row->end_byte <= ctx->end;
+}
+
+int block_ops_export_formatted(size_t start, size_t end, editorMode mode,
+                               const char *output_path) {
+    if (!output_path || !output_path[0]) {
+        editor_set_status_message("Missing output path");
+        return 0;
+    }
+    if (!global_cfg.fp || !global_cfg.num_bytes) {
+        editor_set_status_message("Open a non-empty regular file first");
+        return 0;
+    }
+    if (start > end || end >= global_cfg.num_bytes) {
+        editor_set_status_message("Invalid export range 0x%zx..0x%zx", start, end);
+        return 0;
+    }
+    if (mode != HEX_MODE && mode != DISASSEMBLER_MODE && mode != TEXT_MODE) {
+        editor_set_status_message("Invalid export mode");
+        return 0;
+    }
+    if (global_cfg.editing && !hex_edit_check_file())
+        return 0;
+
+    struct stat src_st, dst_st;
+    if (fstat(fileno(global_cfg.fp), &src_st) == 0 &&
+        stat(output_path, &dst_st) == 0 &&
+        file_same_inode(&src_st, &dst_st)) {
+        editor_set_status_message("Cannot export formatted block over the open file");
+        return 0;
+    }
+
+    int fd = open(output_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+    if (fd < 0) {
+        editor_set_status_message("Cannot open '%s': %s", output_path, strerror(errno));
+        return 0;
+    }
+
+    file_refresh();
+    size_t saved_cols = global_cfg.screencols;
+    size_t saved_cur_cols = global_cfg.cur_screencols;
+    int ok = 1;
+    int io_error = 0;
+
+    if (mode == HEX_MODE) {
+        size_t offset_w = editor_offset_width();
+        if (global_cfg.screencols < offset_w + 9)
+            global_cfg.screencols = 80;
+        size_t overhead = editor_offset_width() + 5;
+        size_t cols = global_cfg.screencols > overhead
+            ? (global_cfg.screencols - overhead) / 4 : 16;
+        if (cols >= 4)
+            cols -= cols % 4;
+        if (!cols)
+            cols = 1;
+        global_cfg.cur_screencols = cols;
+
+        append_buffer ab = ABUF_INIT;
+        size_t pos = start;
+        size_t remaining = end - start + 1;
+        while (remaining > 0) {
+            size_t take = remaining < cols ? remaining : cols;
+            draw_hex_at(&ab, pos, take, NO_CURSOR);
+            append_to_buffer(&ab, "\n", 1);
+            pos += take;
+            remaining -= take;
+            if (ab.len >= BLOCK_OPS_REBUILD_CHUNK) {
+                if (!write_all_seq(fd, (const uint8_t *)ab.buffer, ab.len)) {
+                    io_error = errno;
+                    ok = 0;
+                    break;
+                }
+                ab.len = 0;
+            }
+        }
+        if (ok && ab.len > 0 && !write_all_seq(fd, (const uint8_t *)ab.buffer, ab.len)) {
+            io_error = errno;
+            ok = 0;
+        }
+        free_append_buffer(&ab);
+    } else if (mode == DISASSEMBLER_MODE) {
+        if (global_cfg.screencols < 256)
+            global_cfg.screencols = 256;
+        exportDisasmCtx ctx = {.fd = fd, .end = end, .ab = ABUF_INIT, .io_error = 0};
+        disassemble_from(start, export_disasm_visit, &ctx);
+        if (ctx.io_error) {
+            io_error = ctx.io_error;
+            ok = 0;
+        } else if (ctx.ab.len > 0 &&
+                   !write_all_seq(fd, (const uint8_t *)ctx.ab.buffer, ctx.ab.len)) {
+            io_error = errno;
+            ok = 0;
+        }
+        free_append_buffer(&ctx.ab);
+    } else {
+        if (!global_cfg.screencols)
+            global_cfg.screencols = 80;
+        size_t cols = global_cfg.screencols;
+        append_buffer ab = ABUF_INIT;
+        size_t pos = start;
+        size_t remaining = end - start + 1;
+        while (remaining > 0) {
+            size_t take = remaining < cols ? remaining : cols;
+            draw_text_at(&ab, pos, take);
+            append_to_buffer(&ab, "\n", 1);
+            pos += take;
+            remaining -= take;
+            if (ab.len >= BLOCK_OPS_REBUILD_CHUNK) {
+                if (!write_all_seq(fd, (const uint8_t *)ab.buffer, ab.len)) {
+                    io_error = errno;
+                    ok = 0;
+                    break;
+                }
+                ab.len = 0;
+            }
+        }
+        if (ok && ab.len > 0 && !write_all_seq(fd, (const uint8_t *)ab.buffer, ab.len)) {
+            io_error = errno;
+            ok = 0;
+        }
+        free_append_buffer(&ab);
+    }
+
+    global_cfg.screencols = saved_cols;
+    global_cfg.cur_screencols = saved_cur_cols;
+
+    if (close(fd) != 0 && ok) {
+        io_error = errno;
+        ok = 0;
+    }
+    if (!ok) {
+        editor_set_status_message("Cannot write '%s': %s", output_path, strerror(io_error));
+        return 0;
+    }
+    if (file_report_error())
+        return 0;
+
+    size_t len = end - start + 1;
+    const char *mode_name = mode == DISASSEMBLER_MODE ? "ASM"
+        : mode == HEX_MODE ? "HEX" : "TEXT";
+    editor_set_status_message("Printed %zu byte%s (%s) to %s",
+                              len, len == 1 ? "" : "s", mode_name, output_path);
+    return 1;
+}
+
+/* --- Transactional bounded-memory file rebuilding (Delete/Insert/Copy/Move) --- */
+
+typedef enum rebuildSegKind {
+    REBUILD_SEG_COPY = 0,
+    REBUILD_SEG_ZEROS = 1,
+} rebuildSegKind;
+
+typedef struct rebuildSegment {
+    rebuildSegKind kind;
+    size_t src_offset;
+    size_t length;
+} rebuildSegment;
+
+static int sync_parent_dir(const char *path) {
+    char *dir = strdup(path);
+    if (!dir)
+        return 0;
+    char *slash = strrchr(dir, '/');
+    if (!slash)
+        strcpy(dir, ".");
+    else if (slash == dir)
+        slash[1] = '\0';
+    else
+        *slash = '\0';
+    int fd = open(dir, O_RDONLY | O_CLOEXEC | O_DIRECTORY);
+    int error = errno;
+    free(dir);
+    if (fd < 0) {
+        errno = error;
+        return 0;
+    }
+    int rc;
+    do {
+        rc = fsync(fd);
+    } while (rc < 0 && errno == EINTR);
+    error = errno;
+    close(fd);
+    errno = error;
+    return rc == 0;
+}
+
+static int open_verified_rw(struct stat *out_opened) {
+    if (!global_cfg.fp || !global_cfg.filename) {
+        editor_set_status_message("Open a regular file first");
+        return -1;
+    }
+    if (hex_edit_dirty_count() > 0) {
+        editor_set_status_message("Unsaved hex edits pending; save (F9) or discard first");
+        return -1;
+    }
+    struct stat viewed, named, opened;
+    if (fstat(fileno(global_cfg.fp), &viewed) != 0 ||
+        stat(global_cfg.filename, &named) != 0) {
+        editor_set_status_message("Cannot inspect file: %s", strerror(errno));
+        return -1;
+    }
+    if (!S_ISREG(viewed.st_mode) || viewed.st_size < 0 ||
+        (uintmax_t)viewed.st_size != global_cfg.num_bytes) {
+        editor_set_status_message("File size changed; reopen before modifying");
+        return -1;
+    }
+    if (!file_same_version(&viewed, &named)) {
+        editor_set_status_message("File changed externally; reopen before modifying");
+        return -1;
+    }
+    if (!(viewed.st_mode & (S_IWUSR | S_IWGRP | S_IWOTH))) {
+        editor_set_status_message("File is read-only");
+        return -1;
+    }
+    int fd = open(global_cfg.filename, O_RDWR | O_CLOEXEC);
+    if (fd < 0) {
+        editor_set_status_message("Cannot modify file: %s", strerror(errno));
+        return -1;
+    }
+    if (fstat(fd, &opened) != 0 || !file_same_version(&viewed, &opened)) {
+        close(fd);
+        editor_set_status_message("File changed externally; reopen before modifying");
+        return -1;
+    }
+    if (out_opened)
+        *out_opened = opened;
+    return fd;
+}
+
+int block_ops_can_modify(void) {
+    int fd = open_verified_rw(NULL);
+    if (fd < 0)
+        return 0;
+    close(fd);
+    return 1;
+}
+
+static void refresh_after_rebuild(size_t new_cur_byte) {
+    int manual = global_cfg.architecture_manual;
+    architectureSpec spec = {global_cfg.architecture, global_cfg.disassembler_mode,
+                             global_cfg.big_endian};
+    architecture_detect_file();
+    if (manual) {
+        global_cfg.architecture = spec.id;
+        global_cfg.disassembler_mode = spec.x86_mode;
+        global_cfg.big_endian = spec.big_endian;
+        global_cfg.architecture_manual = 1;
+    }
+    block_clear();
+    global_cfg.disasm_sync_active = 0;
+    disassembler_clear_cache();
+    global_cfg.cur_byte = new_cur_byte <= global_cfg.num_bytes ? new_cur_byte : global_cfg.num_bytes;
+    switch_mode();
+    if (global_cfg.rowoff > global_cfg.cy)
+        global_cfg.rowoff = global_cfg.cy;
+}
+
+static int rebuild_file_from_segments(const rebuildSegment *segs, size_t seg_count,
+                                      size_t new_cur_byte) {
+    struct stat opened, after_backup, named, before_rename;
+    int rw_fd = open_verified_rw(&opened);
+    if (rw_fd < 0)
+        return 0;
+
+    if (!file_backup_ensure(global_cfg.filename, rw_fd)) {
+        int saved_errno = errno;
+        close(rw_fd);
+        editor_set_status_message("Cannot create safe .backup: %s; operation refused",
+                                  strerror(saved_errno));
+        return 0;
+    }
+    if (fstat(rw_fd, &after_backup) != 0 || stat(global_cfg.filename, &named) != 0 ||
+        !file_same_version(&opened, &after_backup) || !file_same_extent(&after_backup, &named)) {
+        close(rw_fd);
+        editor_set_status_message("File changed during backup; reopen before modifying");
+        return 0;
+    }
+
+    if (global_cfg.editing) {
+        hex_edit_cancel();
+        if (global_cfg.editing) {
+            close(rw_fd);
+            return 0;
+        }
+    }
+
+    size_t name_len = strlen(global_cfg.filename);
+    static const char suffix[] = ".lhiew.tmp.XXXXXX";
+    if (name_len > SIZE_MAX - sizeof(suffix)) {
+        close(rw_fd);
+        editor_set_status_message("File path too long for temporary rebuild");
+        return 0;
+    }
+
+    char *tmp_path = malloc(name_len + sizeof(suffix));
+    uint8_t *buf = malloc(BLOCK_OPS_REBUILD_CHUNK);
+    if (!tmp_path || !buf) {
+        free(tmp_path);
+        free(buf);
+        close(rw_fd);
+        editor_set_status_message("Out of memory");
+        return 0;
+    }
+    memcpy(tmp_path, global_cfg.filename, name_len);
+    memcpy(tmp_path + name_len, suffix, sizeof(suffix));
+
+    int tmp_fd = mkstemp(tmp_path);
+    if (tmp_fd < 0) {
+        int err = errno;
+        free(tmp_path);
+        free(buf);
+        close(rw_fd);
+        editor_set_status_message("Cannot create temporary file: %s", strerror(err));
+        return 0;
+    }
+    (void)fcntl(tmp_fd, F_SETFD, FD_CLOEXEC);
+    (void)fchmod(tmp_fd, (mode_t)(opened.st_mode & 07777));
+
+    int ok = 1;
+    int io_err = 0;
+    for (size_t i = 0; i < seg_count && ok; ++i) {
+        const rebuildSegment *seg = &segs[i];
+        size_t done = 0;
+        if (seg->kind == REBUILD_SEG_ZEROS && seg->length > 0) {
+            size_t zlen = seg->length < BLOCK_OPS_REBUILD_CHUNK
+                ? seg->length : BLOCK_OPS_REBUILD_CHUNK;
+            memset(buf, 0, zlen);
+        }
+        while (done < seg->length) {
+            size_t remaining = seg->length - done;
+            size_t chunk = remaining < BLOCK_OPS_REBUILD_CHUNK
+                ? remaining : BLOCK_OPS_REBUILD_CHUNK;
+            if (seg->kind == REBUILD_SEG_COPY) {
+                if (!read_all_pread(rw_fd, buf, chunk, seg->src_offset + done)) {
+                    io_err = errno;
+                    ok = 0;
+                    break;
+                }
+            }
+            if (!write_all_seq(tmp_fd, buf, chunk)) {
+                io_err = errno;
+                ok = 0;
+                break;
+            }
+            done += chunk;
+        }
+    }
+
+    free(buf);
+
+    if (ok) {
+        int rc;
+        do {
+            rc = fsync(tmp_fd);
+        } while (rc < 0 && errno == EINTR);
+        if (rc != 0) {
+            io_err = errno;
+            ok = 0;
+        }
+    }
+    if (close(tmp_fd) != 0 && ok) {
+        io_err = errno;
+        ok = 0;
+    }
+    if (!ok) {
+        unlink(tmp_path);
+        free(tmp_path);
+        close(rw_fd);
+        editor_set_status_message("Failed to rebuild file: %s", strerror(io_err));
+        return 0;
+    }
+
+    if (fstat(rw_fd, &before_rename) != 0 || stat(global_cfg.filename, &named) != 0 ||
+        !file_same_version(&opened, &before_rename) || !file_same_extent(&before_rename, &named)) {
+        unlink(tmp_path);
+        free(tmp_path);
+        close(rw_fd);
+        editor_set_status_message("File changed externally; operation aborted");
+        return 0;
+    }
+
+    if (rename(tmp_path, global_cfg.filename) != 0) {
+        int err = errno;
+        unlink(tmp_path);
+        free(tmp_path);
+        close(rw_fd);
+        editor_set_status_message("Cannot replace file: %s", strerror(err));
+        return 0;
+    }
+    free(tmp_path);
+    close(rw_fd);
+
+    int dir_synced = sync_parent_dir(global_cfg.filename);
+    int sync_err = errno;
+
+    int new_fd = open(global_cfg.filename, O_RDONLY | O_CLOEXEC);
+    FILE *new_fp = new_fd >= 0 ? fdopen(new_fd, "rb") : NULL;
+    if (!new_fp) {
+        int err = errno;
+        if (new_fd >= 0)
+            close(new_fd);
+        editor_set_status_message("Replaced file, but cannot reopen: %s", strerror(err));
+        return 0;
+    }
+    if (global_cfg.fp)
+        fclose(global_cfg.fp);
+    global_cfg.fp = new_fp;
+
+    if (!reload_file_in_editor()) {
+        editor_set_status_message("Cannot reload file: %s", strerror(errno));
+        return 0;
+    }
+    file_refresh();
+    refresh_after_rebuild(new_cur_byte);
+
+    if (!dir_synced) {
+        editor_set_status_message("Warning: parent directory fsync failed: %s",
+                                  strerror(sync_err));
+        return 0;
+    }
+    return 1;
+}
+
+int block_ops_delete_range(size_t start, size_t end) {
+    if (!global_cfg.fp || !global_cfg.filename) {
+        editor_set_status_message("Open a regular file first");
+        return 0;
+    }
+    if (hex_edit_dirty_count() > 0) {
+        editor_set_status_message("Unsaved hex edits pending; save (F9) or discard first");
+        return 0;
+    }
+    if (!global_cfg.num_bytes || start > end || end >= global_cfg.num_bytes) {
+        editor_set_status_message("Invalid delete range 0x%zx..0x%zx", start, end);
+        return 0;
+    }
+    size_t len = end - start + 1;
+    size_t tail = global_cfg.num_bytes - (end + 1);
+    rebuildSegment segs[2] = {
+        {REBUILD_SEG_COPY, 0, start},
+        {REBUILD_SEG_COPY, end + 1, tail},
+    };
+    if (!rebuild_file_from_segments(segs, 2, start))
+        return 0;
+    editor_set_status_message("Deleted %zu byte%s at %zx (size %zu)",
+                              len, len == 1 ? "" : "s", start, global_cfg.num_bytes);
+    return 1;
+}
+
+int block_ops_insert_zeros(size_t offset, size_t count) {
+    if (!global_cfg.fp || !global_cfg.filename) {
+        editor_set_status_message("Open a regular file first");
+        return 0;
+    }
+    if (hex_edit_dirty_count() > 0) {
+        editor_set_status_message("Unsaved hex edits pending; save (F9) or discard first");
+        return 0;
+    }
+    if (count == 0) {
+        editor_set_status_message("Insert count must be positive");
+        return 0;
+    }
+    if (offset > global_cfg.num_bytes) {
+        editor_set_status_message("Insert offset 0x%zx exceeds file size 0x%zx",
+                                  offset, global_cfg.num_bytes);
+        return 0;
+    }
+    if (count > SIZE_MAX - global_cfg.num_bytes ||
+        (uint64_t)global_cfg.num_bytes > (uint64_t)INT64_MAX - (uint64_t)count) {
+        editor_set_status_message("Resulting file size overflow");
+        return 0;
+    }
+    rebuildSegment segs[3] = {
+        {REBUILD_SEG_COPY, 0, offset},
+        {REBUILD_SEG_ZEROS, 0, count},
+        {REBUILD_SEG_COPY, offset, global_cfg.num_bytes - offset},
+    };
+    if (!rebuild_file_from_segments(segs, 3, offset))
+        return 0;
+    editor_set_status_message("Inserted %zu NUL byte%s at %zx (size %zu)",
+                              count, count == 1 ? "" : "s", offset, global_cfg.num_bytes);
+    return 1;
+}
+
+int block_ops_copy_range(size_t start, size_t end, size_t dest, int insert) {
+    if (!global_cfg.fp || !global_cfg.filename) {
+        editor_set_status_message("Open a regular file first");
+        return 0;
+    }
+    if (hex_edit_dirty_count() > 0) {
+        editor_set_status_message("Unsaved hex edits pending; save (F9) or discard first");
+        return 0;
+    }
+    size_t n = global_cfg.num_bytes;
+    if (!n || start > end || end >= n) {
+        editor_set_status_message("Invalid copy range 0x%zx..0x%zx", start, end);
+        return 0;
+    }
+    size_t len = end - start + 1;
+    rebuildSegment segs[3];
+    if (insert) {
+        if (dest > n) {
+            editor_set_status_message("Destination offset 0x%zx exceeds file size 0x%zx",
+                                      dest, n);
+            return 0;
+        }
+        if (len > SIZE_MAX - n || (uint64_t)n > (uint64_t)INT64_MAX - (uint64_t)len) {
+            editor_set_status_message("Resulting file size overflow");
+            return 0;
+        }
+        segs[0] = (rebuildSegment){REBUILD_SEG_COPY, 0, dest};
+        segs[1] = (rebuildSegment){REBUILD_SEG_COPY, start, len};
+        segs[2] = (rebuildSegment){REBUILD_SEG_COPY, dest, n - dest};
+    } else {
+        if (!byte_span(n, dest, len)) {
+            editor_set_status_message("Destination 0x%zx (%zu bytes) exceeds size 0x%zx (use Insert)",
+                                      dest, len, n);
+            return 0;
+        }
+        segs[0] = (rebuildSegment){REBUILD_SEG_COPY, 0, dest};
+        segs[1] = (rebuildSegment){REBUILD_SEG_COPY, start, len};
+        segs[2] = (rebuildSegment){REBUILD_SEG_COPY, dest + len, n - (dest + len)};
+    }
+    if (!rebuild_file_from_segments(segs, 3, dest))
+        return 0;
+    editor_set_status_message("Copied %zu byte%s to %zx (%s, size %zu)",
+                              len, len == 1 ? "" : "s", dest,
+                              insert ? "insert" : "overwrite", global_cfg.num_bytes);
+    return 1;
+}
+
+int block_ops_move_range(size_t start, size_t end, size_t dest) {
+    if (!global_cfg.fp || !global_cfg.filename) {
+        editor_set_status_message("Open a regular file first");
+        return 0;
+    }
+    if (hex_edit_dirty_count() > 0) {
+        editor_set_status_message("Unsaved hex edits pending; save (F9) or discard first");
+        return 0;
+    }
+    size_t n = global_cfg.num_bytes;
+    if (!n || start > end || end >= n) {
+        editor_set_status_message("Invalid move range 0x%zx..0x%zx", start, end);
+        return 0;
+    }
+    size_t len = end - start + 1;
+    if (!byte_span(n, dest, len)) {
+        editor_set_status_message("Destination 0x%zx (%zu bytes) exceeds file size 0x%zx",
+                                  dest, len, n);
+        return 0;
+    }
+    if (dest == start) {
+        if (!block_ops_can_modify())
+            return 0;
+        block_clear();
+        global_cfg.cur_byte = dest;
+        switch_mode();
+        editor_set_status_message("Block already at %zx", dest);
+        return 1;
+    }
+    rebuildSegment segs[4];
+    if (dest < start) {
+        segs[0] = (rebuildSegment){REBUILD_SEG_COPY, 0, dest};
+        segs[1] = (rebuildSegment){REBUILD_SEG_COPY, start, len};
+        segs[2] = (rebuildSegment){REBUILD_SEG_COPY, dest, start - dest};
+        segs[3] = (rebuildSegment){REBUILD_SEG_COPY, end + 1, n - (end + 1)};
+    } else {
+        segs[0] = (rebuildSegment){REBUILD_SEG_COPY, 0, start};
+        segs[1] = (rebuildSegment){REBUILD_SEG_COPY, end + 1, dest - start};
+        segs[2] = (rebuildSegment){REBUILD_SEG_COPY, start, len};
+        segs[3] = (rebuildSegment){REBUILD_SEG_COPY, dest + len, n - (dest + len)};
+    }
+    if (!rebuild_file_from_segments(segs, 4, dest))
+        return 0;
+    editor_set_status_message("Moved %zu byte%s to %zx (size %zu)",
+                              len, len == 1 ? "" : "s", dest, global_cfg.num_bytes);
+    return 1;
+}
+
 /* --- Interactive prompts (F2 PutBlk, Ctrl-F2 GetBlk, Alt-F2 Fill) --- */
 
 static int parse_u64_token(const char *tok, uint64_t *out) {
@@ -595,6 +1218,76 @@ void block_ops_open_fill(void) {
         return;
     }
     open_prompt(BLOCK_OPS_PROMPT_FILL);
+}
+
+static void prefill_prompt_offset(size_t offset) {
+    int n = snprintf(global_cfg.block_ops_input, sizeof(global_cfg.block_ops_input),
+                     "0x%zx", offset);
+    if (n > 0) {
+        global_cfg.block_ops_input_length = (size_t)n < sizeof(global_cfg.block_ops_input)
+            ? (size_t)n : sizeof(global_cfg.block_ops_input) - 1;
+    }
+}
+
+void block_ops_open_print(void) {
+    if (!block_has_selection()) {
+        editor_set_status_message("No block marked");
+        return;
+    }
+    open_prompt(BLOCK_OPS_PROMPT_PRINT);
+    global_cfg.block_ops_mode = global_cfg.mode == DISASSEMBLER_MODE
+        ? (int)DISASSEMBLER_MODE : (int)HEX_MODE;
+}
+
+void block_ops_open_delete(void) {
+    if (!block_has_selection()) {
+        editor_set_status_message("No block marked");
+        return;
+    }
+    if (hex_edit_dirty_count() > 0) {
+        editor_set_status_message("Unsaved hex edits pending; save (F9) or discard first");
+        return;
+    }
+    open_prompt(BLOCK_OPS_PROMPT_DELETE);
+}
+
+void block_ops_open_insert(void) {
+    if (!global_cfg.fp || !global_cfg.filename) {
+        editor_set_status_message("Open a regular file first");
+        return;
+    }
+    if (hex_edit_dirty_count() > 0) {
+        editor_set_status_message("Unsaved hex edits pending; save (F9) or discard first");
+        return;
+    }
+    open_prompt(BLOCK_OPS_PROMPT_INSERT);
+}
+
+void block_ops_open_copy(void) {
+    if (!block_has_selection()) {
+        editor_set_status_message("No block marked");
+        return;
+    }
+    if (hex_edit_dirty_count() > 0) {
+        editor_set_status_message("Unsaved hex edits pending; save (F9) or discard first");
+        return;
+    }
+    open_prompt(BLOCK_OPS_PROMPT_COPY);
+    global_cfg.block_ops_mode = global_cfg.insert_mode ? 1 : 0;
+    prefill_prompt_offset(global_cfg.cur_byte);
+}
+
+void block_ops_open_move(void) {
+    if (!block_has_selection()) {
+        editor_set_status_message("No block marked");
+        return;
+    }
+    if (hex_edit_dirty_count() > 0) {
+        editor_set_status_message("Unsaved hex edits pending; save (F9) or discard first");
+        return;
+    }
+    open_prompt(BLOCK_OPS_PROMPT_MOVE);
+    prefill_prompt_offset(global_cfg.cur_byte);
 }
 
 static void submit_put(void) {
@@ -772,6 +1465,109 @@ static void submit_fill(void) {
                               len, len == 1 ? "" : "s", start);
 }
 
+static char *trim_whitespace(char *s) {
+    while (*s == ' ' || *s == '\t')
+        s++;
+    size_t len = strlen(s);
+    while (len > 0 && (s[len - 1] == ' ' || s[len - 1] == '\t'))
+        s[--len] = '\0';
+    return s;
+}
+
+static void submit_print(void) {
+    size_t start = 0, end = 0;
+    if (!block_bounds(&start, &end)) {
+        editor_set_status_message("No block marked");
+        global_cfg.block_ops_prompt = BLOCK_OPS_PROMPT_NONE;
+        return;
+    }
+    char copy[BLOCK_OPS_INPUT_MAX];
+    snprintf(copy, sizeof(copy), "%s", global_cfg.block_ops_input);
+    char *path = trim_whitespace(copy);
+    if (!path[0]) {
+        editor_set_status_message("Enter an output file path");
+        return;
+    }
+    editorMode mode = global_cfg.block_ops_mode == (int)DISASSEMBLER_MODE
+        ? DISASSEMBLER_MODE : HEX_MODE;
+    if (!block_ops_export_formatted(start, end, mode, path))
+        return;
+    global_cfg.block_ops_prompt = BLOCK_OPS_PROMPT_NONE;
+}
+
+static void submit_delete(void) {
+    size_t start = 0, end = 0;
+    if (!block_bounds(&start, &end)) {
+        editor_set_status_message("No block marked");
+        global_cfg.block_ops_prompt = BLOCK_OPS_PROMPT_NONE;
+        return;
+    }
+    char copy[BLOCK_OPS_INPUT_MAX];
+    snprintf(copy, sizeof(copy), "%s", global_cfg.block_ops_input);
+    char *answer = trim_whitespace(copy);
+    if (strcasecmp(answer, "y") != 0 && strcasecmp(answer, "yes") != 0) {
+        editor_set_status_message("Type y or yes and press Enter to confirm deletion");
+        return;
+    }
+    if (!block_ops_delete_range(start, end))
+        return;
+    global_cfg.block_ops_prompt = BLOCK_OPS_PROMPT_NONE;
+}
+
+static void submit_insert(void) {
+    char copy[BLOCK_OPS_INPUT_MAX];
+    snprintf(copy, sizeof(copy), "%s", global_cfg.block_ops_input);
+    char *tok = trim_whitespace(copy);
+    size_t count = 0;
+    if (!tok[0] || !parse_size_token(tok, &count) || count == 0) {
+        editor_set_status_message("Enter a positive byte count (dec or 0xHEX)");
+        return;
+    }
+    if (!block_ops_insert_zeros(global_cfg.cur_byte, count))
+        return;
+    global_cfg.block_ops_prompt = BLOCK_OPS_PROMPT_NONE;
+}
+
+static void submit_copy(void) {
+    size_t start = 0, end = 0;
+    if (!block_bounds(&start, &end)) {
+        editor_set_status_message("No block marked");
+        global_cfg.block_ops_prompt = BLOCK_OPS_PROMPT_NONE;
+        return;
+    }
+    char copy[BLOCK_OPS_INPUT_MAX];
+    snprintf(copy, sizeof(copy), "%s", global_cfg.block_ops_input);
+    char *tok = trim_whitespace(copy);
+    size_t dest = 0;
+    if (!tok[0] || !parse_size_token(tok, &dest)) {
+        editor_set_status_message("Enter destination offset (0xHEX or dec)");
+        return;
+    }
+    if (!block_ops_copy_range(start, end, dest, global_cfg.block_ops_mode != 0))
+        return;
+    global_cfg.block_ops_prompt = BLOCK_OPS_PROMPT_NONE;
+}
+
+static void submit_move(void) {
+    size_t start = 0, end = 0;
+    if (!block_bounds(&start, &end)) {
+        editor_set_status_message("No block marked");
+        global_cfg.block_ops_prompt = BLOCK_OPS_PROMPT_NONE;
+        return;
+    }
+    char copy[BLOCK_OPS_INPUT_MAX];
+    snprintf(copy, sizeof(copy), "%s", global_cfg.block_ops_input);
+    char *tok = trim_whitespace(copy);
+    size_t dest = 0;
+    if (!tok[0] || !parse_size_token(tok, &dest)) {
+        editor_set_status_message("Enter destination offset (0xHEX or dec)");
+        return;
+    }
+    if (!block_ops_move_range(start, end, dest))
+        return;
+    global_cfg.block_ops_prompt = BLOCK_OPS_PROMPT_NONE;
+}
+
 void block_ops_keypress(int key) {
     if (key == '\x1b') {
         global_cfg.block_ops_prompt = BLOCK_OPS_PROMPT_NONE;
@@ -785,13 +1581,30 @@ void block_ops_keypress(int key) {
         global_cfg.statusmsg[0] = '\0';
         return;
     }
+    if (key == '\t' && global_cfg.block_ops_prompt == BLOCK_OPS_PROMPT_PRINT) {
+        global_cfg.block_ops_mode = global_cfg.block_ops_mode == (int)DISASSEMBLER_MODE
+            ? (int)HEX_MODE : (int)DISASSEMBLER_MODE;
+        global_cfg.statusmsg[0] = '\0';
+        return;
+    }
+    if ((key == '\t' || key == INS_KEY) &&
+        global_cfg.block_ops_prompt == BLOCK_OPS_PROMPT_COPY) {
+        global_cfg.block_ops_mode = !global_cfg.block_ops_mode;
+        global_cfg.statusmsg[0] = '\0';
+        return;
+    }
     if (key == '\r' || key == '\n') {
-        if (global_cfg.block_ops_prompt == BLOCK_OPS_PROMPT_PUT)
-            submit_put();
-        else if (global_cfg.block_ops_prompt == BLOCK_OPS_PROMPT_GET)
-            submit_get();
-        else if (global_cfg.block_ops_prompt == BLOCK_OPS_PROMPT_FILL)
-            submit_fill();
+        switch ((blockOpsPromptKind)global_cfg.block_ops_prompt) {
+            case BLOCK_OPS_PROMPT_PUT:    submit_put();    break;
+            case BLOCK_OPS_PROMPT_GET:    submit_get();    break;
+            case BLOCK_OPS_PROMPT_FILL:   submit_fill();   break;
+            case BLOCK_OPS_PROMPT_PRINT:  submit_print();  break;
+            case BLOCK_OPS_PROMPT_DELETE: submit_delete(); break;
+            case BLOCK_OPS_PROMPT_INSERT: submit_insert(); break;
+            case BLOCK_OPS_PROMPT_COPY:   submit_copy();   break;
+            case BLOCK_OPS_PROMPT_MOVE:   submit_move();   break;
+            case BLOCK_OPS_PROMPT_NONE:   break;
+        }
         return;
     }
     if (global_cfg.block_ops_prompt == BLOCK_OPS_PROMPT_FILL &&
@@ -846,6 +1659,31 @@ void block_ops_draw_prompt(append_buffer *ab) {
                 snprintf(help, sizeof(help), "Optional seed (hex/dec), or Enter for urandom");
                 break;
         }
+    } else if (global_cfg.block_ops_prompt == BLOCK_OPS_PROMPT_PRINT) {
+        size_t len = block_bounds(&start, &end) ? (end - start + 1) : 0;
+        const char *m = global_cfg.block_ops_mode == (int)DISASSEMBLER_MODE ? "ASM" : "HEX";
+        snprintf(title, sizeof(title), "Print block [%s] (0x%zx..0x%zx, %zu bytes)",
+                 m, start, end, len);
+        snprintf(help, sizeof(help), "Output path | Tab toggles HEX/ASM");
+    } else if (global_cfg.block_ops_prompt == BLOCK_OPS_PROMPT_DELETE) {
+        size_t len = block_bounds(&start, &end) ? (end - start + 1) : 0;
+        snprintf(title, sizeof(title), "Delete block 0x%zx..0x%zx (%zu bytes) and truncate?",
+                 start, end, len);
+        snprintf(help, sizeof(help), "Type y/yes and Enter to confirm | .backup preserved");
+    } else if (global_cfg.block_ops_prompt == BLOCK_OPS_PROMPT_INSERT) {
+        snprintf(title, sizeof(title), "Insert NUL bytes at 0x%zx (size %zu)",
+                 global_cfg.cur_byte, global_cfg.num_bytes);
+        snprintf(help, sizeof(help), "Byte count (decimal or 0xHEX) | .backup preserved");
+    } else if (global_cfg.block_ops_prompt == BLOCK_OPS_PROMPT_COPY) {
+        size_t len = block_bounds(&start, &end) ? (end - start + 1) : 0;
+        snprintf(title, sizeof(title), "Copy block [%s] 0x%zx..0x%zx (%zu bytes) to:",
+                 global_cfg.block_ops_mode ? "INSERT" : "OVERWRITE", start, end, len);
+        snprintf(help, sizeof(help), "Destination offset (0xHEX or dec) | Tab Overwrite/Insert");
+    } else if (global_cfg.block_ops_prompt == BLOCK_OPS_PROMPT_MOVE) {
+        size_t len = block_bounds(&start, &end) ? (end - start + 1) : 0;
+        snprintf(title, sizeof(title), "Move block 0x%zx..0x%zx (%zu bytes) to:",
+                 start, end, len);
+        snprintf(help, sizeof(help), "Destination offset (0xHEX or dec; preserves file length)");
     }
 
     editor_draw_prompt(ab, title, global_cfg.block_ops_input,
@@ -853,9 +1691,29 @@ void block_ops_draw_prompt(append_buffer *ab) {
 }
 
 const char *block_ops_prompt_message(void) {
-    if (global_cfg.block_ops_prompt == BLOCK_OPS_PROMPT_FILL) {
-        return global_cfg.screencols < 48 ? "Tab mode | Enter fill | Esc cancel"
-            : "Tab HEX/TEXT/NOP/RANDOM | Enter fill | Ctrl-U clear | Esc cancel";
+    switch ((blockOpsPromptKind)global_cfg.block_ops_prompt) {
+        case BLOCK_OPS_PROMPT_FILL:
+            return global_cfg.screencols < 48 ? "Tab mode | Enter fill | Esc cancel"
+                : "Tab HEX/TEXT/NOP/RANDOM | Enter fill | Ctrl-U clear | Esc cancel";
+        case BLOCK_OPS_PROMPT_PRINT:
+            return global_cfg.screencols < 48 ? "Tab HEX/ASM | Enter print | Esc cancel"
+                : "Tab HEX/ASM | Enter export | Ctrl-U clear | Esc cancel";
+        case BLOCK_OPS_PROMPT_DELETE:
+            return global_cfg.screencols < 40 ? "y + Enter delete | Esc cancel"
+                : "Type y + Enter to delete & truncate | Esc cancel";
+        case BLOCK_OPS_PROMPT_INSERT:
+            return global_cfg.screencols < 40 ? "Enter insert | Esc cancel"
+                : "Enter insert NUL bytes | Ctrl-U clear | Esc cancel";
+        case BLOCK_OPS_PROMPT_COPY:
+            return global_cfg.screencols < 48 ? "Tab Ovr/Ins | Enter copy | Esc cancel"
+                : "Tab Overwrite/Insert | Enter copy | Ctrl-U clear | Esc cancel";
+        case BLOCK_OPS_PROMPT_MOVE:
+            return global_cfg.screencols < 40 ? "Enter move | Esc cancel"
+                : "Enter move block | Ctrl-U clear | Esc cancel";
+        case BLOCK_OPS_PROMPT_PUT:
+        case BLOCK_OPS_PROMPT_GET:
+        case BLOCK_OPS_PROMPT_NONE:
+            break;
     }
     return global_cfg.screencols < 40 ? "Enter apply | Esc cancel"
         : "Enter apply | Ctrl-U clear | Esc cancel";

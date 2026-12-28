@@ -524,6 +524,9 @@ static void edit_keypress(int key) {
         case F2_KEY:
             block_ops_open_put();
             return;
+        case SHIFT_F4:
+            block_ops_open_print();
+            return;
         case CTRL_F2:
             block_ops_open_get();
             return;
@@ -739,6 +742,26 @@ static void dispatch_key_internal(int c, int from_macro) {
             break;
         case F2_KEY:
             block_ops_open_put();
+            break;
+        case SHIFT_F2:
+            block_ops_open_delete();
+            break;
+        case SHIFT_F3:
+            block_ops_open_insert();
+            break;
+        case SHIFT_F4:
+            block_ops_open_print();
+            break;
+        case SHIFT_F5:
+            block_ops_open_copy();
+            break;
+        case SHIFT_F6:
+            block_ops_open_move();
+            break;
+        case INS_KEY:
+            global_cfg.insert_mode = !global_cfg.insert_mode;
+            editor_set_status_message(global_cfg.insert_mode
+                                      ? "Insert mode (I)" : "Overwrite mode (O)");
             break;
         case CTRL_F2:
             block_ops_open_get();
