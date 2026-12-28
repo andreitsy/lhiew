@@ -2,8 +2,12 @@
 #include "lhiew/block_ops.h"
 #include "byte_reader.h"
 #include "file_state.h"
+#include "lhiew/addressing.h"
+#include "lhiew/analysis.h"
 #include "lhiew/architecture.h"
 #include "lhiew/block.h"
+#include "lhiew/bookmarks.h"
+#include "lhiew/color_markers.h"
 #include "lhiew/crypt.h"
 #include "lhiew/disassembler.h"
 #include "lhiew/editor.h"
@@ -24,6 +28,9 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#ifdef __linux__
+#include <sys/xattr.h>
+#endif
 #include <unistd.h>
 
 #define BLOCK_OPS_CHUNK_SIZE   16384u
@@ -226,6 +233,8 @@ int block_ops_put(size_t offset, size_t length,
             return set_error(errbuf, errbuf_size, "destination offset overflow");
     }
 
+    if (file_is_open_file(output_path))
+        return set_error(errbuf, errbuf_size, "'%s' is the open file", output_path);
     int flags = O_WRONLY | O_CREAT | O_CLOEXEC | (append ? O_APPEND : 0);
     int fd = open(output_path, flags, 0666);
     if (fd < 0)
@@ -335,6 +344,7 @@ int block_ops_get(const char *input_path, size_t src_offset, size_t max_length,
     size_t done = 0;
     size_t key_pos = 0;
     int ok = 1;
+    hex_edit_group_begin();
     while (done < to_copy) {
         size_t remaining = to_copy - done;
         size_t chunk = remaining < BLOCK_OPS_CHUNK_SIZE ? remaining : BLOCK_OPS_CHUNK_SIZE;
@@ -355,6 +365,7 @@ int block_ops_get(const char *input_path, size_t src_offset, size_t max_length,
         done += chunk;
     }
 
+    hex_edit_group_end(ok);
     free(buf);
     close(fd);
     if (ok && bytes_staged)
@@ -386,6 +397,7 @@ int block_ops_fill_pattern(size_t offset, size_t length,
     size_t done = 0;
     size_t pat_pos = 0;
     int ok = 1;
+    hex_edit_group_begin();
     while (done < length) {
         size_t remaining = length - done;
         size_t chunk = remaining < BLOCK_OPS_CHUNK_SIZE ? remaining : BLOCK_OPS_CHUNK_SIZE;
@@ -403,6 +415,7 @@ int block_ops_fill_pattern(size_t offset, size_t length,
         done += chunk;
     }
 
+    hex_edit_group_end(ok);
     free(buf);
     return ok;
 }
@@ -478,6 +491,7 @@ int block_ops_fill_random(size_t offset, size_t length,
 
     size_t done = 0;
     int ok = 1;
+    hex_edit_group_begin();
     while (done < length) {
         size_t remaining = length - done;
         size_t chunk = remaining < BLOCK_OPS_CHUNK_SIZE ? remaining : BLOCK_OPS_CHUNK_SIZE;
@@ -500,6 +514,7 @@ int block_ops_fill_random(size_t offset, size_t length,
         done += chunk;
     }
 
+    hex_edit_group_end(ok);
     if (urandom_fd >= 0)
         close(urandom_fd);
     free(buf);
@@ -566,10 +581,7 @@ int block_ops_export_formatted(size_t start, size_t end, editorMode mode,
     if (global_cfg.editing && !hex_edit_check_file())
         return 0;
 
-    struct stat src_st, dst_st;
-    if (fstat(fileno(global_cfg.fp), &src_st) == 0 &&
-        stat(output_path, &dst_st) == 0 &&
-        file_same_inode(&src_st, &dst_st)) {
+    if (file_is_open_file(output_path)) {
         editor_set_status_message("Cannot export formatted block over the open file");
         return 0;
     }
@@ -692,6 +704,7 @@ int block_ops_export_formatted(size_t start, size_t end, editorMode mode,
 typedef enum rebuildSegKind {
     REBUILD_SEG_COPY = 0,
     REBUILD_SEG_ZEROS = 1,
+    REBUILD_SEG_DUPLICATE = 2,  /* Like COPY, but marks stay with the original bytes. */
 } rebuildSegKind;
 
 typedef struct rebuildSegment {
@@ -699,6 +712,10 @@ typedef struct rebuildSegment {
     size_t src_offset;
     size_t length;
 } rebuildSegment;
+
+#define REBUILD_SEG_MAX 4
+
+static int marks_unsaved;           /* The last rebuild could not update a sidecar. */
 
 static int sync_parent_dir(const char *path) {
     char *dir = strdup(path);
@@ -779,6 +796,23 @@ int block_ops_can_modify(void) {
     return 1;
 }
 
+/* Move everything that refers to a file offset along with its bytes. Marks on
+   deleted bytes go away. */
+static int move_stored_offsets(const rebuildSegment *segs, size_t seg_count) {
+    offsetSpan spans[REBUILD_SEG_MAX];
+    size_t count = 0, to = 0;
+    for (size_t i = 0; i < seg_count; to += segs[i++].length)
+        if (segs[i].kind == REBUILD_SEG_COPY && segs[i].length)
+            spans[count++] = (offsetSpan){segs[i].src_offset, to, segs[i].length};
+    bookmarks_remap(spans, count);
+    addressing_jump_remap(spans, count);
+    int instruction_search = global_cfg.search_disasm;
+    analysis_reset_file_state();
+    global_cfg.search_disasm = instruction_search;
+    int names_saved = names_remap(spans, count);
+    return color_markers_remap(spans, count) && names_saved;
+}
+
 static void refresh_after_rebuild(size_t new_cur_byte) {
     int manual = global_cfg.architecture_manual;
     architectureSpec spec = {global_cfg.architecture, global_cfg.disassembler_mode,
@@ -799,12 +833,67 @@ static void refresh_after_rebuild(size_t new_cur_byte) {
         global_cfg.rowoff = global_cfg.cy;
 }
 
+/* The new file takes the place of the old one, so give it the same owner, mode and
+   extended attributes. Refuse if that fails: another owner with the old mode could
+   turn a set-user-ID program into one that runs as root. */
+static int copy_ownership(int from, int to, const struct stat *source) {
+    struct stat created;
+    if (fstat(to, &created) != 0)
+        return 0;
+    if ((created.st_uid != source->st_uid || created.st_gid != source->st_gid) &&
+        fchown(to, source->st_uid, source->st_gid) != 0)
+        return 0;
+    if (fchmod(to, source->st_mode & 07777) != 0)
+        return 0;
+#ifdef __linux__
+    ssize_t length = flistxattr(from, NULL, 0);
+    if (length <= 0)
+        return length == 0 || errno == ENOTSUP;
+    char *names = malloc((size_t)length);
+    if (!names)
+        return 0;
+    length = flistxattr(from, names, (size_t)length);
+    int ok = length >= 0;
+    for (ssize_t i = 0; ok && i < length; i += (ssize_t)strlen(names + i) + 1) {
+        ssize_t size = fgetxattr(from, names + i, NULL, 0);
+        void *value = size > 0 ? malloc((size_t)size) : NULL;
+        ok = size >= 0 && (!size || value) &&
+             (!size || fgetxattr(from, names + i, value, (size_t)size) == size) &&
+             fsetxattr(to, names + i, value, (size_t)size, 0) == 0;
+        /* Security labels are the system's to set, and it has set them already. */
+        if (!ok && !strncmp(names + i, "security.", 9))
+            ok = 1;
+        int error = errno;
+        free(value);
+        errno = error;
+    }
+    int error = errno;
+    free(names);
+    errno = error;
+    return ok;
+#else
+    (void)from;
+    return 1;
+#endif
+}
+
+/* follow_bytes moves names, comments, color marks and bookmarks with their bytes;
+   pass zero when no byte changes its offset. */
 static int rebuild_file_from_segments(const rebuildSegment *segs, size_t seg_count,
-                                      size_t new_cur_byte) {
+                                      size_t new_cur_byte, int follow_bytes) {
     struct stat opened, after_backup, named, before_rename;
+    marks_unsaved = 0;
     int rw_fd = open_verified_rw(&opened);
     if (rw_fd < 0)
         return 0;
+    /* A rename gives this name a new inode, which would leave the other names of a
+       hard-linked file on the old contents. */
+    if (opened.st_nlink > 1) {
+        close(rw_fd);
+        editor_set_status_message("File has %ju hard links; copy it before resizing",
+                                  (uintmax_t)opened.st_nlink);
+        return 0;
+    }
 
     if (!file_backup_ensure(global_cfg.filename, rw_fd)) {
         int saved_errno = errno;
@@ -828,29 +917,33 @@ static int rebuild_file_from_segments(const rebuildSegment *segs, size_t seg_cou
         }
     }
 
-    size_t name_len = strlen(global_cfg.filename);
-    static const char suffix[] = ".lhiew.tmp.XXXXXX";
-    if (name_len > SIZE_MAX - sizeof(suffix)) {
+    /* Replace the file that a symbolic link names, not the link. */
+    char *target = realpath(global_cfg.filename, NULL);
+    if (!target) {
+        int err = errno;
         close(rw_fd);
-        editor_set_status_message("File path too long for temporary rebuild");
+        editor_set_status_message("Cannot resolve file name: %s", strerror(err));
         return 0;
     }
-
+    size_t name_len = strlen(target);
+    static const char suffix[] = ".lhiew.tmp.XXXXXX";
     char *tmp_path = malloc(name_len + sizeof(suffix));
     uint8_t *buf = malloc(BLOCK_OPS_REBUILD_CHUNK);
     if (!tmp_path || !buf) {
+        free(target);
         free(tmp_path);
         free(buf);
         close(rw_fd);
         editor_set_status_message("Out of memory");
         return 0;
     }
-    memcpy(tmp_path, global_cfg.filename, name_len);
+    memcpy(tmp_path, target, name_len);
     memcpy(tmp_path + name_len, suffix, sizeof(suffix));
 
     int tmp_fd = mkstemp(tmp_path);
     if (tmp_fd < 0) {
         int err = errno;
+        free(target);
         free(tmp_path);
         free(buf);
         close(rw_fd);
@@ -858,10 +951,11 @@ static int rebuild_file_from_segments(const rebuildSegment *segs, size_t seg_cou
         return 0;
     }
     (void)fcntl(tmp_fd, F_SETFD, FD_CLOEXEC);
-    (void)fchmod(tmp_fd, (mode_t)(opened.st_mode & 07777));
 
-    int ok = 1;
     int io_err = 0;
+    int ok = copy_ownership(rw_fd, tmp_fd, &opened);
+    if (!ok)
+        io_err = errno;
     for (size_t i = 0; i < seg_count && ok; ++i) {
         const rebuildSegment *seg = &segs[i];
         size_t done = 0;
@@ -874,7 +968,7 @@ static int rebuild_file_from_segments(const rebuildSegment *segs, size_t seg_cou
             size_t remaining = seg->length - done;
             size_t chunk = remaining < BLOCK_OPS_REBUILD_CHUNK
                 ? remaining : BLOCK_OPS_REBUILD_CHUNK;
-            if (seg->kind == REBUILD_SEG_COPY) {
+            if (seg->kind != REBUILD_SEG_ZEROS) {
                 if (!read_all_pread(rw_fd, buf, chunk, seg->src_offset + done)) {
                     io_err = errno;
                     ok = 0;
@@ -908,6 +1002,7 @@ static int rebuild_file_from_segments(const rebuildSegment *segs, size_t seg_cou
     }
     if (!ok) {
         unlink(tmp_path);
+        free(target);
         free(tmp_path);
         close(rw_fd);
         editor_set_status_message("Failed to rebuild file: %s", strerror(io_err));
@@ -917,15 +1012,17 @@ static int rebuild_file_from_segments(const rebuildSegment *segs, size_t seg_cou
     if (fstat(rw_fd, &before_rename) != 0 || stat(global_cfg.filename, &named) != 0 ||
         !file_same_version(&opened, &before_rename) || !file_same_extent(&before_rename, &named)) {
         unlink(tmp_path);
+        free(target);
         free(tmp_path);
         close(rw_fd);
         editor_set_status_message("File changed externally; operation aborted");
         return 0;
     }
 
-    if (rename(tmp_path, global_cfg.filename) != 0) {
+    if (rename(tmp_path, target) != 0) {
         int err = errno;
         unlink(tmp_path);
+        free(target);
         free(tmp_path);
         close(rw_fd);
         editor_set_status_message("Cannot replace file: %s", strerror(err));
@@ -934,8 +1031,9 @@ static int rebuild_file_from_segments(const rebuildSegment *segs, size_t seg_cou
     free(tmp_path);
     close(rw_fd);
 
-    int dir_synced = sync_parent_dir(global_cfg.filename);
+    int dir_synced = sync_parent_dir(target);
     int sync_err = errno;
+    free(target);
 
     int new_fd = open(global_cfg.filename, O_RDONLY | O_CLOEXEC);
     FILE *new_fp = new_fd >= 0 ? fdopen(new_fd, "rb") : NULL;
@@ -955,6 +1053,8 @@ static int rebuild_file_from_segments(const rebuildSegment *segs, size_t seg_cou
         return 0;
     }
     file_refresh();
+    if (follow_bytes)
+        marks_unsaved = !move_stored_offsets(segs, seg_count);
     refresh_after_rebuild(new_cur_byte);
 
     if (!dir_synced) {
@@ -963,6 +1063,17 @@ static int rebuild_file_from_segments(const rebuildSegment *segs, size_t seg_cou
         return 0;
     }
     return 1;
+}
+
+__attribute__((format(printf, 1, 2)))
+static void report_rebuild(const char *format, ...) {
+    char message[sizeof(global_cfg.statusmsg)];
+    va_list args;
+    va_start(args, format);
+    vsnprintf(message, sizeof(message), format, args);
+    va_end(args);
+    editor_set_status_message("%s%s", message,
+                              marks_unsaved ? "; cannot update .names or .cmarkers" : "");
 }
 
 int block_ops_delete_range(size_t start, size_t end) {
@@ -984,9 +1095,9 @@ int block_ops_delete_range(size_t start, size_t end) {
         {REBUILD_SEG_COPY, 0, start},
         {REBUILD_SEG_COPY, end + 1, tail},
     };
-    if (!rebuild_file_from_segments(segs, 2, start))
+    if (!rebuild_file_from_segments(segs, 2, start, 1))
         return 0;
-    editor_set_status_message("Deleted %zu byte%s at %zx (size %zu)",
+    report_rebuild("Deleted %zu byte%s at %zx (size %zu)",
                               len, len == 1 ? "" : "s", start, global_cfg.num_bytes);
     return 1;
 }
@@ -1019,9 +1130,9 @@ int block_ops_insert_zeros(size_t offset, size_t count) {
         {REBUILD_SEG_ZEROS, 0, count},
         {REBUILD_SEG_COPY, offset, global_cfg.num_bytes - offset},
     };
-    if (!rebuild_file_from_segments(segs, 3, offset))
+    if (!rebuild_file_from_segments(segs, 3, offset, 1))
         return 0;
-    editor_set_status_message("Inserted %zu NUL byte%s at %zx (size %zu)",
+    report_rebuild("Inserted %zu NUL byte%s at %zx (size %zu)",
                               count, count == 1 ? "" : "s", offset, global_cfg.num_bytes);
     return 1;
 }
@@ -1053,7 +1164,7 @@ int block_ops_copy_range(size_t start, size_t end, size_t dest, int insert) {
             return 0;
         }
         segs[0] = (rebuildSegment){REBUILD_SEG_COPY, 0, dest};
-        segs[1] = (rebuildSegment){REBUILD_SEG_COPY, start, len};
+        segs[1] = (rebuildSegment){REBUILD_SEG_DUPLICATE, start, len};
         segs[2] = (rebuildSegment){REBUILD_SEG_COPY, dest, n - dest};
     } else {
         if (!byte_span(n, dest, len)) {
@@ -1065,9 +1176,9 @@ int block_ops_copy_range(size_t start, size_t end, size_t dest, int insert) {
         segs[1] = (rebuildSegment){REBUILD_SEG_COPY, start, len};
         segs[2] = (rebuildSegment){REBUILD_SEG_COPY, dest + len, n - (dest + len)};
     }
-    if (!rebuild_file_from_segments(segs, 3, dest))
+    if (!rebuild_file_from_segments(segs, 3, dest, insert))
         return 0;
-    editor_set_status_message("Copied %zu byte%s to %zx (%s, size %zu)",
+    report_rebuild("Copied %zu byte%s to %zx (%s, size %zu)",
                               len, len == 1 ? "" : "s", dest,
                               insert ? "insert" : "overwrite", global_cfg.num_bytes);
     return 1;
@@ -1114,9 +1225,9 @@ int block_ops_move_range(size_t start, size_t end, size_t dest) {
         segs[2] = (rebuildSegment){REBUILD_SEG_COPY, start, len};
         segs[3] = (rebuildSegment){REBUILD_SEG_COPY, dest + len, n - (dest + len)};
     }
-    if (!rebuild_file_from_segments(segs, 4, dest))
+    if (!rebuild_file_from_segments(segs, 4, dest, 1))
         return 0;
-    editor_set_status_message("Moved %zu byte%s to %zx (size %zu)",
+    report_rebuild("Moved %zu byte%s to %zx (size %zu)",
                               len, len == 1 ? "" : "s", dest, global_cfg.num_bytes);
     return 1;
 }

@@ -60,6 +60,8 @@ static void cleanup_all(void) {
 
 static int make_temp_file(char *path_buf, size_t buf_size, const char *tmpl,
                           const void *data, size_t len) {
+    if (path_buf[0])
+        unlink(path_buf);
     snprintf(path_buf, buf_size, "%s", tmpl);
     int fd = mkstemp(path_buf);
     if (fd < 0)

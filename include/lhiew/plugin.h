@@ -97,8 +97,9 @@ uint32_t    plugin_current_file_mask(void);
 const char *plugin_mask_name(uint32_t mask);
 int         plugin_is_compatible(const pluginEntry *entry, uint32_t file_mask);
 
-/* Discover and load valid .so plugins from dir (or $LHIEW_PLUGIN_DIR,
-   ./plugins, $XDG_CONFIG_HOME/lhiew/plugins when dir is NULL/empty).
+/* Discover and load valid .so plugins from dir. When dir is NULL/empty, use
+   $LHIEW_PLUGIN_DIR, else $XDG_CONFIG_HOME/lhiew/plugins (~/.config by default).
+   Loading runs a plugin's constructors, so the current directory is never used.
    Automatically loads <dir>/hemkeys.ini when present. Returns loaded count. */
 size_t plugin_scan_dir(const char *dir);
 /* Unload all discovered plugins via dlclose() and clear hemkey bindings. */

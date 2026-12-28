@@ -124,7 +124,9 @@ there may be no further match from `next_offset` on.
 - `architecture` is an ID that `--arch` accepts, or `unsupported`. `selection` is
   `auto`, or `auto/raw` for a file without a known header, which decodes as x86-32
   unless `--arch` says otherwise.
-- `status` is `ok`, `unsupported`, `malformed` or `limit`. `kind` is `module` or
+- `status` is `ok`, `unsupported`, `malformed` or `limit`. In a PE file, a bad export,
+  resource, exception or load configuration table affects only the command that lists
+  it (`headers` for the last). `kind` is `module` or
   `import`, for headers `header` or `region`, or `export`, `resource` or `exception`.
 - `address` is the runtime address of the instruction. Branch operands show the
   target's runtime address, or on RISC-V its distance from `address`. A target in
@@ -252,6 +254,12 @@ returns `LHIEW_PLUGIN_RELOAD`, `FILE` is reloaded before reporting the result:
 lhiew plugin app.elf --module ./plugins/checksum.so --json
 lhiew plugin app.bin --module ./plugins/patcher.so --offset 0x10 --dry-run
 ```
+
+`F11` lists the plugins in `$LHIEW_PLUGIN_DIR` or, if that is unset, in
+`$XDG_CONFIG_HOME/lhiew/plugins` (`~/.config/lhiew/plugins` by default).
+`hemkeys.ini`, in that directory or the one above it, assigns keys to them. A plugin
+is native code that runs with your permissions as soon as the menu opens, before you
+choose one, so LHiew never looks for plugins in the current directory.
 
 ## Exit status
 

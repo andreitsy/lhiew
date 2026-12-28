@@ -608,6 +608,28 @@ static void test_progress_early_abort_and_last_break_f7_f10(void) {
     free_disassembler_buffer();
 }
 
+static void test_repeat_continues_after_the_matched_instruction(void) {
+    /* mov $0xb8, %eax; nop x4; ret. Its operand would decode as another mov. */
+    const uint8_t code[] = {0xb8, 0xb8, 0x00, 0x00, 0x00, 0x90, 0x90, 0x90, 0x90, 0xc3};
+    setup_bytes(code, sizeof(code));
+    global_cfg.disassembler_mode = MODE_LONG_COMPAT_32;
+    global_cfg.search_disasm = 1;
+    strcpy(global_cfg.search_input, "mov *");
+    global_cfg.search_input_length = 5;
+    ASSERT(analysis_run_insn_search(0, "mov *"));
+    ASSERT_EQ(global_cfg.cur_byte, 0u);
+    ASSERT(!analysis_repeat_insn_search());
+    strcpy(global_cfg.search_input, "nop / nop");
+    global_cfg.search_input_length = 9;
+    /* Sequences may overlap: a repeat starts after the first instruction. */
+    for (size_t expected = 5; expected < 8; ++expected) {
+        ASSERT(analysis_repeat_insn_search());
+        ASSERT_EQ(global_cfg.cur_byte, expected);
+    }
+    ASSERT(!analysis_repeat_insn_search());
+    free_disassembler_buffer();
+}
+
 int main(void) {
     printf("test_analysis:\n");
     RUN_TEST(test_go_cursor_raw_32bit_le);
@@ -618,5 +640,6 @@ int main(void) {
     RUN_TEST(test_insn_comment_stripping_and_wildcard_matching);
     RUN_TEST(test_disasm_sequence_search_matches_gaps_and_validation);
     RUN_TEST(test_progress_early_abort_and_last_break_f7_f10);
+    RUN_TEST(test_repeat_continues_after_the_matched_instruction);
     TEST_REPORT();
 }

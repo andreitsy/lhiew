@@ -17,7 +17,8 @@
 #include <sys/ioctl.h>
 #include <unistd.h>
 
-#define OFFSET_64_GUTTER_MIN_COLS 90
+/* From this width a row of 16 bytes still fits beside a full offset below 1 TiB. */
+#define OFFSET_64_GUTTER_MIN_COLS 80
 
 static size_t offset_high_digits(uint64_t value) {
     uint64_t high = value >> 32;
@@ -31,7 +32,7 @@ static size_t offset_high_digits(uint64_t value) {
 
 size_t editor_offset_width(void) {
     if ((uint64_t)global_cfg.num_bytes <= UINT32_MAX ||
-        global_cfg.screencols < OFFSET_64_GUTTER_MIN_COLS)
+        (!global_cfg.full_offsets && global_cfg.screencols < OFFSET_64_GUTTER_MIN_COLS))
         return 8;
     return offset_high_digits((uint64_t)global_cfg.num_bytes) + 9;
 }
@@ -42,7 +43,8 @@ size_t editor_format_offset(char *buf, size_t buf_size, size_t offset, int full)
     uint64_t value = (uint64_t)offset;
     int written;
     if ((uint64_t)global_cfg.num_bytes > UINT32_MAX) {
-        if (full || global_cfg.screencols >= OFFSET_64_GUTTER_MIN_COLS) {
+        if (full || global_cfg.full_offsets ||
+            global_cfg.screencols >= OFFSET_64_GUTTER_MIN_COLS) {
             size_t high_width = offset_high_digits((uint64_t)global_cfg.num_bytes);
             uint32_t high = (uint32_t)(value >> 32);
             uint32_t low = (uint32_t)(value & UINT32_MAX);

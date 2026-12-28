@@ -118,10 +118,10 @@ static size_t count_packed_run(size_t offset, size_t limit_len, uint8_t target) 
     return count;
 }
 
-static int resolve_disasm_target(uint64_t target_addr, size_t *target_offset) {
+static int resolve_disasm_target(uint64_t target_addr, size_t from, size_t *target_offset) {
     uint64_t unbased = global_cfg.has_rebase
         ? target_addr - (uint64_t)global_cfg.rebase_delta : target_addr;
-    return architecture_address_to_offset(unbased, target_offset);
+    return architecture_address_to_offset_near(unbased, from, target_offset);
 }
 
 static void extract_capstone_branch(const instructionDecoder *decoder, disassemblerRow *row) {
@@ -179,7 +179,7 @@ static void extract_capstone_branch(const instructionDecoder *decoder, disassemb
     if (found) {
         row->branch_target_addr = target_addr;
         row->branch_is_call = is_call;
-        if (resolve_disasm_target(target_addr, &target_offset)) {
+        if (resolve_disasm_target(target_addr, row->start_byte, &target_offset)) {
             row->has_branch_target = 1;
             row->branch_target = target_offset;
         }
@@ -446,9 +446,17 @@ static size_t decode_le_vxd_call(const uint8_t *code, size_t length, char *text)
 
 /* Zydis cuts a printed branch target to the address size, but a 67h prefix changes
    that size without changing the target. Print the target at the width of the code
-   instead, or at 32 bits if a target in 16-bit code needs them. */
+   instead, or at 32 bits if a target in 16-bit code needs them.
+   Addresses beyond 64 KiB in 16-bit code are linear, except in NE files, where the
+   upper half is a segment number. The segment base is unknown, so take the target
+   relative to the instruction instead of cutting it to 16 bits. */
 static void set_branch_target_width(ZydisDecodedInstruction *instruction,
-                                    const ZydisDecodedOperand *operand, uint64_t address) {
+                                    const ZydisDecodedOperand *operand, uint64_t address,
+                                    int segmented) {
+    if (!segmented && instruction->stack_width == 16 && address > UINT16_MAX &&
+        instruction->operand_width == 16 &&
+        operand->type == ZYDIS_OPERAND_TYPE_IMMEDIATE && operand->imm.is_relative)
+        instruction->operand_width = 32;
     ZyanU64 target;
     if (operand->type != ZYDIS_OPERAND_TYPE_IMMEDIATE || !operand->imm.is_relative ||
         !ZYAN_SUCCESS(ZydisCalcAbsoluteAddress(instruction, operand, address, &target)))
@@ -518,7 +526,8 @@ static size_t decode_instruction(instructionDecoder *decoder, size_t offset,
         if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(&decoder->zydis, code,
                                                  length, &instruction, operands)))
             goto invalid;
-        set_branch_target_width(&instruction, &operands[0], address);
+        set_branch_target_width(&instruction, &operands[0], address,
+                                info && info->format == BINARY_FORMAT_NE);
         if (!ZYAN_SUCCESS(ZydisFormatterFormatInstruction(
                 &decoder->formatter, &instruction, operands, instruction.operand_count_visible,
                 text, DISASSEMBLED_BUFFER_SIZE, address, ZYAN_NULL)))
@@ -546,7 +555,7 @@ static size_t decode_instruction(instructionDecoder *decoder, size_t offset,
                 }
                 row->branch_target_addr = (uint64_t)target_addr;
                 row->branch_is_call = (instruction.meta.category == ZYDIS_CATEGORY_CALL);
-                if (resolve_disasm_target((uint64_t)target_addr, &target_offset)) {
+                if (resolve_disasm_target((uint64_t)target_addr, offset, &target_offset)) {
                     row->has_branch_target = 1;
                     row->branch_target = target_offset;
                 }
@@ -565,7 +574,7 @@ static size_t decode_instruction(instructionDecoder *decoder, size_t offset,
                     row->mem_is_jump = (instruction.meta.category == ZYDIS_CATEGORY_COND_BR ||
                                         instruction.meta.category == ZYDIS_CATEGORY_UNCOND_BR);
                     row->mem_target_addr = (uint64_t)mem_addr;
-                    if (resolve_disasm_target((uint64_t)mem_addr, &mem_off))
+                    if (resolve_disasm_target((uint64_t)mem_addr, offset, &mem_off))
                         row->mem_target_offset = mem_off;
                 }
                 break;

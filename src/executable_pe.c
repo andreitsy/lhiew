@@ -39,6 +39,7 @@ typedef struct peGuard {
 typedef struct peGuards {
     peGuard *spans;
     size_t count, capacity;
+    int incomplete;
 } peGuards;
 
 /* Distinct RVA mappings can still alias physical bytes. Keep structural
@@ -46,13 +47,17 @@ typedef struct peGuards {
 static int pe_guard(peGuards *guards, executableInfo *info, size_t start,
                     size_t length, unsigned kinds) {
     if (!length) return 1;
-    if (guards->count == 500000)
+    if (guards->count == 500000) {
+        guards->incomplete = 1;
         return exe_error(info, EXE_LIMIT, "PE metadata inspection limit reached");
+    }
     if (guards->count == guards->capacity) {
         size_t capacity = guards->capacity ? guards->capacity * 2 : 64;
         peGuard *spans = realloc(guards->spans, capacity * sizeof(*spans));
-        if (!spans)
+        if (!spans) {
+            guards->incomplete = 1;
             return exe_error(info, EXE_LIMIT, "Not enough memory for PE metadata");
+        }
         guards->spans = spans;
         guards->capacity = capacity;
     }
@@ -773,31 +778,65 @@ static int pe_resources(const peView *pe, uint32_t rva, uint32_t length,
     return pe_rsrc_walk(pe, rsrc_off, length, 0, 0, path, &visited, info);
 }
 
-/* --- Directory 3: Exception Table (.pdata RUNTIME_FUNCTION, 12 bytes each) --- */
+/* --- Directory 3: Exception Table (.pdata RUNTIME_FUNCTION) --- */
+
+/* Bytes in a record: x64 and Itanium give begin, end and unwind addresses, ARM only
+   begin and unwind data. Zero for machines with other layouts. */
+static uint32_t pe_exception_size(uint16_t machine) {
+    switch (machine) {
+        case 0x8664: case 0xa641: case 0x0200:
+            return 12;
+        case 0x01c4: case 0xaa64:
+            return 8;
+        default:
+            return 0;
+    }
+}
+
+/* Length of an ARM function. The low two bits of unwind say whether it holds the
+   length itself, or is the address of a record that does. */
+static uint32_t pe_arm_function_length(const peView *pe, uint32_t unwind) {
+    uint32_t unit = pe->machine == 0xaa64 ? 4 : 2;
+    if (unwind & 3u)
+        return (unwind >> 2 & 0x7ffu) * unit;
+    size_t record = 0, end = 0;
+    if (!unwind || !pe_rva(pe, unwind, 4, &record, &end))
+        return 0;
+    return (source_le32(pe->file, record) & 0x3ffffu) * unit;
+}
 
 static int pe_exceptions(const peView *pe, uint32_t rva, uint32_t length,
                          executableInfo *info, peGuards *guards, peGuards *dir_guards) {
     if (!rva && !length) return 1;
+    uint32_t size = pe_exception_size(pe->machine);
+    if (!size)
+        return exe_error(info, EXE_UNSUPPORTED,
+                         "PE exception records of this machine are not supported");
     size_t pdata_off, pdata_end;
-    if (!rva || length < 12 || (length % 12u) != 0 ||
+    if (!rva || length < size || (length % size) != 0 ||
         !pe_rva(pe, rva, length, &pdata_off, &pdata_end))
         return exe_error(info, EXE_MALFORMED, "Invalid PE exception directory span");
     if (!pe_guard_both(guards, dir_guards, info, pdata_off, length, PE_NAME | PE_ORDINAL)) return 0;
-    size_t count = length / 12u;
+    size_t count = length / size;
     if (count > PE_EXCEPTION_LIMIT)
         return exe_error(info, EXE_LIMIT, "PE exception table exceeds browser limit (65536)");
     for (size_t i = 0; i < count; ++i) {
-        size_t rec_off = pdata_off + i * 12;
+        size_t rec_off = pdata_off + i * size;
         uint8_t rec[12];
-        if (!source_read(pe->file, rec_off, rec, sizeof(rec))) return 0;
+        if (!source_read(pe->file, rec_off, rec, size)) return 0;
         uint32_t begin_rva = read_le32(rec);
-        uint32_t end_rva = read_le32(rec + 4);
-        uint32_t unwind_rva = read_le32(rec + 8);
+        uint32_t unwind_rva = read_le32(rec + size - 4);
+        uint32_t end_rva = size == 12 ? read_le32(rec + 4) : 0;
         if (!begin_rva && !end_rva && !unwind_rva)
             continue;
+        if (size == 8) {
+            begin_rva &= ~1u;            /* Set for Thumb code. */
+            uint32_t span = pe_arm_function_length(pe, unwind_rva);
+            end_rva = span <= UINT32_MAX - begin_rva ? begin_rva + span : begin_rva;
+        }
         if (end_rva < begin_rva)
             return exe_error(info, EXE_MALFORMED, "Invalid PE RUNTIME_FUNCTION address range");
-        size_t jump_off = rec_off, span_len = 12, dummy_end = 0;
+        size_t jump_off = rec_off, span_len = size, dummy_end = 0;
         if (pe_rva(pe, begin_rva, 1, &jump_off, &dummy_end)) {
             uint32_t func_size = end_rva - begin_rva;
             if (func_size && pe_rva(pe, begin_rva, func_size, &jump_off, &dummy_end))
@@ -806,8 +845,9 @@ static int pe_exceptions(const peView *pe, uint32_t rva, uint32_t length,
             jump_off = rec_off;
         }
         executableRow *row = exe_add(info, EXE_EXCEPTION, jump_off, span_len,
-                                     "Func RVA=%08x..%08x unwind=%08x",
-                                     begin_rva, end_rva, unwind_rva);
+                                     "Func RVA=%08x..%08x %s=%08x", begin_rva, end_rva,
+                                     size == 8 && (unwind_rva & 3u) ? "packed" : "unwind",
+                                     unwind_rva);
         if (!row) return 0;
         row->rva = begin_rva;
         row->end_rva = end_rva;
@@ -1118,6 +1158,27 @@ static int pe_editable_fields(const peView *pe, const peGuards *dir_guards,
     return 1;
 }
 
+/* Record why one table could not be read, and go on with the others. The guards must
+   stay complete, because edits rely on them. */
+static int pe_table_problem(executableInfo *info, executableRowKind kind, size_t first_row,
+                            const char *message, const peGuards *guards,
+                            const peGuards *dir_guards) {
+    if (info->status == EXE_OK || guards->incomplete || dir_guards->incomplete)
+        return 0;
+    executableProblem *problem = &info->problems[kind];
+    problem->status = info->status;
+    snprintf(problem->message, sizeof(problem->message), "%.*s",
+             (int)sizeof(problem->message) - 1, info->message);
+    /* A table that used up the rows would leave none for the header fields. */
+    if (info->status == EXE_LIMIT)
+        info->count = first_row;
+    for (size_t i = first_row; i < info->count; ++i)
+        info->rows[i].editable = 0;
+    info->status = EXE_OK;
+    snprintf(info->message, sizeof(info->message), "%s", message);
+    return 1;
+}
+
 /* Table holds the addresses and sizes of the data directories. */
 static int pe_directories(peView *pe, size_t table,
                           uint32_t directories, executableInfo *info) {
@@ -1194,26 +1255,27 @@ static int pe_directories(peView *pe, size_t table,
             ok = pe_delay_import_rows(pe, delay_off, delay_len, info, &guards, &dir_guards);
         }
     }
-    /* Exports (index 0). */
-    if (ok && directories > 0) {
-        ok = pe_exports(pe, source_le32(pe->file, table),
-                        source_le32(pe->file, table + 4), info, &guards, &dir_guards);
-    }
-    /* Resources (index 2). */
-    if (ok && directories > 2) {
-        ok = pe_resources(pe, source_le32(pe->file, table + 16),
-                          source_le32(pe->file, table + 20), info, &guards, &dir_guards);
-    }
-    /* Exceptions (index 3). */
-    if (ok && directories > 3) {
-        ok = pe_exceptions(pe, source_le32(pe->file, table + 24),
-                           source_le32(pe->file, table + 28), info, &guards, &dir_guards);
-    }
-    /* Load Configuration / Hybrid PE CHPE & DVRT (index 10). */
-    if (ok && pe->width == 8 && directories > 10) {
-        ok = pe_load_config_hybrid(pe, source_le32(pe->file, table + 10 * 8),
-                                   source_le32(pe->file, table + 10 * 8 + 4),
-                                   info, &guards, &dir_guards);
+    /* Tables that only show information. The last describes hybrid PE files. */
+    static const struct {
+        uint32_t index;
+        executableRowKind kind;
+        int (*parse)(const peView *pe, uint32_t rva, uint32_t length,
+                     executableInfo *info, peGuards *guards, peGuards *dir_guards);
+    } tables[] = {
+        {0, EXE_EXPORT, pe_exports},
+        {2, EXE_RESOURCE, pe_resources},
+        {3, EXE_EXCEPTION, pe_exceptions},
+        {10, EXE_HEADER, pe_load_config_hybrid},
+    };
+    for (size_t i = 0; ok && i < sizeof(tables) / sizeof(tables[0]); ++i) {
+        if (directories <= tables[i].index)
+            break;
+        size_t entry = table + tables[i].index * 8, first_row = info->count;
+        char message[sizeof(info->message)];
+        memcpy(message, info->message, sizeof(message));
+        ok = tables[i].parse(pe, source_le32(pe->file, entry), source_le32(pe->file, entry + 4),
+                             info, &guards, &dir_guards) ||
+             pe_table_problem(info, tables[i].kind, first_row, message, &guards, &dir_guards);
     }
 
     if (ok) {

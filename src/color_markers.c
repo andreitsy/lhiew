@@ -3,10 +3,13 @@
 #include "lhiew/block.h"
 #include "lhiew/editor.h"
 #include "lhiew/input.h"
+#include "lhiew/addressing.h"
 #include "lhiew/render.h"
+#include "lhiew/sidecar.h"
 #include "lhiew/terminal.h"
 #include "byte_reader.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -50,6 +53,7 @@ static colorMarker markers[COLOR_MARKERS_MAX];
 static colorMarker scratch[COLOR_MARKERS_MAX];
 static size_t marker_count;
 static size_t auto_color_index;
+static int sidecar_unsafe;      /* The sidecar exists but could not be loaded. */
 
 static void write_le64(uint8_t *p, uint64_t value) {
     for (size_t i = 0; i < 8; ++i)
@@ -136,6 +140,7 @@ static int merge_marker(colorMarker *list, size_t *count,
 void color_markers_clear(void) {
     marker_count = 0;
     auto_color_index = 0;
+    sidecar_unsafe = 0;
 }
 
 size_t color_markers_count(void) {
@@ -148,6 +153,34 @@ const colorMarker *color_markers_get(size_t index) {
 
 int color_markers_add(uint64_t offset, uint64_t length, uint8_t color) {
     return merge_marker(markers, &marker_count, offset, length, color);
+}
+
+int color_markers_remap(const offsetSpan *spans, size_t count) {
+    if (!marker_count)
+        return 1;
+    colorMarker *moved = calloc(COLOR_MARKERS_MAX, sizeof(*moved));
+    if (!moved)
+        return 0;
+    size_t moved_count = 0;
+    int complete = 1;
+    for (size_t i = 0; i < marker_count; ++i) {
+        uint64_t start = markers[i].offset, end = start + markers[i].length;
+        for (size_t j = 0; j < count; ++j) {
+            uint64_t from = spans[j].from, to = from + spans[j].length;
+            uint64_t first = start > from ? start : from;
+            uint64_t last = end < to ? end : to;
+            if (first < last && !merge_marker(moved, &moved_count, spans[j].to + (first - from),
+                                              last - first, markers[i].color))
+                complete = 0;
+        }
+    }
+    int changed = moved_count != marker_count;
+    for (size_t i = 0; !changed && i < marker_count; ++i)
+        changed = moved[i].offset != markers[i].offset || moved[i].length != markers[i].length;
+    memcpy(markers, moved, moved_count * sizeof(*markers));
+    marker_count = moved_count;
+    free(moved);
+    return (!changed || color_markers_save(NULL)) && complete;
 }
 
 /* Return index of marker covering offset, or marker_count if none. */
@@ -256,32 +289,21 @@ int color_markers_prev(void) {
     return 0;
 }
 
-static char *default_markers_path(void) {
-    if (!global_cfg.filename || !global_cfg.filename[0])
-        return NULL;
-    static const char suffix[] = ".cmarkers";
-    size_t len = strlen(global_cfg.filename);
-    if (len > SIZE_MAX - sizeof(suffix))
-        return NULL;
-    char *path = malloc(len + sizeof(suffix));
-    if (!path)
-        return NULL;
-    memcpy(path, global_cfg.filename, len);
-    memcpy(path + len, suffix, sizeof(suffix));
-    return path;
-}
-
 int color_markers_load(const char *path) {
-    char *allocated = NULL;
     if (!path) {
-        allocated = default_markers_path();
-        if (!allocated)
+        char *sidecar = sidecar_path(".cmarkers");
+        if (!sidecar)
             return 0;
-        path = allocated;
+        errno = 0;
+        int loaded = color_markers_load(sidecar);
+        sidecar_unsafe = !loaded && errno != ENOENT;
+        if (sidecar_unsafe)
+            editor_set_status_message("Cannot read color markers; new ones will not be saved");
+        free(sidecar);
+        return loaded;
     }
 
     FILE *fp = fopen(path, "rb");
-    free(allocated);
     if (!fp)
         return 0;
 
@@ -344,54 +366,64 @@ int color_markers_load(const char *path) {
     return ok;
 }
 
-int color_markers_save(const char *path) {
-    char *allocated = NULL;
-    if (!path) {
-        allocated = default_markers_path();
-        if (!allocated)
-            return 0;
-        path = allocated;
-    }
-
-    FILE *fp = fopen(path, "wb");
-    free(allocated);
-    if (!fp)
-        return 0;
-
+static int write_markers(FILE *fp, const void *context) {
+    (void)context;
     uint8_t header[CMARKERS_HEADER_SIZE] = {0};
     memcpy(header, CMARKERS_MAGIC, sizeof(CMARKERS_MAGIC));
-    header[13] = 0;
     header[14] = CMARKERS_VERSION_MAJ;
     header[15] = CMARKERS_VERSION_MIN;
-
-    int ok = fwrite(header, 1, sizeof(header), fp) == sizeof(header);
-    for (size_t i = 0; ok && i < marker_count; ++i) {
+    if (fwrite(header, 1, sizeof(header), fp) != sizeof(header))
+        return 0;
+    for (size_t i = 0; i < marker_count; ++i) {
         uint64_t pos = markers[i].offset;
         uint64_t rem = markers[i].length;
-        uint8_t color = markers[i].color;
         while (rem > 0) {
             uint32_t chunk = rem > COLOR_MARKER_MAX_LEN
                 ? COLOR_MARKER_MAX_LEN : (uint32_t)rem;
             uint8_t rec[CMARKERS_RECORD_SIZE];
             write_le64(rec, pos);
-            rec[8] = color;
+            rec[8] = markers[i].color;
             rec[9] = (uint8_t)(chunk & 0xFFu);
             rec[10] = (uint8_t)((chunk >> 8) & 0xFFu);
             rec[11] = (uint8_t)((chunk >> 16) & 0xFFu);
-            if (fwrite(rec, 1, sizeof(rec), fp) != sizeof(rec)) {
-                ok = 0;
-                break;
-            }
+            if (fwrite(rec, 1, sizeof(rec), fp) != sizeof(rec))
+                return 0;
             pos += chunk;
             rem -= chunk;
         }
     }
+    return 1;
+}
 
-    if (fflush(fp) != 0)
-        ok = 0;
-    if (fclose(fp) != 0)
-        ok = 0;
+int color_markers_save(const char *path) {
+    if (path)
+        return sidecar_replace(path, write_markers, NULL);
+    char *sidecar = sidecar_path(".cmarkers");
+    int ok = 0;
+    if (!sidecar)
+        errno = EINVAL;
+    else if (sidecar_unsafe)
+        errno = EBADMSG;
+    else
+        ok = sidecar_replace(sidecar, write_markers, NULL);
+    int error = errno;
+    free(sidecar);
+    errno = error;
     return ok;
+}
+
+/* Report a change to the markers, and save it when the file has a sidecar. */
+static void report_change(const char *message) {
+    char *sidecar = sidecar_path(".cmarkers");
+    int saved = !sidecar || color_markers_save(NULL);
+    int error = errno;
+    free(sidecar);
+    if (saved)
+        editor_set_status_message("%s", message);
+    else if (sidecar_unsafe)
+        editor_set_status_message("%s; not saved: .cmarkers file is damaged", message);
+    else
+        editor_set_status_message("%s; not saved: %s", message, strerror(error));
 }
 
 static void apply_palette_to_block(size_t choice) {
@@ -407,17 +439,15 @@ static void apply_palette_to_block(size_t choice) {
         return;
     }
     block_clear();
-    if (global_cfg.filename)
-        (void)color_markers_save(NULL);
-    editor_set_status_message("Color marker applied: %s", entry->name);
+    char message[64];
+    snprintf(message, sizeof(message), "Color marker applied: %s", entry->name);
+    report_change(message);
 }
 
 void color_markers_toggle_or_pick(void) {
     if (!block_has_selection()) {
         if (color_markers_remove_at((uint64_t)global_cfg.cur_byte)) {
-            if (global_cfg.filename)
-                (void)color_markers_save(NULL);
-            editor_set_status_message("Color marker removed at %zx", global_cfg.cur_byte);
+            report_change("Color marker removed");
         } else {
             editor_set_status_message("No block marked; press * to mark a block");
         }

@@ -5,6 +5,8 @@
 #include "lhiew/file_buffer.h"
 #include "lhiew/render.h"
 #include "test_harness.h"
+#include "lhiew/input.h"
+#include "lhiew/hex_edit.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -12,8 +14,8 @@
 #include <string.h>
 #include <unistd.h>
 
-static const char *TMP_XLT_FILE = "/tmp/lhiew_test_xlat.xlt";
-static const char *TMP_TXT_FILE = "/tmp/lhiew_test_xlat_text.bin";
+TEST_PATH(TMP_XLT_FILE);
+TEST_PATH(TMP_TXT_FILE);
 
 static void build_xlt_header(uint8_t header[XLAT_HEADER_SIZE],
                              uint8_t major, uint8_t minor) {
@@ -425,7 +427,58 @@ static void test_text_mode_utf8_xlat_and_tabs(void) {
     teardown_text_file();
 }
 
+static void test_text_cursor_follows_scrolling_tabs_and_utf8(void) {
+    const uint8_t data[] = {'A', '\t', 0xD0, 0x91, 'Z', '1', '2', '3', '4', '5', '6', '7'};
+    ASSERT(setup_text_file(data, sizeof(data), 40));
+    append_buffer ab = ABUF_INIT;
+    global_cfg.cur_byte = 10;
+    global_cfg.text_col_offset = 8;
+    switch_mode();
+    editor_draw_screen(&ab);
+    append_to_buffer(&ab, "", 1);
+    ASSERT(strstr(ab.buffer, "\x1b[1;3H\x1b[?25h") != NULL);
+    free_append_buffer(&ab);
+    /* A cursor left of the visible columns is not shown somewhere else. */
+    global_cfg.cur_byte = 4;
+    switch_mode();
+    editor_draw_screen(&ab);
+    append_to_buffer(&ab, "", 1);
+    ASSERT(strstr(ab.buffer, "\x1b[?25h") == NULL);
+    free_append_buffer(&ab);
+    /* A, a tab to column 4, one two-byte letter, Z. */
+    global_cfg.text_col_offset = 0;
+    global_cfg.text_utf8 = global_cfg.text_wrap = 1;
+    global_cfg.text_tab_size = 4;
+    editor_draw_screen(&ab);
+    append_to_buffer(&ab, "", 1);
+    ASSERT(strstr(ab.buffer, "\x1b[1;6H\x1b[?25h") != NULL);
+    free_append_buffer(&ab);
+    teardown_text_file();
+}
+
+static void test_typed_text_uses_the_character_table(void) {
+    const uint8_t data[4] = {0};
+    ASSERT(setup_text_file(data, sizeof(data), 80));
+    global_cfg.mode = HEX_MODE;
+    switch_mode();
+    ASSERT(hex_edit_begin());
+    global_cfg.edit_ascii = 1;
+    editor_dispatch_key('A');
+    ASSERT_EQ(file_byte(0), 0x41);
+    ASSERT(xlat_select(XLAT_EBCDIC));
+    editor_dispatch_key('A');
+    ASSERT_EQ(file_byte(1), 0xC1);
+    ASSERT_EQ(global_cfg.cur_byte, 2u);
+    hex_edit_cancel();
+    char backup[128];
+    snprintf(backup, sizeof(backup), "%s.backup", global_cfg.filename);
+    unlink(backup);
+    teardown_text_file();
+}
+
 int main(void) {
+    test_path(TMP_XLT_FILE, "xlat.xlt");
+    test_path(TMP_TXT_FILE, "xlat.bin");
     printf("test_xlat:\n");
     RUN_TEST(test_builtin_tables_and_selection);
     RUN_TEST(test_builtin_codepage_mappings);
@@ -434,5 +487,7 @@ int main(void) {
     RUN_TEST(test_utf8_decode_and_encode);
     RUN_TEST(test_text_mode_horizontal_scroll_and_status_bar);
     RUN_TEST(test_text_mode_utf8_xlat_and_tabs);
+    RUN_TEST(test_text_cursor_follows_scrolling_tabs_and_utf8);
+    RUN_TEST(test_typed_text_uses_the_character_table);
     TEST_REPORT();
 }

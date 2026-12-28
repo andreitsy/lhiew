@@ -99,6 +99,13 @@ typedef struct disassemblerRow {
     char     diss_str[DISASSEMBLED_BUFFER_SIZE];
 } disassemblerRow;
 
+/* length bytes at from now start at to, after a resize of the file. */
+typedef struct offsetSpan {
+    size_t from;
+    size_t to;
+    size_t length;
+} offsetSpan;
+
 typedef struct editorBookmark {
     size_t cur_byte;
     size_t rowoff;
@@ -239,12 +246,13 @@ typedef struct editorConfig {
     int               text_utf8;
     int               text_wrap;
     size_t            text_tab_size;
+    int               full_offsets;     /* Print 64-bit offsets in full at any width. */
     size_t            text_col_offset;
     size_t            xlat_table;
     time_t            statusmsg_time;
     FILE             *fp;
     char             *filename;
-    char              statusmsg[80];
+    char              statusmsg[256];
     disassemblerRow  *disassembler_buffer;
     struct termios    orig_termios;
 } editorConfig;

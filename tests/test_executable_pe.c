@@ -613,6 +613,15 @@ static void test_pe_exports_named_ordinal_forwarded_and_undecorated(void) {
     }
 }
 
+/* The table of one kind of row failed, and the imports can still be edited. */
+static int only_table_failed(executableInfo *info, executableRowKind kind, executableStatus status) {
+    const executableRow *import = find_row(info, EXE_IMPORT, 0);
+    for (size_t i = 0; i < EXE_KIND_COUNT; ++i)
+        if (info->problems[i].status != (i == (size_t)kind ? status : EXE_OK))
+            return 0;
+    return info->status == EXE_OK && info->problems[kind].message[0] && import && import->editable;
+}
+
 static void test_pe_exports_malformed_and_overflow(void) {
     uint8_t data[4096];
     executableInfo info = {0};
@@ -623,7 +632,7 @@ static void test_pe_exports_malformed_and_overflow(void) {
     put32(data + directories_offset(0) + 0, 0x5000);
     put32(data + directories_offset(0) + 4, 40);
     executable_parse(memory_source(data, sizeof(data)), &info);
-    ASSERT_EQ(info.status, EXE_MALFORMED);
+    ASSERT(only_table_failed(&info, EXE_EXPORT, EXE_MALFORMED));
 
     /* Export directory shorter than 40 bytes. */
     memset(data, 0, sizeof(data));
@@ -631,7 +640,7 @@ static void test_pe_exports_malformed_and_overflow(void) {
     put32(data + directories_offset(0) + 0, 0x1380);
     put32(data + directories_offset(0) + 4, 39);
     executable_parse(memory_source(data, sizeof(data)), &info);
-    ASSERT_EQ(info.status, EXE_MALFORMED);
+    ASSERT(only_table_failed(&info, EXE_EXPORT, EXE_MALFORMED));
 
     /* Ordinal index >= NumberOfFunctions. */
     memset(data, 0, sizeof(data));
@@ -649,7 +658,7 @@ static void test_pe_exports_malformed_and_overflow(void) {
     put16(data + 0x578, 1); /* Out of range for num_funcs == 1 */
     memcpy(data + 0x57c, "fn", 3);
     executable_parse(memory_source(data, sizeof(data)), &info);
-    ASSERT_EQ(info.status, EXE_MALFORMED);
+    ASSERT(only_table_failed(&info, EXE_EXPORT, EXE_MALFORMED));
 
     /* Ordinal overflow (base == UINT32_MAX, slot == 1). */
     put32(data + 0x540 + 16, UINT32_MAX);
@@ -661,12 +670,12 @@ static void test_pe_exports_malformed_and_overflow(void) {
     put16(data + 0x584, 1);
     memcpy(data + 0x588, "fn", 3);
     executable_parse(memory_source(data, sizeof(data)), &info);
-    ASSERT_EQ(info.status, EXE_MALFORMED);
+    ASSERT(only_table_failed(&info, EXE_EXPORT, EXE_MALFORMED));
 
     /* Function count beyond browser cap -> EXE_LIMIT. */
     put32(data + 0x540 + 20, 70000);
     executable_parse(memory_source(data, sizeof(data)), &info);
-    ASSERT_EQ(info.status, EXE_LIMIT);
+    ASSERT(only_table_failed(&info, EXE_EXPORT, EXE_LIMIT));
 
     executable_free(&info);
 }
@@ -885,7 +894,8 @@ static void test_pe_resources_tree_and_extraction(void) {
     ASSERT(strstr(r1->label, "RT_MANIFEST / #1 / lang=0409") != NULL);
 
     /* Extract manifest payload to a temp file and verify byte-for-byte. */
-    const char *out_path = "/tmp/lhiew_test_rsrc_extract.xml";
+    char out_path[96], bad_path[96];
+    test_path(out_path, "rsrc.xml");
     char errbuf[160] = {0};
     ASSERT(executable_extract_resource_from(memory_source(data, sizeof(data)),
                                             r1->offset, r1->length, out_path,
@@ -899,17 +909,17 @@ static void test_pe_resources_tree_and_extraction(void) {
     ASSERT_STR_EQ(extracted, "<assembly/>");
 
     /* Out-of-bounds extraction fails without creating output. */
-    const char *bad_path = "/tmp/lhiew_test_rsrc_bad.bin";
+    test_path(bad_path, "rsrc-bad.bin");
     unlink(bad_path);
     ASSERT(!executable_extract_resource_from(memory_source(data, sizeof(data)),
                                              sizeof(data) - 2, 10, bad_path,
                                              errbuf, sizeof(errbuf)));
     ASSERT_NE(access(bad_path, F_OK), 0);
 
-    /* Cyclic / depth > 3 resource directory must fail with EXE_MALFORMED. */
+    /* Cyclic / depth > 3 resource directory fails for its own tab. */
     put32(data + rsrc + 0x60 + 20, 0x80000000u | 0x00u);
     executable_parse(memory_source(data, sizeof(data)), &info);
-    ASSERT_EQ(info.status, EXE_MALFORMED);
+    ASSERT(only_table_failed(&info, EXE_RESOURCE, EXE_MALFORMED));
 
     executable_free(&info);
 }
@@ -955,13 +965,13 @@ static void test_pe_exceptions_pdata(void) {
     /* EndAddress < BeginAddress is malformed. */
     put32(data + 0x900 + 4, 0x1008);
     executable_parse(memory_source(data, sizeof(data)), &info);
-    ASSERT_EQ(info.status, EXE_MALFORMED);
+    ASSERT(only_table_failed(&info, EXE_EXCEPTION, EXE_MALFORMED));
 
     /* Non-12-byte-aligned .pdata size is malformed. */
     put32(data + 0x900 + 4, 0x1050);
     put32(data + dirs + 3 * 8 + 4, 14);
     executable_parse(memory_source(data, sizeof(data)), &info);
-    ASSERT_EQ(info.status, EXE_MALFORMED);
+    ASSERT(only_table_failed(&info, EXE_EXCEPTION, EXE_MALFORMED));
 
     executable_free(&info);
 }
@@ -1112,6 +1122,46 @@ static void test_pe_and_mz_fixups(void) {
     }
 }
 
+static void test_pe_arm_exceptions_use_eight_byte_records(void) {
+    uint8_t data[4096];
+    memset(data, 0, sizeof(data));
+    make_pe(data, 1);
+    size_t section = sections_offset(1), directories = directories_offset(1);
+    put32(data + section + 8, 0xe00);
+    put32(data + section + 16, 0xe00);
+    put32(data + directories + 3 * 8, 0x1700);
+    put32(data + directories + 3 * 8 + 4, 16);
+    put32(data + 0x900, 0x1010);
+    put32(data + 0x904, 0x1780);                /* Record with the length in words. */
+    put32(data + 0x980, 0x10);
+    put32(data + 0x908, 0x1061);
+    put32(data + 0x90c, 8u << 2 | 1u);          /* Packed: the length is in the entry. */
+
+    static const struct { uint16_t machine; uint32_t unit; } machines[] = {
+        {0xaa64, 4}, {0x01c4, 2},
+    };
+    executableInfo info = {0};
+    for (size_t i = 0; i < 2; ++i) {
+        put16(data + HEADER + 4, machines[i].machine);
+        executable_parse(memory_source(data, sizeof(data)), &info);
+        ASSERT_EQ(info.status, EXE_OK);
+        ASSERT_EQ(info.problems[EXE_EXCEPTION].status, EXE_OK);
+        const executableRow *full = find_row(&info, EXE_EXCEPTION, 0);
+        const executableRow *packed = find_row(&info, EXE_EXCEPTION, 1);
+        ASSERT(full && packed);
+        ASSERT_EQ(full->rva, 0x1010u);
+        ASSERT_EQ(full->end_rva, 0x1010u + 0x10 * machines[i].unit);
+        ASSERT_EQ(packed->rva, 0x1060u);
+        ASSERT_EQ(packed->end_rva, 0x1060u + 8 * machines[i].unit);
+        ASSERT(strstr(packed->label, "packed=") != NULL);
+    }
+    /* Other machines have other layouts; do not guess. */
+    put16(data + HEADER + 4, 0x0166);
+    executable_parse(memory_source(data, sizeof(data)), &info);
+    ASSERT(only_table_failed(&info, EXE_EXCEPTION, EXE_UNSUPPORTED));
+    executable_free(&info);
+}
+
 int main(void) {
     RUN_TEST(test_pe32_and_pe64_name_and_ordinal_imports);
     RUN_TEST(test_pe_reparse_changed_name_and_mirrored_ordinal);
@@ -1139,5 +1189,6 @@ int main(void) {
     RUN_TEST(test_pe_exceptions_pdata);
     RUN_TEST(test_pe_utc_timestamp_and_structured_header_edits);
     RUN_TEST(test_pe_and_mz_fixups);
+    RUN_TEST(test_pe_arm_exceptions_use_eight_byte_records);
     TEST_REPORT();
 }

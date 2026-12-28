@@ -24,6 +24,10 @@ typedef struct hexPatch {
 /* Stage all spans or change nothing. Empty spans may have NULL bytes; an empty
    list may be NULL. Later overlapping spans take precedence. */
 int hex_edit_patch(const hexPatch *patches, size_t count);
+/* Make every edit until hex_edit_group_end() one undo step. With keep zero, take
+   them back instead, for an operation that failed halfway. */
+void hex_edit_group_begin(void);
+int hex_edit_group_end(int keep);
 int hex_edit_save(void);
 void hex_edit_cancel(void);
 size_t hex_edit_dirty_count(void);

@@ -47,6 +47,8 @@ static void cleanup(void) {
 
 static int make_temp_file(char *path_buf, size_t buf_size, const char *tmpl,
                           const void *data, size_t len) {
+    if (path_buf[0])
+        unlink(path_buf);
     snprintf(path_buf, buf_size, "%s", tmpl);
     int fd = mkstemp(path_buf);
     if (fd < 0)
@@ -711,6 +713,41 @@ static void test_terminal_key_decoding_and_playback_interrupt(void) {
     cleanup();
 }
 
+static void test_every_key_can_be_saved_and_a_failed_save_keeps_the_file(void) {
+    char name[32];
+    for (int key = ARROW_LEFT; key < MOUSE_EVENT; ++key) {
+        int parsed = 0;
+        ASSERT(macros_format_key(key, name, sizeof(name)));
+        ASSERT(macros_parse_key(name, &parsed));
+        ASSERT_EQ(parsed, key);
+    }
+    ASSERT(make_temp_file(tmp_mac, sizeof(tmp_mac), "/tmp/lhiew-macro-file-XXXXXX", "old", 3));
+    const int unnamed[] = {'a', 0x7fffff};
+    ASSERT(macros_set_keys(1, unnamed, 2));
+    ASSERT(!macros_save_file(1, tmp_mac));
+    char kept[8] = "";
+    FILE *fp = fopen(tmp_mac, "r");
+    ASSERT(fp != NULL);
+    ASSERT_EQ(fread(kept, 1, sizeof(kept), fp), 3u);
+    fclose(fp);
+    ASSERT_STR_EQ(kept, "old");
+    cleanup();
+}
+
+static void test_only_a_lone_escape_interrupts_playback(void) {
+    const int keys[] = {ARROW_RIGHT, ARROW_DOWN};
+    ASSERT(macros_set_keys(0, keys, 2));
+    ASSERT(macros_play(0));
+    ASSERT_EQ(read_sequence_from_pipe("\x1b[A", 3), ARROW_RIGHT);
+    ASSERT(macros_is_playing());
+    ASSERT_EQ(read_sequence_from_pipe("\x1b[<64;5;5M", 10), ARROW_DOWN);
+    macros_finish_step();
+    ASSERT(macros_play(0));
+    ASSERT_EQ(read_sequence_from_pipe("\x1b", 1), 0);
+    ASSERT(!macros_is_playing());
+    cleanup();
+}
+
 int main(void) {
     printf("test_macros:\n");
     RUN_TEST(test_record_and_stop_to_macro0);
@@ -721,5 +758,7 @@ int main(void) {
     RUN_TEST(test_save_load_roundtrip_and_malformed_rejection);
     RUN_TEST(test_startup_macro_flags);
     RUN_TEST(test_terminal_key_decoding_and_playback_interrupt);
+    RUN_TEST(test_every_key_can_be_saved_and_a_failed_save_keeps_the_file);
+    RUN_TEST(test_only_a_lone_escape_interrupts_playback);
     TEST_REPORT();
 }

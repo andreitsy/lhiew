@@ -1734,6 +1734,26 @@ static void add_direction_variant(const ZydisEncoderRequest *req,
     }
 }
 
+/* xchg is symmetric, but Zydis offers the short 90+r form only when the
+   accumulator comes second, so try the other order if that saves a byte. Equal
+   registers are left alone: 90 is a NOP, while xchg eax, eax clears the upper half
+   of rax. */
+static void add_xchg_variant(const ZydisEncoderRequest *req, uint64_t address,
+                             size_t base_len, assemblerResult *out) {
+    if (req->mnemonic != ZYDIS_MNEMONIC_XCHG || req->operand_count != 2 ||
+        req->operands[0].type != ZYDIS_OPERAND_TYPE_REGISTER ||
+        req->operands[1].type != ZYDIS_OPERAND_TYPE_REGISTER ||
+        req->operands[0].reg.value == req->operands[1].reg.value)
+        return;
+    ZydisEncoderRequest swapped = *req;
+    swapped.operands[0] = req->operands[1];
+    swapped.operands[1] = req->operands[0];
+    uint8_t bytes[ASSEMBLER_MAX_BYTES];
+    size_t length = 0;
+    if (encode_once(&swapped, 0, address, bytes, &length) && length < base_len)
+        add_variant_unique(out, bytes, length);
+}
+
 static void collect_nop_variants(disassemblerMode mode, assemblerResult *out) {
     ZydisDecoder dec;
     if (!ZYAN_SUCCESS(ZydisDecoderInit(&dec, to_zydis_mode(mode), to_zydis_stack_width(mode))))
@@ -1824,7 +1844,11 @@ int assembler_encode_variants(const assemblerContext *ctx, const char *text,
             { ZYDIS_BRANCH_TYPE_NEAR,  ZYDIS_BRANCH_WIDTH_32 },
             { ZYDIS_BRANCH_TYPE_NONE,  ZYDIS_BRANCH_WIDTH_NONE },
         };
+        int code_16 = to_zydis_stack_width(active->mode) == ZYDIS_STACK_WIDTH_16;
         for (size_t i = 0; i < sizeof(branch_forms) / sizeof(branch_forms[0]); ++i) {
+            /* Elsewhere this form clears the upper half of the instruction pointer. */
+            if (branch_forms[i].width == ZYDIS_BRANCH_WIDTH_16 && !code_16)
+                continue;
             ZydisEncoderRequest cand = ins.req;
             cand.branch_type = branch_forms[i].type;
             cand.branch_width = branch_forms[i].width;
@@ -1844,8 +1868,10 @@ int assembler_encode_variants(const assemblerContext *ctx, const char *text,
             cand.allowed_encodings = families[i];
             if (encode_once(&cand, use_absolute, active->runtime_address, buf, &len)) {
                 add_variant_unique(out, buf, len);
-                if (i == 0)
+                if (i == 0) {
                     add_direction_variant(&ins.req, active->mode, buf, len, out);
+                    add_xchg_variant(&ins.req, active->runtime_address, len, out);
+                }
             }
         }
     }

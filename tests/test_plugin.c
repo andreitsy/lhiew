@@ -130,6 +130,52 @@ static void test_discovery_abi_and_symbol_rejection(void) {
     ASSERT_EQ(plugin_scan_dir(NULL), (size_t)2);
     unsetenv("LHIEW_PLUGIN_DIR");
 
+    /* Without it, ./plugins and ./hemkeys.ini beside a sample are ignored, also
+       through a relative XDG_CONFIG_HOME; the user's own directory is not. */
+    char home[] = "/tmp/lhiew-plughome-XXXXXX";
+    char previous[4096], path[256], hidden[256];
+    ASSERT(mkdtemp(home) != NULL);
+    ASSERT(getcwd(previous, sizeof(previous)) != NULL);
+    const char *old_xdg = getenv("XDG_CONFIG_HOME");
+    char *saved_xdg = old_xdg ? strdup(old_xdg) : NULL;
+    const char *old_home = getenv("HOME");
+    char *saved_home = old_home ? strdup(old_home) : NULL;
+    snprintf(path, sizeof(path), "%s/plugins", home);
+    ASSERT_EQ(symlink(dir, path), 0);
+    snprintf(path, sizeof(path), "%s/lhiew", home);
+    ASSERT_EQ(mkdir(path, 0700), 0);
+    snprintf(path, sizeof(path), "%s/lhiew/plugins", home);
+    ASSERT_EQ(symlink(dir, path), 0);
+    snprintf(hidden, sizeof(hidden), "%s/none", home);
+    ASSERT_EQ(chdir(home), 0);
+    ASSERT_EQ(setenv("HOME", hidden, 1), 0);
+    ASSERT_EQ(setenv("XDG_CONFIG_HOME", hidden, 1), 0);
+    size_t beside_sample = plugin_scan_dir(NULL);
+    ASSERT_EQ(setenv("XDG_CONFIG_HOME", ".", 1), 0);
+    size_t relative_home = plugin_scan_dir(NULL);
+    ASSERT_EQ(setenv("XDG_CONFIG_HOME", home, 1), 0);
+    size_t own_directory = plugin_scan_dir(NULL);
+    ASSERT_EQ(chdir(previous), 0);
+    if (saved_xdg)
+        setenv("XDG_CONFIG_HOME", saved_xdg, 1);
+    else
+        unsetenv("XDG_CONFIG_HOME");
+    free(saved_xdg);
+    if (saved_home)
+        setenv("HOME", saved_home, 1);
+    else
+        unsetenv("HOME");
+    free(saved_home);
+    unlink(path);
+    snprintf(path, sizeof(path), "%s/lhiew", home);
+    rmdir(path);
+    snprintf(path, sizeof(path), "%s/plugins", home);
+    unlink(path);
+    rmdir(home);
+    ASSERT_EQ(beside_sample, (size_t)0);
+    ASSERT_EQ(relative_home, (size_t)0);
+    ASSERT_EQ(own_directory, (size_t)2);
+
     /* Missing directory returns 0 cleanly. */
     ASSERT_EQ(plugin_scan_dir("/tmp/lhiew-does-not-exist-plugin-dir"), (size_t)0);
     ASSERT_EQ(plugin_count(), (size_t)0);

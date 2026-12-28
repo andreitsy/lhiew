@@ -112,7 +112,8 @@ static long elapsed_ms(const struct timespec *from, const struct timespec *to) {
 
 int analysis_interactive_progress(size_t current_offset, size_t total, void *ctx) {
     analysisProgressState *state = ctx;
-    if (!state || !isatty(STDIN_FILENO))
+    /* Commands print their results only; they neither draw nor read keys. */
+    if (!state || !terminal_is_raw())
         return 1;
     state->last_offset = current_offset;
     if ((state->ticks++ & PROGRESS_POLL_MASK) != 0)
@@ -131,14 +132,10 @@ int analysis_interactive_progress(size_t current_offset, size_t total, void *ctx
         return 1;
     state->last_draw = now;
 
-    struct pollfd pfd = {.fd = STDIN_FILENO, .events = POLLIN};
-    if (poll(&pfd, 1, 0) > 0 && (pfd.revents & POLLIN)) {
-        char ch = 0;
-        if (read(STDIN_FILENO, &ch, 1) == 1 && (ch == '\x1b' || ch == CTRL_KEY('c'))) {
-            state->aborted = 1;
-            analysis_record_break(current_offset);
-            return 0;
-        }
+    if (terminal_poll_interrupt(0) > 0) {
+        state->aborted = 1;
+        analysis_record_break(current_offset);
+        return 0;
     }
 
     if (!global_cfg.window_too_small && global_cfg.terminal_rows >= SCREENROWS_MIN) {
@@ -424,8 +421,8 @@ static int xref_visit_row(const disassemblerRow *row, void *ctx) {
     xrefKind kind = XREF_JMP;
 
     if (row->has_branch_target) {
-        if ((s->has_target_offset && row->branch_target == s->target_offset) ||
-            row->branch_target_addr == s->target_addr) {
+        if (s->has_target_offset ? row->branch_target == s->target_offset
+                                 : row->branch_target_addr == s->target_addr) {
             matched = 1;
             kind = row->branch_is_call ? XREF_CALL : XREF_JMP;
         }
@@ -436,8 +433,9 @@ static int xref_visit_row(const disassemblerRow *row, void *ctx) {
     }
 
     if (!matched && row->has_mem_target) {
-        if ((s->has_target_offset && row->mem_target_offset == s->target_offset) ||
-            row->mem_target_addr == s->target_addr) {
+        if (s->has_target_offset && row->mem_target_offset != SIZE_MAX
+                ? row->mem_target_offset == s->target_offset
+                : !architecture_is_object_file() && row->mem_target_addr == s->target_addr) {
             matched = 1;
             kind = row->mem_is_call ? XREF_CALL
                  : (row->mem_is_jump ? XREF_JMP : XREF_PTR);
@@ -1013,6 +1011,7 @@ static int insn_search_visit(const disassemblerRow *row, void *ctx) {
             insnMatch match = {
                 .offset = first->start_byte,
                 .end_offset = last->end_byte,
+                .next_offset = first->end_byte,
                 .address = first->address,
                 .insn_count = s->part_count,
             };
@@ -1307,15 +1306,32 @@ int analysis_run_insn_search(size_t from, const char *pattern) {
     return 1;
 }
 
+static int store_row_end(const disassemblerRow *row, void *context) {
+    *(size_t *)context = row->end_byte;
+    return 0;
+}
+
+/* End of the instruction at offset, without packing NOPs, as the search reads it. */
+static size_t instruction_end(size_t offset) {
+    size_t end = global_cfg.num_bytes;
+    int nops = global_cfg.pack_nops, int3 = global_cfg.pack_int3;
+    global_cfg.pack_nops = global_cfg.pack_int3 = 0;
+    disassemble_from(offset, store_row_end, &end);
+    global_cfg.pack_nops = nops;
+    global_cfg.pack_int3 = int3;
+    return end;
+}
+
 int analysis_repeat_insn_search(void) {
     if (!global_cfg.search_input_length) {
         editor_set_status_message("No previous instruction search; F7-F7 enters a pattern");
         return 0;
     }
-    if (global_cfg.cur_byte + 1 >= global_cfg.num_bytes) {
+    size_t next = instruction_end(global_cfg.cur_byte);
+    if (next >= global_cfg.num_bytes) {
         editor_set_status_message("Instruction sequence not found after %zx",
                                   global_cfg.cur_byte);
         return 0;
     }
-    return analysis_run_insn_search(global_cfg.cur_byte + 1, global_cfg.search_input);
+    return analysis_run_insn_search(next, global_cfg.search_input);
 }

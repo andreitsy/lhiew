@@ -1,5 +1,9 @@
 #include "lhiew/types.h"
 #include "test_harness.h"
+#include "lhiew/executable.h"
+#include "lhiew/color_markers.h"
+#include "lhiew/bookmarks.h"
+#include "lhiew/addressing.h"
 #include "lhiew/append_buffer.h"
 #include "lhiew/block.h"
 #include "lhiew/block_ops.h"
@@ -18,10 +22,13 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-static const char *TMP_ACTIVE = "/tmp/lhiew_test_bops_active.bin";
-static const char *TMP_BACKUP = "/tmp/lhiew_test_bops_active.bin.backup";
-static const char *TMP_OUT    = "/tmp/lhiew_test_bops_out.bin";
-static const char *TMP_IN     = "/tmp/lhiew_test_bops_in.bin";
+TEST_PATH(TMP_ACTIVE);
+TEST_PATH(TMP_BACKUP);
+TEST_PATH(TMP_OUT);
+TEST_PATH(TMP_IN);
+TEST_PATH(TMP_LINK);
+TEST_PATH(TMP_NAMES);
+TEST_PATH(TMP_MARKERS);
 
 static void cleanup_files(void) {
     if (global_cfg.editing)
@@ -39,6 +46,9 @@ static void cleanup_files(void) {
     unlink(TMP_BACKUP);
     unlink(TMP_OUT);
     unlink(TMP_IN);
+    unlink(TMP_LINK);
+    unlink(TMP_NAMES);
+    unlink(TMP_MARKERS);
 }
 
 static int write_file_bytes(const char *path, const void *data, size_t len) {
@@ -867,7 +877,139 @@ static void test_interactive_resize_print_prompts_and_ins_key(void) {
     cleanup_files();
 }
 
+static int file_holds(const char *path, const void *bytes, size_t length) {
+    uint8_t *disk = NULL;
+    size_t size = 0;
+    int same = read_file_bytes(path, &disk, &size) && size == length &&
+               !memcmp(disk, bytes, length);
+    free(disk);
+    return same;
+}
+
+static void test_exports_refuse_the_open_file(void) {
+    const char data[] = "0123456789";
+    char error[160] = "";
+    open_active(data, 10);
+    ASSERT_EQ(symlink(TMP_ACTIVE, TMP_LINK), 0);
+    const char *const paths[] = {TMP_ACTIVE, TMP_LINK};
+    for (size_t i = 0; i < 2; ++i) {
+        ASSERT(!block_ops_put(2, 5, paths[i], 0, 0, NULL, 0, error, sizeof(error)));
+        ASSERT(strstr(error, "is the open file") != NULL);
+        byteSource source = file_source();
+        ASSERT(!executable_extract_resource_from(&source, 2, 4, paths[i], error, sizeof(error)));
+        ASSERT(strstr(error, "is the open file") != NULL);
+        ASSERT(file_holds(TMP_ACTIVE, data, 10));
+    }
+}
+
+static void test_resize_follows_symbolic_links_and_refuses_hard_links(void) {
+    open_active("0123456789", 10);
+    ASSERT_EQ(chmod(TMP_ACTIVE, 0751), 0);
+    ASSERT_EQ(symlink(TMP_ACTIVE, TMP_LINK), 0);
+    ASSERT(open_file(TMP_LINK));
+    ASSERT(block_ops_delete_range(2, 4));
+    struct stat st;
+    ASSERT_EQ(lstat(TMP_LINK, &st), 0);
+    ASSERT(S_ISLNK(st.st_mode));
+    ASSERT(file_holds(TMP_ACTIVE, "0156789", 7));
+    ASSERT_EQ(stat(TMP_ACTIVE, &st), 0);
+    ASSERT_EQ(st.st_mode & 07777, 0751u);
+    char backup[128];
+    snprintf(backup, sizeof(backup), "%s.backup", TMP_LINK);
+    ASSERT_EQ(unlink(backup), 0);
+
+    ASSERT(open_file(TMP_ACTIVE));
+    ASSERT_EQ(link(TMP_ACTIVE, TMP_OUT), 0);
+    ASSERT(!block_ops_delete_range(0, 1));
+    ASSERT(strstr(global_cfg.statusmsg, "2 hard links") != NULL);
+    ASSERT(file_holds(TMP_ACTIVE, "0156789", 7));
+}
+
+static void mark_offsets(void) {
+    ASSERT(names_set_symbol(1, "before"));
+    ASSERT(names_set_symbol(4, "inside"));
+    ASSERT(names_set_comment(8, "after"));
+    ASSERT(color_markers_add(3, 6, 0x0C));
+    global_cfg.cur_byte = 8;
+    ASSERT_EQ(bookmarks_push(), 1u);
+    global_cfg.cur_byte = 4;
+    ASSERT_EQ(bookmarks_push(), 2u);
+    addressing_jump_push(8);
+}
+
+static void test_resize_moves_everything_that_refers_to_an_offset(void) {
+    open_active("0123456789", 10);
+    mark_offsets();
+    ASSERT(block_ops_delete_range(4, 5));       /* 01236789 */
+    ASSERT_STR_EQ(names_get_symbol(1), "before");
+    ASSERT(names_get_symbol(4) == NULL);
+    ASSERT_STR_EQ(names_get_comment(6), "after");
+    ASSERT_EQ(color_markers_count(), 1u);
+    ASSERT_EQ(color_markers_get(0)->offset, 3u);
+    ASSERT_EQ(color_markers_get(0)->length, 4u);
+    ASSERT_EQ(global_cfg.jump_stack[0], 6u);
+    ASSERT(!bookmarks_restore(2));
+    ASSERT(bookmarks_restore(1));
+    ASSERT_EQ(global_cfg.cur_byte, 6u);
+
+    ASSERT(block_ops_insert_zeros(5, 3));       /* 01236000789 */
+    ASSERT_STR_EQ(names_get_comment(9), "after");
+    ASSERT_EQ(color_markers_count(), 2u);
+    ASSERT_EQ(color_markers_color_at(5), 0u);
+    ASSERT_EQ(color_markers_color_at(9), 0x0Cu);
+    /* The sidecar files follow, so opening the file again shows the same. */
+    ASSERT(open_file(TMP_ACTIVE));
+    ASSERT_STR_EQ(names_get_symbol(1), "before");
+    ASSERT_STR_EQ(names_get_comment(9), "after");
+    ASSERT_EQ(color_markers_count(), 2u);
+
+    open_active("0123456789", 10);
+    mark_offsets();
+    ASSERT(block_ops_move_range(8, 9, 0));      /* 8901234567 */
+    ASSERT_STR_EQ(names_get_comment(0), "after");
+    ASSERT_STR_EQ(names_get_symbol(3), "before");
+    ASSERT_STR_EQ(names_get_symbol(6), "inside");
+    ASSERT_EQ(color_markers_color_at(0), 0x0Cu);
+    ASSERT_EQ(color_markers_color_at(1), 0u);
+    ASSERT_EQ(color_markers_color_at(9), 0x0Cu);
+
+    /* An overwriting copy moves nothing; an inserted one leaves marks on the original. */
+    open_active("0123456789", 10);
+    mark_offsets();
+    ASSERT(block_ops_copy_range(0, 1, 4, 0));
+    ASSERT_STR_EQ(names_get_symbol(4), "inside");
+    ASSERT(block_ops_copy_range(4, 5, 0, 1));
+    ASSERT(names_get_symbol(0) == NULL);
+    ASSERT_STR_EQ(names_get_symbol(6), "inside");
+}
+
+static void test_large_fill_is_one_undo_step(void) {
+    enum { SIZE = 100000 };
+    char error[160] = "";
+    uint8_t *data = calloc(1, SIZE);
+    ASSERT(data != NULL);
+    open_active(data, SIZE);
+    ASSERT(hex_edit_begin());
+    const uint8_t pattern[] = {1, 2, 3};
+    ASSERT(block_ops_fill_pattern(0, SIZE, pattern, sizeof(pattern), error, sizeof(error)));
+    ASSERT_EQ(hex_edit_dirty_count(), (size_t)SIZE);
+    ASSERT(hex_edit_undo());
+    ASSERT_EQ(hex_edit_dirty_count(), 0u);
+    ASSERT(!hex_edit_undo());
+    ASSERT(hex_edit_redo());
+    ASSERT_EQ(hex_edit_dirty_count(), (size_t)SIZE);
+    free(data);
+    cleanup_files();
+}
+
 int main(void) {
+    test_path(TMP_ACTIVE, "bops.bin");
+    test_path(TMP_BACKUP, "bops.bin.backup");
+    test_path(TMP_OUT, "bops-out.bin");
+    test_path(TMP_LINK, "bops.bin.link");
+    test_path(TMP_NAMES, "bops.bin.names");
+    test_path(TMP_MARKERS, "bops.bin.cmarkers");
+    test_path(TMP_IN, "bops-in.bin");
     printf("test_block_ops:\n");
     RUN_TEST(test_nop_bytes_all_architectures);
     RUN_TEST(test_put_create_offset_append_and_xor);
@@ -880,5 +1022,9 @@ int main(void) {
     RUN_TEST(test_move_range_forward_backward_and_overlapping);
     RUN_TEST(test_structural_ops_safety_dirty_edits_backup_and_readonly);
     RUN_TEST(test_interactive_resize_print_prompts_and_ins_key);
+    RUN_TEST(test_exports_refuse_the_open_file);
+    RUN_TEST(test_resize_follows_symbolic_links_and_refuses_hard_links);
+    RUN_TEST(test_resize_moves_everything_that_refers_to_an_offset);
+    RUN_TEST(test_large_fill_is_one_undo_step);
     TEST_REPORT();
 }

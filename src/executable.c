@@ -556,6 +556,11 @@ int executable_extract_resource_from(byteSource *file, size_t offset, size_t siz
                      offset, size, file->size);
         return 0;
     }
+    if (file_is_open_file(out_path)) {
+        if (errbuf && errbuf_size)
+            snprintf(errbuf, errbuf_size, "'%s' is the open file", out_path);
+        return 0;
+    }
     int fd = open(out_path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
     if (fd < 0) {
         if (errbuf && errbuf_size)

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "lhiew/types.h"
+
 #include <stddef.h>
 
 /* Save the current cursor and scroll state into the next free slot (1..8) for
@@ -24,6 +26,9 @@ void bookmarks_clear_mode(void);
 
 /* Clear all bookmarks across every view mode. */
 void bookmarks_clear_all(void);
+
+/* Move bookmarks in every mode with their bytes; drop those on deleted bytes. */
+void bookmarks_remap(const offsetSpan *spans, size_t count);
 
 /* Format the 8-slot status indicator for the active view mode (e.g. "12*-----")
    into out. Needs at least BOOKMARK_COUNT + 1 bytes. */

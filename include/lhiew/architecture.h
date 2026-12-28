@@ -39,4 +39,10 @@ int architecture_region(size_t offset, binaryRegion *region);
 int architecture_enum_regions(int (*visit)(const binaryRegion *region, void *ctx),
                               void *ctx);
 int architecture_address_to_offset(uint64_t address, size_t *offset);
+/* ELF object files give every section address zero, so an address there means
+   nothing without its section. */
+int architecture_is_object_file(void);
+/* Like architecture_address_to_offset, but an address in the region of the byte at
+   from stays in it. In an object file no other region can match. */
+int architecture_address_to_offset_near(uint64_t address, size_t from, size_t *offset);
 size_t architecture_alignment(void);

@@ -500,10 +500,17 @@ static int list_records(const cliOptions *options, executableTab tab) {
         executable_parse_slice(&file, global_cfg.macho_slice, &records);
     else
         executable_parse(&file, &records);
+    executableStatus status = records.status;
+    const char *message = records.message;
+    const executableProblem *problem = executable_tab_problem(&records, tab);
+    if (status == EXE_OK && problem) {
+        status = problem->status;
+        message = problem->message;
+    }
     if (json) {
         put("{\"format\":\"%s\",\"status\":\"%s\",\"message\":", records.format,
-            statuses[records.status]);
-        put_json_string(records.message, strlen(records.message));
+            statuses[status]);
+        put_json_string(message, strlen(message));
     }
     begin_rows(",\"rows\":");
     for (size_t i = 0; i < records.count && keep_listing(); ++i) {
@@ -517,8 +524,8 @@ static int list_records(const cliOptions *options, executableTab tab) {
     if (json)
         put_text("\n]}\n");
     flush_output();
-    if (records.status != EXE_OK)
-        return report("%s", records.message);
+    if (status != EXE_OK)
+        return report("%s", message);
     if (!json && !shown)
         report("%s", filter_len ? "no matching records" : empty_tab_notice(tab));
     if (!json && records.message[0])
@@ -571,6 +578,9 @@ static int run_resources(const cliOptions *options) {
             match = &records.rows[i];
         }
     }
+    const executableProblem *problem = executable_tab_problem(&records, EXE_TAB_RESOURCES);
+    if (!match && problem)
+        return report("%s", problem->message);
     if (!match)
         return report("no resource at 0x%zx; 'lhiew resources' lists their offsets", target);
     if (!executable_extract_resource_from(&file, match->offset, match->length,
@@ -1523,10 +1533,9 @@ static int run_disasm_search(const cliOptions *options) {
 
     int status = list.count ? CLI_OK : CLI_NO_MATCH;
     size_t next_off = 0;
-    int more = list.truncated && list.count &&
-               list.items[list.count - 1].offset + 1 < global_cfg.num_bytes;
-    if (more)
-        next_off = list.items[list.count - 1].offset + 1;
+    if (list.truncated && list.count)
+        next_off = list.items[list.count - 1].next_offset;
+    int more = next_off && next_off < global_cfg.num_bytes;
 
     if (json) {
         put_text("{\"pattern\":");
@@ -1868,6 +1877,7 @@ static int open_view(const cliOptions *options, const char *file) {
         }
     }
     init_editor(24, width);
+    global_cfg.full_offsets = 1;     /* No status bar shows the upper half. */
     global_cfg.intel_syntax = intel_syntax;
     if (!open_file(file)) {
         report("cannot open '%s': %s", file,

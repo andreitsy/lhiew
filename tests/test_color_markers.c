@@ -13,10 +13,10 @@
 #include <string.h>
 #include <unistd.h>
 
-static const char *TMP_FILE_A     = "/tmp/lhiew_test_cm_a.bin";
-static const char *TMP_FILE_A_CM  = "/tmp/lhiew_test_cm_a.bin.cmarkers";
-static const char *TMP_FILE_B     = "/tmp/lhiew_test_cm_b.bin";
-static const char *TMP_CM_DIRECT  = "/tmp/lhiew_test_cm_direct.cmarkers";
+TEST_PATH(TMP_FILE_A);
+TEST_PATH(TMP_FILE_A_CM);
+TEST_PATH(TMP_FILE_B);
+TEST_PATH(TMP_CM_DIRECT);
 
 static void teardown(void) {
     color_markers_clear();
@@ -445,7 +445,34 @@ static void test_picker_and_interactive_actions(void) {
     teardown();
 }
 
+static void test_damaged_sidecar_is_reported_and_kept(void) {
+    const char damaged[] = "HiewCMarkers but not really";
+    ASSERT(write_file_bytes(TMP_FILE_A, "0123456789", 10));
+    ASSERT(write_file_bytes(TMP_FILE_A_CM, damaged, sizeof(damaged)));
+    RESET_GLOBAL_CFG();
+    editor_resize(10, 80);
+    ASSERT(open_file(TMP_FILE_A));
+    ASSERT(strstr(global_cfg.statusmsg, "Cannot read color markers") != NULL);
+    ASSERT(color_markers_add(2, 1, 0x0C));
+    global_cfg.cur_byte = 2;
+    ASSERT(!color_markers_save(NULL));
+    color_markers_toggle_or_pick();
+    ASSERT_EQ(color_markers_count(), 0u);
+    ASSERT(strstr(global_cfg.statusmsg, "not saved") != NULL);
+    char kept[sizeof(damaged)];
+    FILE *f = fopen(TMP_FILE_A_CM, "rb");
+    ASSERT(f != NULL);
+    ASSERT_EQ(fread(kept, 1, sizeof(kept), f), sizeof(kept));
+    fclose(f);
+    ASSERT_EQ(memcmp(kept, damaged, sizeof(kept)), 0);
+    teardown();
+}
+
 int main(void) {
+    test_path(TMP_FILE_A, "cm-a.bin");
+    test_path(TMP_FILE_A_CM, "cm-a.bin.cmarkers");
+    test_path(TMP_FILE_B, "cm-b.bin");
+    test_path(TMP_CM_DIRECT, "cm-direct.cmarkers");
     printf("test_color_markers:\n");
     RUN_TEST(test_add_query_remove_and_overlap);
     RUN_TEST(test_next_and_prev_navigation);
@@ -454,5 +481,6 @@ int main(void) {
     RUN_TEST(test_open_file_autoloads_and_clears);
     RUN_TEST(test_render_hex_disasm_and_no_cursor);
     RUN_TEST(test_picker_and_interactive_actions);
+    RUN_TEST(test_damaged_sidecar_is_reported_and_kept);
     TEST_REPORT();
 }

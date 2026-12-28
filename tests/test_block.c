@@ -10,8 +10,8 @@
 #include <stdint.h>
 #include <unistd.h>
 
-static const char *TMP_FILE_A = "/tmp/lhiew_test_block_a.bin";
-static const char *TMP_FILE_B = "/tmp/lhiew_test_block_b.bin";
+TEST_PATH(TMP_FILE_A);
+TEST_PATH(TMP_FILE_B);
 
 static void teardown(void) {
     free(global_cfg.disassembler_buffer);
@@ -341,6 +341,8 @@ static void test_render_hex_disasm_and_status_bar(void) {
 }
 
 int main(void) {
+    test_path(TMP_FILE_A, "block-a.bin");
+    test_path(TMP_FILE_B, "block-b.bin");
     printf("test_block:\n");
     RUN_TEST(test_empty_file_operations_fail_safely);
     RUN_TEST(test_toggle_mark_forward_backward_and_clear);

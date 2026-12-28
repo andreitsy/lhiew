@@ -41,8 +41,8 @@ also enables AddressSanitizer and UndefinedBehaviorSanitizer.
 
 `lhiew_options` applies the same policy to the application, core library, tests,
 and fault-injection backend. Vendored decoders keep their upstream flags and are
-not instrumented by `LHIEW_SANITIZERS`. The unused Zydis encoder is disabled,
-while its decoder and instruction-formatting support remain enabled. Debug keeps normal CMake debug flags;
+not instrumented by `LHIEW_SANITIZERS`. Zydis is built with its encoder, which the
+inline assembler uses. Debug keeps normal CMake debug flags;
 RelWithDebInfo and MinSizeRel retain their normal optimization levels.
 
 Strict warnings cover `-Wall -Wextra -Wpedantic`, conversions and signedness,
@@ -128,4 +128,5 @@ resize, editing, import-browser, search and job-control workflows.
 own process group, because an orphaned group discards the stop signal Ctrl-Z
 raises. [`tests/test_cli.py`](../tests/test_cli.py) runs every command and compares
 listings and edits with what the viewer shows and saves. Keep generated builds,
-temporary files and test snapshots out of commits.
+temporary files and test snapshots out of commits. C tests name their temporary files
+with `mkstemp` or `TEST_PATH`, so that several builds can run the suite at once.

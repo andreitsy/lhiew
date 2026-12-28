@@ -9,7 +9,8 @@
 
 #include <unistd.h>
 
-static const char *TMP_FILE = "/tmp/lhiew_test_render.bin";
+TEST_PATH(TMP_FILE);
+TEST_PATH(TMP_BACKUP);
 
 static void teardown(void);
 
@@ -45,7 +46,7 @@ static void teardown(void) {
     free(global_cfg.filename);
     global_cfg.filename = NULL;
     unlink(TMP_FILE);
-    unlink("/tmp/lhiew_test_render.bin.backup");
+    unlink(TMP_BACKUP);
 }
 
 static char *plain_output(const append_buffer *ab) {
@@ -593,8 +594,8 @@ static void test_offset_formatting_above_four_gib(void) {
     ASSERT(frame_fits(&ab, 8, 90));
     free_append_buffer(&ab);
 
-    /* Narrow screen (<= 89 cols): low 32 bits in gutter, full high'low32 in status bar. */
-    editor_resize(8, 89);
+    /* Narrow screen (<= 79 cols): low 32 bits in gutter, full high'low32 in status bar. */
+    editor_resize(8, 79);
     ASSERT_EQ(editor_offset_width(), (size_t)8);
     ASSERT_EQ(editor_format_offset(buf, sizeof(buf), large_offset, 0), (size_t)8);
     ASSERT_STR_EQ(buf, "00000070");
@@ -624,8 +625,14 @@ static void test_offset_formatting_above_four_gib(void) {
     free_append_buffer(&ab);
 
     editor_draw_screen(&ab);
-    ASSERT(frame_fits(&ab, 8, 89));
+    ASSERT(frame_fits(&ab, 8, 79));
     free_append_buffer(&ab);
+
+    /* Commands have no status bar and print the offset in full. */
+    global_cfg.full_offsets = 1;
+    ASSERT_EQ(editor_offset_width(), (size_t)10);
+    ASSERT_EQ(editor_format_offset(buf, sizeof(buf), large_offset, 0), (size_t)10);
+    global_cfg.full_offsets = 0;
 
     /* Very narrow screen (24 cols): status bar falls back to @high'low32 and still fits. */
     editor_resize(5, 24);
@@ -641,10 +648,10 @@ static void test_offset_formatting_above_four_gib(void) {
     free_append_buffer(&ab);
 
     /* Hex mode column layout stays consistent across widths for > 4 GiB files. */
-    const size_t widths[] = {24, 40, 80, 89, 90, 100, 120};
+    const size_t widths[] = {24, 40, 79, 80, 90, 100, 120};
     for (size_t i = 0; i < sizeof(widths) / sizeof(widths[0]); ++i) {
         editor_resize(8, widths[i]);
-        ASSERT_EQ(editor_offset_width(), widths[i] > 89 ? (size_t)10 : (size_t)8);
+        ASSERT_EQ(editor_offset_width(), widths[i] > 79 ? (size_t)10 : (size_t)8);
         ASSERT(global_cfg.cur_screencols * 4 + editor_offset_width() + 5 <= widths[i]);
         draw_hex_at(&ab, large_offset, global_cfg.cur_screencols, large_offset);
         plain = plain_output(&ab);
@@ -660,7 +667,7 @@ static void test_offset_formatting_above_four_gib(void) {
     ASSERT_EQ(editor_offset_width(), (size_t)13);
     ASSERT_EQ(editor_format_offset(buf, sizeof(buf), (size_t)UINT64_C(0x5600000010), 0), (size_t)13);
     ASSERT_STR_EQ(buf, "0056'00000010");
-    global_cfg.screencols = 80;
+    global_cfg.screencols = 79;
     ASSERT_EQ(editor_offset_width(), (size_t)8);
     ASSERT_EQ(editor_format_offset(buf, sizeof(buf), (size_t)UINT64_C(0x5600000010), 0), (size_t)8);
     ASSERT_STR_EQ(buf, "00000010");
@@ -728,6 +735,8 @@ static void test_fixup_highlighting_in_hex_and_disasm(void) {
 }
 
 int main(void) {
+    test_path(TMP_FILE, "render.bin");
+    test_path(TMP_BACKUP, "render.bin.backup");
     printf("test_render:\n");
     RUN_TEST(test_draw_row_text_printable);
     RUN_TEST(test_draw_row_text_control_chars);

@@ -29,3 +29,6 @@ const char *addressing_history_last(void);
 /* Jump return stack (up to JUMP_STACK_MAX prior cur_byte offsets). */
 void addressing_jump_push(size_t offset);
 int addressing_jump_pop(void);
+/* Follow a byte to its new offset after a resize. Zero if it was deleted. */
+int addressing_remap(const offsetSpan *spans, size_t count, size_t *offset);
+void addressing_jump_remap(const offsetSpan *spans, size_t count);

@@ -36,6 +36,11 @@ Opening the browser without editing requires no write permission. Malformed,
 unsupported or inspection-limit results disable structured editing; any
 displayed partial rows are for inspection only.
 
+In a PE file, a problem in the export, resource, exception or load configuration
+table concerns that table alone. Its tab says `[incomplete]` and gives the reason,
+while imports and header fields stay editable. Exception records are read for x86-64,
+Itanium, ARM and ARM64.
+
 ![PE32+ imports in the terminal browser](../pics/import-browser.png)
 
 Import-name storage can be shared by multiple records. Editing a shared name
@@ -67,8 +72,8 @@ NE segment rows jump to encoded segment bytes, or the segment descriptor when
 no file data exists. LE/LX object rows show address/size/flags/page information
 and jump to their **24-byte object descriptor**, not to reconstructed code.
 Neither browser expands compressed or iterated pages or applies relocations.
-NE/LE/LX browsing is independent of automatic CPU detection; choose a decoding
-profile manually for those formats.
+NE and LE/LX files select 16- or 32-bit x86 automatically; `H` in the browser, or
+`--mz`, switches to the DOS program in front of them.
 
 i386 NLM v4 also supports automatic x86-32 detection, entry navigation and
 separate code/data boundaries. NLM runtime load bases are assigned by the loader,

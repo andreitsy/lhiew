@@ -221,7 +221,8 @@ static void test_per_mode_independence_and_clear_mode(void) {
 }
 
 static void test_open_file_and_init_editor_clear_bookmarks(void) {
-    const char *tmp = "/tmp/lhiew_test_bookmarks.bin";
+    char tmp[96];
+    test_path(tmp, "bookmarks.bin");
     FILE *f = fopen(tmp, "wb");
     ASSERT(f != NULL);
     const char payload[] = "0123456789abcdef";

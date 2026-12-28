@@ -271,10 +271,12 @@ class ViewingTests(CliTestCase):
         with path.open("wb") as sparse:
             sparse.seek(0x100000010)
             sparse.write(b"END!")
-        self.assertTrue(self.lines("hex", path, "--offset", "0x100000010")[0]
-                        .startswith("00000010  45 4e 44 21 "))
-        self.assertTrue(self.lines("hex", path, "--width", 90, "--offset", "0x100000010")[0]
-                        .startswith("1'00000010  45 4e 44 21 "))
+        # No status bar shows the upper half, so the rows must, at any width.
+        for width in (40, 80, 90):
+            for command, *pattern in (("hex",), ("search", "--text", "END!", "--count", 1)):
+                rows = self.lines(command, path, *pattern, "--width", width,
+                                  "--offset", "0x100000010")
+                self.assertTrue(rows[0].startswith("1'00000010  45 4e 44 21 "), rows[0])
         found = self.json("search", path, "--text", "END!", "--backward", "--count", 1)
         self.assertEqual(found["rows"][0]["offset"], "0x100000010")
 
@@ -934,6 +936,33 @@ class InvocationTests(CliTestCase):
         self.assertEqual(self.run_cli("hex", "hex", stdin=slave).stdout,
                          "00000000  " + "90 " * 8 + "   " * 8 + " |" + "?" * 8 + " " * 8 + "|\n")
 
+    def test_search_on_a_terminal_prints_only_rows(self):
+        path = self.directory / "sparse.bin"
+        with path.open("wb") as sparse:
+            sparse.truncate(1 << 30)
+            sparse.seek((1 << 30) - 4)
+            sparse.write(b"END!")
+        master, slave = os.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        os.write(master, b"\x1b\n")
+        # run_cli() also rejects escape sequences in the output.
+        result = self.run_cli("search", path, "--text", "END!", stdin=slave)
+        self.assertEqual(len(result.stdout.splitlines()), 1)
+        self.assertTrue(result.stdout.startswith("3ffffffc  45 4e 44 21 "))
+
+    def test_exports_refuse_the_input_file(self):
+        path = self.file(bytes(range(64)))
+        self.assertIn("is the open file", self.error("extract", path, "--offset", "0",
+                                                     "--count", 4, "--output", path))
+        self.assertEqual(path.read_bytes(), bytes(range(64)))
+        pe = self.file(PeTablesAndFixupsTests.rich_pe64(), "rich.exe")
+        before = pe.read_bytes()
+        row = self.json("resources", pe)["rows"][0]
+        self.assertIn("is the open file", self.error("resources", pe, "--extract-offset",
+                                                     row["offset"], "--output", pe))
+        self.assertEqual(pe.read_bytes(), before)
+
     def test_failed_output_is_an_error(self):
         if not Path("/dev/full").exists():
             self.skipTest("/dev/full is not available")
@@ -1120,6 +1149,14 @@ class StringsTests(CliTestCase):
                            "--pattern", "push * / call * / add *")
         self.assertEqual(len(lines), 1)
         self.assertTrue(lines[0].startswith("00000010  "))
+
+        # A continued search starts at an instruction, not inside the last match.
+        inside = self.file(bytes.fromhex("b8b8000000 90909090 c3"), "inside.bin")
+        first = self.json("disasm-search", inside, "--arch", "x86-32", "--pattern", "mov *",
+                          "--count", 1)
+        self.assertEqual(first["next_offset"], "0x5")
+        self.json("disasm-search", inside, "--arch", "x86-32", "--pattern", "mov *",
+                  "--offset", first["next_offset"], status=1)
 
         # No match returns exit status 1.
         empty = self.json("disasm-search", path, "--arch", "x86-64",

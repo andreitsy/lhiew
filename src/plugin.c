@@ -568,19 +568,26 @@ static int has_so_suffix(const char *name) {
     return len > 3 && strcmp(name + len - 3, ".so") == 0;
 }
 
+/* The XDG specification says to ignore a relative path, which would also lead
+   back to the current directory. */
+static const char *config_home(void) {
+    const char *xdg = getenv("XDG_CONFIG_HOME");
+    return xdg && xdg[0] == '/' ? xdg : NULL;
+}
+
 static int is_directory(const char *path) {
     struct stat st;
     return path && path[0] && stat(path, &st) == 0 && S_ISDIR(st.st_mode);
 }
 
+/* Opening the menu runs the constructors of every plugin found, so look only in
+   directories the user chose, never in the one LHiew happens to start in. */
 static const char *resolve_default_dir(char *buf, size_t buf_size) {
     const char *env_dir = getenv("LHIEW_PLUGIN_DIR");
     if (env_dir && env_dir[0])
         return env_dir;
-    if (is_directory("./plugins"))
-        return "./plugins";
-    const char *xdg = getenv("XDG_CONFIG_HOME");
-    if (xdg && xdg[0]) {
+    const char *xdg = config_home();
+    if (xdg) {
         int written = snprintf(buf, buf_size, "%s/lhiew/plugins", xdg);
         if (written > 0 && (size_t)written < buf_size && is_directory(buf))
             return buf;
@@ -604,10 +611,8 @@ static void try_load_default_hemkeys(const char *scanned_dir, int explicit_dir) 
     }
     if (explicit_dir)
         return;
-    if (plugin_load_hemkeys("./hemkeys.ini"))
-        return;
-    const char *xdg = getenv("XDG_CONFIG_HOME");
-    if (xdg && xdg[0]) {
+    const char *xdg = config_home();
+    if (xdg) {
         int written = snprintf(path, sizeof(path), "%s/lhiew/hemkeys.ini", xdg);
         if (written > 0 && (size_t)written < sizeof(path))
             (void)plugin_load_hemkeys(path);

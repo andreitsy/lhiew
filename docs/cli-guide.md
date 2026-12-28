@@ -236,8 +236,8 @@ esac
 | Message | What to do |
 |---|---|
 | `offset '100' needs a 0x prefix, unless it is 0, entry or end` | Write `0x100`, or convert a decimal offset to hexadecimal first |
-| `Enter complete hex byte pairs (max 64)` | Write two digits for each byte, such as `0a` instead of `a`, and search for at most 64 bytes |
+| `Enter complete hex byte pairs or ?? (max 512)` | Write two digits for each byte, such as `0a` instead of `a`, and search for at most 512 bytes |
 | `Pattern not found after offset 0` | The search worked but had no match |
 | `Name must contain exactly 11 bytes` | Choose an import name as long as the old one |
-| `Browser supports PE, NE, LE, LX and i386 NLM` | `imports` and `headers` cannot read this format; use `info`, `hex` or `disasm` |
+| `Browser supports ELF, PE, TE, Mach-O, NE, LE, LX, MZ and i386 NLM` | `imports` and `headers` cannot read this format; use `info`, `hex` or `disasm` |
 | `stopped after 256; continue with --offset 0x100 or set --count` | This is a note, not an error: the listing reached its default limit |

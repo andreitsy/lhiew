@@ -396,6 +396,23 @@ static void test_nop_and_instruction_variants(void) {
     ASSERT_EQ(res.variants[1].length, 2u);
     ASSERT_EQ(res.variants[0].bytes[0], 0x31);
     ASSERT_EQ(res.variants[1].bytes[0], 0x33);
+
+    /* xchg takes the short accumulator form in either operand order. */
+    static const uint8_t xchg_rax_rdx[] = {0x48, 0x92};
+    assert_asm_bytes(MODE_LONG_COMPAT_64, 0, "xchg rax, rdx", xchg_rax_rdx, sizeof(xchg_rax_rdx));
+    assert_asm_bytes(MODE_LONG_COMPAT_64, 0, "xchg rdx, rax", xchg_rax_rdx, sizeof(xchg_rax_rdx));
+    /* 90 would be a NOP here and leave the upper half of rax alone. */
+    /* Only 16-bit code may use the 16-bit near form, which cuts EIP elsewhere. */
+    static const uint8_t call_near[] = {0xe8, 0xfb, 0x06, 0x00, 0x00};
+    assert_asm_bytes(MODE_LONG_COMPAT_32, 0x401100, "call 0x401800", call_near, sizeof(call_near));
+    static const uint8_t jump_near[] = {0xe9, 0xfb, 0x06, 0x00, 0x00};
+    assert_asm_bytes(MODE_LONG_COMPAT_32, 0x401100, "jmp 0x401800", jump_near, sizeof(jump_near));
+    static const uint8_t call_16[] = {0xe8, 0xfd, 0x06};
+    assert_asm_bytes(MODE_LONG_COMPAT_16, 0x1100, "call 0x1800", call_16, sizeof(call_16));
+    assert_asm_bytes(MODE_LONG_COMPAT_16, 0x21100, "call 0x21800", call_16, sizeof(call_16));
+
+    static const uint8_t xchg_eax_eax[] = {0x87, 0xc0};
+    assert_asm_bytes(MODE_LONG_COMPAT_64, 0, "xchg eax, eax", xchg_eax_eax, sizeof(xchg_eax_eax));
 }
 
 static void test_error_messages(void) {

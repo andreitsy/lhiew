@@ -610,6 +610,29 @@ static void test_search_replace_range(void) {
     RESET_GLOBAL_CFG();
 }
 
+static void test_cancel_and_yank_leave_no_instruction_search(void) {
+    const uint8_t data[] = {1, 2, 3, 1, 2, 3};
+    RESET_GLOBAL_CFG();
+    view_bytes(data, sizeof(data));
+    ASSERT(search_set_pattern("0102", 4, 0));
+    strcpy(global_cfg.search_input, "0102");
+    global_cfg.search_input_length = 4;
+    search_open_prompt();
+    search_keypress(F7_KEY);
+    search_keypress('x');
+    ASSERT(global_cfg.search_disasm);
+    search_keypress('\x1b');
+    ASSERT(!global_cfg.search_disasm);
+    ASSERT_STR_EQ(global_cfg.search_input, "0102");
+    ASSERT(search_repeat(0));
+    ASSERT_EQ(global_cfg.cur_byte, 3u);
+
+    global_cfg.search_disasm = 1;
+    ASSERT(search_yank_cursor(2));
+    ASSERT(!global_cfg.search_disasm);
+    RESET_GLOBAL_CFG();
+}
+
 int main(void) {
     RUN_TEST(test_compile_accepts_pairs_and_separators);
     RUN_TEST(test_compile_rejects_incomplete_bytes);
@@ -635,5 +658,6 @@ int main(void) {
     RUN_TEST(test_block_scoped_search_and_prompt_toggles);
     RUN_TEST(test_yank_cursor_alt_s_and_shift_alt_s);
     RUN_TEST(test_search_replace_range);
+    RUN_TEST(test_cancel_and_yank_leave_no_instruction_search);
     TEST_REPORT();
 }

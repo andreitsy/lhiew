@@ -145,7 +145,8 @@ int addressing_local_to_offset(uint64_t local, size_t *offset) {
             }
             return binary_address_to_offset(&file, info, target, offset);
         }
-        return binary_address_to_offset(&file, info, target, offset);
+        return architecture_address_to_offset_near(target, global_cfg.cur_byte, offset) ||
+               binary_address_to_offset(&file, info, target, offset);
     }
 
     if (target <= (uint64_t)global_cfg.num_bytes) {
@@ -274,6 +275,11 @@ int addressing_rebase(const char *text, size_t length) {
 
     size_t anchor_offset = relative_to_cursor ? global_cfg.cur_byte : 0;
     uint64_t anchor_base = unrebased_address_at(anchor_offset);
+    /* No section covers the headers of a PE file, so offset 0 has no address. */
+    const binaryInfo *info = architecture_binary_info();
+    if (!relative_to_cursor && info &&
+        (info->format == BINARY_FORMAT_PE || info->format == BINARY_FORMAT_TE))
+        anchor_base = info->image_base;
     uint64_t udelta = target_addr - anchor_base;
     global_cfg.rebase_delta = (int64_t)udelta;
     global_cfg.has_rebase = (udelta != 0);
@@ -346,4 +352,24 @@ int addressing_jump_pop(void) {
     global_cfg.cur_byte = target;
     switch_mode();
     return 1;
+}
+
+int addressing_remap(const offsetSpan *spans, size_t count, size_t *offset) {
+    for (size_t i = 0; i < count; ++i) {
+        if (*offset >= spans[i].from && *offset - spans[i].from < spans[i].length) {
+            *offset = spans[i].to + (*offset - spans[i].from);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+void addressing_jump_remap(const offsetSpan *spans, size_t count) {
+    size_t kept = 0;
+    for (size_t i = 0; i < global_cfg.jump_stack_count; ++i) {
+        size_t offset = global_cfg.jump_stack[i];
+        if (addressing_remap(spans, count, &offset))
+            global_cfg.jump_stack[kept++] = offset;
+    }
+    global_cfg.jump_stack_count = kept;
 }

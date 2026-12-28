@@ -17,6 +17,13 @@ typedef enum executableRowKind {
     EXE_EXCEPTION
 } executableRowKind;
 
+#define EXE_KIND_COUNT (EXE_EXCEPTION + 1)
+
+typedef struct executableProblem {
+    executableStatus status;
+    char message[96];
+} executableProblem;
+
 typedef struct executableRow {
     executableRowKind kind;
     char label[576];
@@ -46,6 +53,9 @@ typedef struct executableInfo {
     char format[24];
     executableStatus status;
     char message[160];
+    /* Tables that could not be read completely, by the kind of their rows. Unlike
+       status, these leave the other tables usable and editable. */
+    executableProblem problems[EXE_KIND_COUNT];
     executableRow *rows;
     size_t count;
     size_t capacity;

@@ -67,8 +67,8 @@ uses the normal append buffer.
 The left gutter remains a file offset. Instruction formatting uses the mapped
 runtime address for supported containers; raw/unmapped bytes use file offsets.
 Native relative operand syntax, including RISC-V branch displacements, is
-retained. No relocations, symbols, universal-binary slices, or mixed ARM mapping
-symbols are applied.
+retained. No relocations or mixed ARM mapping symbols are applied; a universal
+Mach-O slice is chosen in the F8 browser.
 
 ## Paging
 
@@ -82,7 +82,9 @@ pending byte immediately; after two digits the cursor advances. Tab
 switches to printable ASCII. F9 saves; Escape/F10 leaves edit mode. Leaving or
 quitting with pending changes opens `edit_exit_prompt` (1 = leave, 2 = quit):
 `s` saves, `d` discards, Escape continues. Mode/architecture shortcuts are
-inactive while editing so letters remain data. Editing never resizes the file.
+inactive while editing so letters remain data. Ctrl-U and Ctrl-R undo and redo.
+Editing never resizes the file; the structural block commands (Shift-F2, Shift-F3,
+Shift-F5, Shift-F6) do, and refuse to run while edits are pending.
 
 ## Backup precondition
 
@@ -107,8 +109,9 @@ append buffer. No table resizing, import insertion/removal or relocation occurs.
 
 ## Goto (F5)
 
-F5 (or `g` while viewing) opens `goto_prompt`; `goto_input`/`goto_length` hold an
-absolute hexadecimal file offset, with optional `0x`. Parsing checks overflow
+F5 (or `g` while viewing) opens `goto_prompt`; `goto_input`/`goto_length` hold the
+expression that `addressing_parse_goto` reads: a hexadecimal file offset, `t`
+decimal, `+`/`-` relative, `.address`, `entry` or `end`. Parsing checks overflow
 and file bounds. Home/End select row boundaries; Ctrl-Home/End select the first
 and last bytes. One-past-EOF is a valid viewing cursor but cannot be edited.
 Prompts and edit cursors use the normal append-buffer rendering path. When an
@@ -126,7 +129,8 @@ pairs and literal text, Ctrl-U clears, and Enter compiles the pattern into
 repeats in the recorded direction; `n`/`N` repeat forward/backward while viewing
 and set that direction. Repeats start one byte away from the cursor in the chosen
 direction so the current match is not returned again. Searches do not wrap.
+Escape in the prompt restores the search that `n` repeats. A repeated instruction
+search continues from the end of the first matched instruction.
 Search works during an edit session, where it
 reads pending bytes too and therefore matches unsaved changes; `F7` is used
-there because letters are data. A scan is a single uninterruptible pass, so add a
-progress/abort path before relaxing the pattern length or adding wildcards.
+there because letters are data. F7 inside the prompt switches to instruction search.

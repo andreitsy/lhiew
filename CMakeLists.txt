@@ -91,6 +91,7 @@ add_library(lhiew_core STATIC
     src/hex_edit.c
     src/block.c
     src/color_markers.c
+    src/sidecar.c
     src/block_ops.c
     src/addressing.c
     src/analysis.c

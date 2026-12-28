@@ -735,7 +735,16 @@ static void edit_keypress(int key) {
     if (!hex_edit_check_file())
         return;
     uint8_t current = file_byte(offset);
-    uint8_t byte = global_cfg.edit_ascii ? (uint8_t)key
+    uint8_t typed = 0;
+    if (global_cfg.edit_ascii) {
+        /* The pane shows bytes through the character table, so type through it too. */
+        typed = xlat_map_in((uint8_t)key);
+        if (xlat_map_out(typed) != key) {
+            editor_set_status_message("'%c' is not in the %s table", key, xlat_current_name());
+            return;
+        }
+    }
+    uint8_t byte = global_cfg.edit_ascii ? typed
         : global_cfg.edit_nibble
             ? (current & 0xf0) | (uint8_t)digit
             : (current & 0x0f) | (uint8_t)(digit << 4);

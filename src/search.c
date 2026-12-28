@@ -256,7 +256,19 @@ int search_find(byteSource *file, const uint8_t *pattern, size_t length,
                               backward, 0, found);
 }
 
+/* The search that n repeats, as it was before the prompt opened. */
+static struct {
+    int disasm;
+    int ascii;
+    size_t length;
+    char input[sizeof(((editorConfig *)0)->search_input)];
+} previous_search;
+
 void search_open_prompt(void) {
+    previous_search.disasm = global_cfg.search_disasm;
+    previous_search.ascii = global_cfg.search_ascii;
+    previous_search.length = global_cfg.search_input_length;
+    memcpy(previous_search.input, global_cfg.search_input, sizeof(previous_search.input));
     global_cfg.search_prompt = 1;
     global_cfg.edit_nibble = 0;
     global_cfg.statusmsg[0] = '\0';
@@ -310,6 +322,7 @@ int search_yank_cursor(size_t max_bytes) {
     global_cfg.search_has_mask = 1;
     global_cfg.search_pattern_length = count;
     global_cfg.search_ascii = 0;
+    global_cfg.search_disasm = 0;
     for (size_t i = 0; i < count; ++i) {
         global_cfg.search_input[2 * i] = hex_digits[buf[i] >> 4];
         global_cfg.search_input[2 * i + 1] = hex_digits[buf[i] & 0x0f];
@@ -589,9 +602,17 @@ int search_find_other_byte(int backward) {
     return 1;
 }
 
+static void cancel_prompt(void) {
+    global_cfg.search_prompt = 0;
+    global_cfg.search_disasm = previous_search.disasm;
+    global_cfg.search_ascii = previous_search.ascii;
+    global_cfg.search_input_length = previous_search.length;
+    memcpy(global_cfg.search_input, previous_search.input, sizeof(previous_search.input));
+}
+
 void search_keypress(int key) {
     if (key == '\x1b') {
-        global_cfg.search_prompt = 0;
+        cancel_prompt();
         global_cfg.statusmsg[0] = '\0';
         return;
     }
@@ -601,7 +622,7 @@ void search_keypress(int key) {
         return;
     }
     if (key == F10_KEY) {
-        global_cfg.search_prompt = 0;
+        cancel_prompt();
         analysis_goto_last_break();
         return;
     }

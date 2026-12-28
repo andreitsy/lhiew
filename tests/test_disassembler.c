@@ -1,5 +1,6 @@
 #include "lhiew/types.h"
 #include "test_harness.h"
+#include "lhiew/analysis.h"
 #include "test_bytes.h"
 #include "lhiew/append_buffer.h"
 #include "lhiew/disassembler.h"
@@ -794,6 +795,61 @@ static void test_ne_16bit_branch_target_uses_segment_address(void) {
     teardown();
 }
 
+static void test_16bit_branches_beyond_64k_keep_their_segment(void) {
+    static uint8_t raw[0x30000];
+    memset(raw, 0x90, sizeof(raw));
+    memcpy(raw + 0x20000, "\xe9\x10\x00", 3);
+    memcpy(raw + 0x1fff0, "\xe8\x20\x00", 3);
+    setup_with_bytes(raw, sizeof(raw));
+    global_cfg.disassembler_mode = MODE_LONG_COMPAT_16;
+    disassemblerRow row;
+    disassemble_from(0x20000, keep_row, &row);
+    ASSERT(row.has_branch_target);
+    ASSERT_EQ(row.branch_target, (size_t)0x20013);
+    ASSERT(strstr(row.diss_str, "20013") != NULL);
+    disassemble_from(0x1fff0, keep_row, &row);
+    ASSERT_EQ(row.branch_target, (size_t)0x20013);
+    ASSERT(row.branch_is_call);
+    teardown();
+}
+
+/* Object files give each section address zero. A branch stays in its own section. */
+static void test_object_file_branches_stay_in_their_section(void) {
+    uint8_t elf[1024] = {0};
+    memcpy(elf, "\x7f" "ELF\2\1\1", 7);
+    put16_le_d(elf + 16, 1);                    /* ET_REL */
+    put16_le_d(elf + 18, 62);
+    put32_le_d(elf + 20, 1);
+    put32_le_d(elf + 40, 0x200);                /* e_shoff */
+    put16_le_d(elf + 52, 64);
+    put16_le_d(elf + 58, 64);
+    put16_le_d(elf + 60, 3);
+    for (size_t i = 1; i < 3; ++i) {
+        uint8_t *section = elf + 0x200 + 64 * i;
+        put32_le_d(section + 4, 1);             /* SHT_PROGBITS */
+        put32_le_d(section + 8, 6);             /* SHF_ALLOC | SHF_EXECINSTR */
+        put32_le_d(section + 24, (uint32_t)(0x40 * i));
+        put32_le_d(section + 32, 0x40);
+        memset(elf + 0x40 * i, 0x90, 0x40);
+        memcpy(elf + 0x40 * i, "\xeb\x04", 2);  /* jmp to 6 in the same section */
+    }
+    setup_with_bytes(elf, sizeof(elf));
+    architecture_detect_file();
+    disassemblerRow row;
+    for (size_t i = 1; i < 3; ++i) {
+        disassemble_from(0x40 * i, keep_row, &row);
+        ASSERT_EQ(row.address, UINT64_C(0));
+        ASSERT(row.has_branch_target);
+        ASSERT_EQ(row.branch_target, 0x40 * i + 6);
+    }
+    xrefList list = {0};
+    ASSERT(analysis_find_xrefs(6, 0x86, &list, 10, NULL, NULL));
+    ASSERT_EQ(list.count, 1u);
+    ASSERT_EQ(list.items[0].offset, 0x80u);
+    analysis_xref_list_free(&list);
+    teardown();
+}
+
 int main(void) {
     printf("test_disassembler:\n");
     RUN_TEST(test_disassemble_nops);
@@ -823,5 +879,7 @@ int main(void) {
     RUN_TEST(test_disassemble_direct_branch_arm_aarch64_riscv);
     RUN_TEST(test_le_vxdcall_and_vmmcall_decoding);
     RUN_TEST(test_ne_16bit_branch_target_uses_segment_address);
+    RUN_TEST(test_16bit_branches_beyond_64k_keep_their_segment);
+    RUN_TEST(test_object_file_branches_stay_in_their_section);
     TEST_REPORT();
 }

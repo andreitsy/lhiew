@@ -103,5 +103,11 @@ void terminal_set_mouse(int enabled);
 int  terminal_parse_sgr_mouse(const char *seq, int *button, size_t *col,
                               size_t *row, int *release);
 int  editor_read_key(void);
+/* Nonzero while the viewer controls the terminal, as opposed to a command. */
+int terminal_is_raw(void);
+/* Wait up to timeout_ms for a key that stops a long operation: Escape, Ctrl-C or
+   Ctrl-Q. Returns it, 0 for none, or -1 at the end of input. Reads and drops any
+   other key whole. */
+int terminal_poll_interrupt(int timeout_ms);
 int  get_cursor_position(size_t *rows, size_t *cols);
 int  get_window_size(size_t *rows, size_t *cols);

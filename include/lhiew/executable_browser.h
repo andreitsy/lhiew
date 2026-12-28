@@ -26,6 +26,8 @@ int executable_row_is_import(const executableRow *row);
 int executable_row_is_export(const executableRow *row);
 int executable_row_is_resource(const executableRow *row);
 int executable_row_is_exception(const executableRow *row);
+/* Why the table behind tab could not be read completely, or NULL. */
+const executableProblem *executable_tab_problem(const executableInfo *info, executableTab tab);
 int executable_row_in_tab(const executableRow *row, executableTab tab);
 /* Case-insensitive Hiew wildcard match against a browser row's label or symbol. */
 int executable_row_matches_filter(const executableRow *row, const char *filter, size_t filter_len);

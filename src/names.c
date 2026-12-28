@@ -1,11 +1,16 @@
 #include "lhiew/types.h"
 #include "lhiew/names.h"
+#include "lhiew/addressing.h"
+#include "lhiew/architecture.h"
 #include "lhiew/editor.h"
 #include "lhiew/input.h"
 #include "lhiew/render.h"
+#include "lhiew/sidecar.h"
 #include "lhiew/terminal.h"
 #include "lhiew/wildcard.h"
 
+#include <errno.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -22,6 +27,13 @@ static nameEntry *entries;
 static size_t entry_count;
 static size_t entry_capacity;
 static int atexit_registered;
+
+/* Lines of a loaded file that hold no usable name, such as comments and undefined
+   symbols. Saving writes them back. */
+#define KEPT_LINES_MAX (1024u * 1024u)
+static char *kept_lines;
+static size_t kept_length;
+static int sidecar_unsafe;      /* The sidecar holds data that saving would lose. */
 
 static int compare_key(size_t offset_a, nameKind kind_a,
                        size_t offset_b, nameKind kind_b) {
@@ -60,6 +72,10 @@ void names_clear(void) {
     entries = NULL;
     entry_count = 0;
     entry_capacity = 0;
+    free(kept_lines);
+    kept_lines = NULL;
+    kept_length = 0;
+    sidecar_unsafe = 0;
 }
 
 size_t names_count(void) {
@@ -273,6 +289,32 @@ void names_shift_offsets(int64_t delta) {
     entry_count = out;
 }
 
+static int compare_entries(const void *a, const void *b) {
+    const nameEntry *left = a, *right = b;
+    return compare_key(left->offset, left->kind, right->offset, right->kind);
+}
+
+int names_remap(const offsetSpan *spans, size_t count) {
+    size_t kept = 0;
+    int changed = 0;
+    for (size_t i = 0; i < entry_count; ++i) {
+        size_t offset = entries[i].offset;
+        if (!addressing_remap(spans, count, &offset)) {
+            changed = 1;
+            continue;
+        }
+        changed |= offset != entries[i].offset;
+        entries[kept] = entries[i];
+        entries[kept++].offset = offset;
+    }
+    entry_count = kept;
+    if (!changed)
+        return 1;
+    if (kept)
+        qsort(entries, kept, sizeof(*entries), compare_entries);
+    return names_save_file(NULL);
+}
+
 int names_parse_signed_hex(const char *text, size_t length, int64_t *out) {
     if (!text || !out)
         return 0;
@@ -317,21 +359,8 @@ int names_parse_signed_hex(const char *text, size_t length, int64_t *out) {
     return 1;
 }
 
-static char *default_names_path(void) {
-    if (!global_cfg.filename || !global_cfg.filename[0])
-        return NULL;
-    size_t len = strlen(global_cfg.filename);
-    if (len > SIZE_MAX - 7)
-        return NULL;
-    char *path = malloc(len + 7);
-    if (!path)
-        return NULL;
-    memcpy(path, global_cfg.filename, len);
-    memcpy(path + len, ".names", 7);
-    return path;
-}
-
-static void parse_names_line(char *line) {
+/* Zero for a line that holds no usable name or comment. */
+static int parse_names_line(char *line) {
     size_t len = strlen(line);
     while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r' ||
                        line[len - 1] == ' ' || line[len - 1] == '\t')) {
@@ -340,8 +369,10 @@ static void parse_names_line(char *line) {
     size_t i = 0;
     while (line[i] == ' ' || line[i] == '\t')
         i++;
-    if (!line[i] || line[i] == '#' || line[i] == ';')
-        return;
+    if (!line[i])
+        return 1;
+    if (line[i] == '#' || line[i] == ';')
+        return 0;
 
     /* Parse leading hexadecimal offset (optional 0x prefix). */
     size_t off_start = i;
@@ -352,29 +383,27 @@ static void parse_names_line(char *line) {
     while (line[i] && line[i] != ' ' && line[i] != '\t') {
         int digit = editor_hex_digit((unsigned char)line[i]);
         if (digit < 0)
-            return;
+            return 0;
         if (offset > (SIZE_MAX - (size_t)digit) / 16u)
-            return;
+            return 0;
         offset = offset * 16u + (size_t)digit;
         digits++;
         i++;
     }
     if (!digits || i == off_start || (line[i] != ' ' && line[i] != '\t'))
-        return;
+        return 0;
 
     while (line[i] == ' ' || line[i] == '\t')
         i++;
     if (!line[i])
-        return;
+        return 0;
 
     /* "<hex_offset> ; <comment>" */
     if (line[i] == ';') {
         i++;
         while (line[i] == ' ' || line[i] == '\t')
             i++;
-        if (line[i])
-            names_set_comment(offset, line + i);
-        return;
+        return line[i] && names_set_comment(offset, line + i);
     }
 
     /* Read first token. */
@@ -388,20 +417,18 @@ static void parse_names_line(char *line) {
     /* "<hex_offset> <name>" */
     if (!line[i]) {
         line[tok1_start + tok1_len] = '\0';
-        names_set_symbol(offset, line + tok1_start);
-        return;
+        return names_set_symbol(offset, line + tok1_start);
     }
 
     /* "<hex_offset> <name> ; <comment>" */
     if (line[i] == ';') {
         line[tok1_start + tok1_len] = '\0';
-        names_set_symbol(offset, line + tok1_start);
+        if (!names_set_symbol(offset, line + tok1_start))
+            return 0;
         i++;
         while (line[i] == ' ' || line[i] == '\t')
             i++;
-        if (line[i])
-            names_set_comment(offset, line + i);
-        return;
+        return !line[i] || names_set_comment(offset, line + i);
     }
 
     /* nm-style "<hex_addr> <type> <name>" where <type> is a single letter or '?'. */
@@ -411,74 +438,125 @@ static void parse_names_line(char *line) {
         while (line[i] && line[i] != ' ' && line[i] != '\t')
             i++;
         line[i] = '\0';
-        names_set_symbol(offset, line + tok2_start);
-        return;
+        return !architecture_is_object_file() &&
+               architecture_address_to_offset(offset, &offset) &&
+               names_set_symbol(offset, line + tok2_start);
     }
 
     /* Fallback: treat token 1 as the symbol name. */
     line[tok1_start + tok1_len] = '\0';
-    names_set_symbol(offset, line + tok1_start);
+    return names_set_symbol(offset, line + tok1_start);
+}
+
+static int keep_line(const char *line, size_t length) {
+    if (length > KEPT_LINES_MAX - kept_length)
+        return 0;
+    char *grown = realloc(kept_lines, kept_length + length + 1);
+    if (!grown)
+        return 0;
+    kept_lines = grown;
+    memcpy(kept_lines + kept_length, line, length);
+    kept_length += length;
+    if (length && line[length - 1] != '\n')
+        kept_lines[kept_length++] = '\n';
+    return 1;
 }
 
 int names_load_file(const char *path) {
     char *owned = NULL;
     if (!path) {
-        owned = default_names_path();
+        owned = sidecar_path(".names");
         path = owned;
     }
     if (!path)
         return 0;
 
     FILE *f = fopen(path, "r");
-    free(owned);
-    if (!f)
+    if (!f) {
+        if (owned && errno != ENOENT) {
+            sidecar_unsafe = 1;
+            editor_set_status_message("Cannot read names: %s", strerror(errno));
+        }
+        free(owned);
         return 0;
+    }
 
-    char line[1024];
+    char line[1024], original[1024];
+    int lost = 0;
     while (fgets(line, sizeof(line), f)) {
         size_t len = strlen(line);
+        memcpy(original, line, len + 1);
         if (len == sizeof(line) - 1 && line[len - 1] != '\n') {
-            int ch;
-            while ((ch = fgetc(f)) != EOF && ch != '\n') {
-            }
+            int ch = fgetc(f);
+            lost |= ch != EOF && ch != '\n';
+            while (ch != EOF && ch != '\n')
+                ch = fgetc(f);
         }
-        parse_names_line(line);
+        if (!parse_names_line(line) && !keep_line(original, len))
+            lost = 1;
     }
     int err = ferror(f);
     fclose(f);
+    if (!atexit_registered) {
+        atexit(names_clear);
+        atexit_registered = 1;
+    }
+    if (owned && (err || lost)) {
+        sidecar_unsafe = 1;
+        editor_set_status_message("Cannot use all of the names file; it will not be updated");
+    }
+    free(owned);
     return !err;
 }
 
-int names_save_file(const char *path) {
-    char *owned = NULL;
-    if (!path) {
-        owned = default_names_path();
-        path = owned;
-    }
-    if (!path)
+static int write_names(FILE *f, const void *context) {
+    (void)context;
+    if (kept_length && fwrite(kept_lines, 1, kept_length, f) != kept_length)
         return 0;
-
-    FILE *f = fopen(path, "w");
-    free(owned);
-    if (!f)
-        return 0;
-
     for (size_t i = 0; i < entry_count; ++i) {
         const nameEntry *entry = &entries[i];
-        int ok;
-        if (entry->kind == NAME_KIND_SYMBOL)
-            ok = fprintf(f, "%08zx %s\n", entry->offset, entry->text) >= 0;
-        else
-            ok = fprintf(f, "%08zx ; %s\n", entry->offset, entry->text) >= 0;
-        if (!ok) {
-            fclose(f);
+        if (fprintf(f, entry->kind == NAME_KIND_SYMBOL ? "%08zx %s\n" : "%08zx ; %s\n",
+                    entry->offset, entry->text) < 0)
             return 0;
-        }
     }
-    int err = ferror(f);
-    if (fclose(f) != 0 || err)
-        return 0;
     return 1;
+}
+
+int names_save_file(const char *path) {
+    if (path)
+        return sidecar_replace(path, write_names, NULL);
+    char *owned = sidecar_path(".names");
+    int ok = 0;
+    if (!owned)
+        errno = EINVAL;
+    else if (sidecar_unsafe)
+        errno = EBADMSG;
+    else
+        ok = sidecar_replace(owned, write_names, NULL);
+    int error = errno;
+    free(owned);
+    errno = error;
+    return ok;
+}
+
+/* Report a change to the names, and save it when the file has a sidecar. */
+__attribute__((format(printf, 1, 2)))
+static void report_change(const char *format, ...) {
+    char message[128];
+    va_list args;
+    va_start(args, format);
+    vsnprintf(message, sizeof(message), format, args);
+    va_end(args);
+    char *path = sidecar_path(".names");
+    int saved = !path || names_save_file(NULL);
+    int error = errno;
+    free(path);
+    if (saved)
+        editor_set_status_message("%s", message);
+    else if (sidecar_unsafe)
+        editor_set_status_message("%s; not saved: names file has unreadable lines", message);
+    else
+        editor_set_status_message("%s; not saved: %s", message, strerror(error));
 }
 
 static int entry_matches_filter(const nameEntry *entry) {
@@ -569,7 +647,10 @@ static void handle_symbol_prompt_key(int key) {
         if (!global_cfg.names_input_length) {
             int had = names_delete_symbol(global_cfg.cur_byte);
             global_cfg.names_prompt = NAMES_PROMPT_NONE;
-            editor_set_status_message("%s", had ? "Symbol cleared" : "No symbol at offset");
+            if (had)
+                report_change("Symbol cleared");
+            else
+                editor_set_status_message("No symbol at offset");
             return;
         }
         if (!names_set_symbol(global_cfg.cur_byte, global_cfg.names_input)) {
@@ -577,7 +658,7 @@ static void handle_symbol_prompt_key(int key) {
             return;
         }
         global_cfg.names_prompt = NAMES_PROMPT_NONE;
-        editor_set_status_message("Symbol set at %zx", global_cfg.cur_byte);
+        report_change("Symbol set at %zx", global_cfg.cur_byte);
         return;
     }
     if (editor_prompt_key(global_cfg.names_input, &global_cfg.names_input_length,
@@ -597,7 +678,10 @@ static void handle_comment_prompt_key(int key) {
         if (!global_cfg.names_input_length) {
             int had = names_delete_comment(global_cfg.cur_byte);
             global_cfg.names_prompt = NAMES_PROMPT_NONE;
-            editor_set_status_message("%s", had ? "Comment cleared" : "No comment at offset");
+            if (had)
+                report_change("Comment cleared");
+            else
+                editor_set_status_message("No comment at offset");
             return;
         }
         if (!names_set_comment(global_cfg.cur_byte, global_cfg.names_input)) {
@@ -605,7 +689,7 @@ static void handle_comment_prompt_key(int key) {
             return;
         }
         global_cfg.names_prompt = NAMES_PROMPT_NONE;
-        editor_set_status_message("Comment set at %zx", global_cfg.cur_byte);
+        report_change("Comment set at %zx", global_cfg.cur_byte);
         return;
     }
     if (editor_prompt_key(global_cfg.names_input, &global_cfg.names_input_length,
@@ -647,9 +731,16 @@ static void handle_shift_prompt_key(int key) {
             editor_set_status_message("Invalid signed hex delta");
             return;
         }
+        /* names_shift_offsets clamps, which would merge names and save the result. */
+        if (entry_count &&
+            (delta < 0 ? entries[0].offset < (size_t)0 - (size_t)delta
+                       : entries[entry_count - 1].offset > SIZE_MAX - (size_t)delta)) {
+            editor_set_status_message("Shift would move names out of range");
+            return;
+        }
         names_shift_offsets(delta);
         global_cfg.names_prompt = NAMES_PROMPT_NONE;
-        editor_set_status_message("Shifted %zu entries", entry_count);
+        report_change("Shifted %zu entries", entry_count);
         return;
     }
     if (editor_prompt_key(global_cfg.names_input, &global_cfg.names_input_length,

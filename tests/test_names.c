@@ -173,6 +173,15 @@ static void test_shift_offsets_clamp_and_overflow_safety(void) {
     names_clear();
 }
 
+static void close_target(void) {
+    if (global_cfg.fp)
+        fclose(global_cfg.fp);
+    free(global_cfg.filename);
+    free(global_cfg.disassembler_buffer);
+    names_clear();
+    RESET_GLOBAL_CFG();
+}
+
 static void test_names_file_round_trip_and_nm_parsing(void) {
     char path[] = "/tmp/lhiew-names-XXXXXX";
     int fd = mkstemp(path);
@@ -211,7 +220,15 @@ static void test_names_file_round_trip_and_nm_parsing(void) {
     fputs("00004000 ; standalone comment\n", f);
     ASSERT_EQ(fclose(f), 0);
 
-    names_clear();
+    /* nm addresses need an open file; in a raw one they are offsets. */
+    char target[] = "/tmp/lhiew-names-raw-XXXXXX";
+    int raw = mkstemp(target);
+    ASSERT(raw >= 0);
+    ASSERT_EQ(ftruncate(raw, 0x5000), 0);
+    close(raw);
+    init_editor(24, 80);
+    ASSERT(open_file(target));
+    unlink(target);
     ASSERT(names_load_file(path));
     ASSERT_EQ(names_count(), 6u);
     ASSERT_STR_EQ(names_get_symbol(0x1149), "main");
@@ -222,6 +239,7 @@ static void test_names_file_round_trip_and_nm_parsing(void) {
     ASSERT_STR_EQ(names_get_comment(0x4000), "standalone comment");
 
     names_clear();
+    close_target();
     unlink(path);
 }
 
@@ -325,7 +343,12 @@ static void test_browser_wildcard_filtering_navigation_and_f6_shift(void) {
     ASSERT_EQ(global_cfg.names_browser, 0);
     ASSERT_EQ(global_cfg.cur_byte, 0x14u);
 
-    /* Re-opening file clears names table. */
+    /* The prompts saved every change, so the shifted names come back. */
+    ASSERT(open_file(path));
+    ASSERT_STR_EQ(names_get_symbol(0x08), "$init");
+    char sidecar[64];
+    snprintf(sidecar, sizeof(sidecar), "%s.names", path);
+    ASSERT_EQ(unlink(sidecar), 0);
     ASSERT(open_file(path));
     ASSERT_EQ(names_count(), 0u);
 
@@ -406,6 +429,119 @@ static void test_disassembler_rendering_with_names_and_comments(void) {
     unlink(path);
 }
 
+static char target_path[64], sidecar_path_buffer[80];
+
+/* Open a new file holding bytes, with text as its .names file. */
+static int open_with_names(const uint8_t *bytes, size_t size, const char *text) {
+    strcpy(target_path, "/tmp/lhiew-names-side-XXXXXX");
+    int fd = mkstemp(target_path);
+    if (fd < 0 || write(fd, bytes, size) != (ssize_t)size)
+        return 0;
+    close(fd);
+    snprintf(sidecar_path_buffer, sizeof(sidecar_path_buffer), "%s.names", target_path);
+    FILE *f = fopen(sidecar_path_buffer, "w");
+    if (!f || fputs(text, f) < 0 || fclose(f) != 0)
+        return 0;
+    RESET_GLOBAL_CFG();
+    init_editor(24, 80);
+    return open_file(target_path);
+}
+
+static void type_symbol(const char *name) {
+    names_open_symbol_prompt();
+    names_keypress(CTRL_KEY('u'));
+    while (*name)
+        names_keypress(*name++);
+    names_keypress('\r');
+}
+
+static int sidecar_holds(const char *text) {
+    char buffer[2048] = "";
+    FILE *f = fopen(sidecar_path_buffer, "r");
+    if (!f)
+        return 0;
+    size_t length = fread(buffer, 1, sizeof(buffer) - 1, f);
+    fclose(f);
+    return length == strlen(text) && !strcmp(buffer, text);
+}
+
+static void close_with_names(void) {
+    close_target();
+    unlink(target_path);
+    unlink(sidecar_path_buffer);
+}
+
+static void test_prompts_save_names_and_keep_other_lines(void) {
+    const uint8_t bytes[32] = {0};
+    ASSERT(open_with_names(bytes, sizeof(bytes),
+                           "# notes\n                 U printf\n4 old\n99 T outside\n"));
+    ASSERT_EQ(names_count(), 1u);
+    global_cfg.cur_byte = 2;
+    type_symbol("fresh");
+    ASSERT_STR_EQ(global_cfg.statusmsg, "Symbol set at 2");
+    ASSERT(sidecar_holds("# notes\n                 U printf\n99 T outside\n"
+                         "00000002 fresh\n00000004 old\n"));
+    type_symbol("");
+    ASSERT_STR_EQ(global_cfg.statusmsg, "Symbol cleared");
+    ASSERT(sidecar_holds("# notes\n                 U printf\n99 T outside\n00000004 old\n"));
+
+    /* Clamping at zero would merge names, so the prompt refuses it. */
+    names_browser_open();
+    names_keypress(F6_KEY);
+    names_keypress('-');
+    names_keypress('5');
+    names_keypress('\r');
+    ASSERT(strstr(global_cfg.statusmsg, "out of range") != NULL);
+    ASSERT_STR_EQ(names_get_symbol(4), "old");
+    close_with_names();
+}
+
+static void test_unreadable_names_file_is_not_overwritten(void) {
+    const uint8_t bytes[32] = {0};
+    char text[1600];
+    memset(text, 'x', sizeof(text));
+    memcpy(text, "4 ; ", 4);
+    text[sizeof(text) - 2] = '\n';
+    text[sizeof(text) - 1] = '\0';
+    ASSERT(open_with_names(bytes, sizeof(bytes), text));
+    ASSERT(strstr(global_cfg.statusmsg, "will not be updated") != NULL);
+    type_symbol("fresh");
+    ASSERT_STR_EQ(names_get_symbol(0), "fresh");
+    ASSERT(strstr(global_cfg.statusmsg, "not saved") != NULL);
+    ASSERT(sidecar_holds(text));
+    close_with_names();
+}
+
+static void put_field(uint8_t *p, uint64_t value, size_t width) {
+    for (size_t i = 0; i < width; ++i)
+        p[i] = (uint8_t)(value >> 8 * i);
+}
+
+static void test_nm_addresses_map_to_file_offsets(void) {
+    uint8_t elf[512] = {0};
+    memcpy(elf, "\x7f" "ELF\2\1\1", 7);
+    put_field(elf + 16, 2, 2);                  /* ET_EXEC */
+    put_field(elf + 18, 62, 2);
+    put_field(elf + 20, 1, 4);
+    put_field(elf + 24, 0x401000, 8);
+    put_field(elf + 32, 64, 8);
+    put_field(elf + 52, 64, 2);
+    put_field(elf + 54, 56, 2);
+    put_field(elf + 56, 1, 2);
+    put_field(elf + 64, 1, 4);                  /* PT_LOAD */
+    put_field(elf + 68, 5, 4);
+    put_field(elf + 72, 0x100, 8);
+    put_field(elf + 80, 0x401000, 8);
+    put_field(elf + 96, 0x40, 8);
+    put_field(elf + 104, 0x40, 8);
+    ASSERT(open_with_names(elf, sizeof(elf), "0000000000401010 T main\n120 local\n"
+                                             "0000000000900000 T nowhere\n"));
+    ASSERT_EQ(names_count(), 2u);
+    ASSERT_STR_EQ(names_get_symbol(0x110), "main");
+    ASSERT_STR_EQ(names_get_symbol(0x120), "local");
+    close_with_names();
+}
+
 int main(void) {
     printf("test_names:\n");
     RUN_TEST(test_set_get_update_delete_names_and_comments);
@@ -414,5 +550,8 @@ int main(void) {
     RUN_TEST(test_names_file_round_trip_and_nm_parsing);
     RUN_TEST(test_browser_wildcard_filtering_navigation_and_f6_shift);
     RUN_TEST(test_disassembler_rendering_with_names_and_comments);
+    RUN_TEST(test_prompts_save_names_and_keep_other_lines);
+    RUN_TEST(test_unreadable_names_file_is_not_overwritten);
+    RUN_TEST(test_nm_addresses_map_to_file_offsets);
     TEST_REPORT();
 }

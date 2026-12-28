@@ -1,6 +1,7 @@
 #pragma once
 
 #include "lhiew/append_buffer.h"
+#include "lhiew/types.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -51,9 +52,14 @@ int color_markers_next(void);
 int color_markers_prev(void);
 
 /* Load / save Hiew 8.32 .cmarkers binary file. When path is NULL, uses
-   "<global_cfg.filename>.cmarkers". Returns 1 on success, 0 on failure. */
+   "<global_cfg.filename>.cmarkers", and never overwrites one that did not load.
+   Returns 1 on success, 0 on failure. */
 int color_markers_load(const char *path);
 int color_markers_save(const char *path);
+
+/* Move markers with their bytes after a resize, dropping deleted ranges, and save the
+   sidecar if anything changed. Zero if it cannot be saved. */
+int color_markers_remap(const offsetSpan *spans, size_t count);
 
 /* Interactive actions bound to Alt-M and Shift-Alt-M in Hex/Disassembler views. */
 void color_markers_toggle_or_pick(void);

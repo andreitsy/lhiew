@@ -52,6 +52,10 @@ const char *names_get_comment(size_t offset);
    without signed/unsigned overflow and deduplicating colliding keys. */
 void names_shift_offsets(int64_t delta);
 
+/* Move names and comments with their bytes after a resize, dropping those on deleted
+   bytes, and save the sidecar if anything changed. Zero if it cannot be saved. */
+int names_remap(const offsetSpan *spans, size_t count);
+
 /* Parse a signed hexadecimal delta (optional leading +/-, optional 0x prefix).
    Returns 1 on success and writes *out, 0 on invalid or overflowing input. */
 int names_parse_signed_hex(const char *text, size_t length, int64_t *out);
@@ -59,8 +63,11 @@ int names_parse_signed_hex(const char *text, size_t length, int64_t *out);
 /* Load / save plain-text .names files:
    - "<hex_offset> <name>"
    - "<hex_offset> ; <comment>"
-   - nm-style "<hex_addr> <type> <name>"
-   When path is NULL, uses "<global_cfg.filename>.names".
+   - nm-style "<hex_addr> <type> <name>", with a virtual address
+   Load after format detection, which maps those addresses to offsets. Lines without
+   a usable name are kept and written back. When path is NULL, uses
+   "<global_cfg.filename>.names". The prompts save that file after each change, but
+   not over one that could not be read completely.
    Returns 1 on success, 0 on I/O error. */
 int names_load_file(const char *path);
 int names_save_file(const char *path);

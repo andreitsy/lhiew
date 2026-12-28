@@ -3,6 +3,7 @@
 #include "lhiew/editor.h"
 #include "lhiew/input.h"
 #include "lhiew/render.h"
+#include "lhiew/sidecar.h"
 #include "lhiew/terminal.h"
 
 #include <ctype.h>
@@ -60,16 +61,19 @@ static const keyNameEntry special_key_table[] = {
     {ALT_F3,       "Alt-F3"},
     {F4_KEY,       "F4"},
     {SHIFT_F4,     "Shift-F4"},
+    {ALT_F4,       "Alt-F4"},
     {F5_KEY,       "F5"},
     {SHIFT_F5,     "Shift-F5"},
     {CTRL_F5,      "Ctrl-F5"},
     {F6_KEY,       "F6"},
     {SHIFT_F6,     "Shift-F6"},
+    {CTRL_F6,      "Ctrl-F6"},
     {F7_KEY,       "F7"},
     {SHIFT_F7,     "Shift-F7"},
     {CTRL_F7,      "Ctrl-F7"},
     {F8_KEY,       "F8"},
     {F9_KEY,       "F9"},
+    {ALT_F9,       "Alt-F9"},
     {F10_KEY,      "F10"},
     {CTRL_F10,     "Ctrl-F10"},
     {F11_KEY,      "F11"},
@@ -680,6 +684,21 @@ static int read_text_line(FILE *fp, char *buf, size_t cap) {
     return 1;
 }
 
+static int write_macro(FILE *fp, const void *context) {
+    const editorMacro *m = context;
+    if (fprintf(fp, "[HiewMacro 1.0]\n") < 0 ||
+        (m->name[0] && fprintf(fp, "Name = %s\n", m->name) < 0) ||
+        fprintf(fp, "Delay = %u\nLoop = %d\nFailSr = %d\nKeys:\n", m->delay_ms,
+                m->loop_enabled ? 1 : 0, m->stop_on_fail_search ? 1 : 0) < 0)
+        return 0;
+    char key_buf[32];
+    for (size_t i = 0; i < m->count; ++i)
+        if (!macros_format_key(m->keys[i], key_buf, sizeof(key_buf)) ||
+            fprintf(fp, "%s\n", key_buf) < 0)
+            return 0;
+    return 1;
+}
+
 int macros_save_file(size_t slot, const char *path) {
     if (slot >= MACRO_COUNT || !path || !path[0]) {
         editor_set_status_message("Invalid macro save path");
@@ -690,36 +709,8 @@ int macros_save_file(size_t slot, const char *path) {
         editor_set_status_message("Macro%zu is empty", slot);
         return 0;
     }
-    FILE *fp = fopen(path, "w");
-    if (!fp) {
+    if (!sidecar_replace(path, write_macro, m)) {
         editor_set_status_message("Cannot save macro '%s': %s", path, strerror(errno));
-        return 0;
-    }
-
-    int ok = fprintf(fp, "[HiewMacro 1.0]\n") >= 0;
-    if (ok && m->name[0])
-        ok = fprintf(fp, "Name = %s\n", m->name) >= 0;
-    if (ok)
-        ok = fprintf(fp, "Delay = %u\n", m->delay_ms) >= 0;
-    if (ok)
-        ok = fprintf(fp, "Loop = %d\n", m->loop_enabled ? 1 : 0) >= 0;
-    if (ok)
-        ok = fprintf(fp, "FailSr = %d\n", m->stop_on_fail_search ? 1 : 0) >= 0;
-    if (ok)
-        ok = fprintf(fp, "Keys:\n") >= 0;
-
-    char key_buf[32];
-    for (size_t i = 0; ok && i < m->count; ++i) {
-        if (!macros_format_key(m->keys[i], key_buf, sizeof(key_buf)) ||
-            fprintf(fp, "%s\n", key_buf) < 0) {
-            ok = 0;
-        }
-    }
-
-    int err = ferror(fp);
-    if (fclose(fp) != 0 || err || !ok) {
-        editor_set_status_message("Cannot write macro '%s': %s", path,
-                                  errno ? strerror(errno) : "format error");
         return 0;
     }
     editor_set_status_message("Saved Macro%zu to %s (%zu key%s)",

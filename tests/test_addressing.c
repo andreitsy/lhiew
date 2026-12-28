@@ -526,6 +526,21 @@ static void test_dual_exe_mz_toggle_addressing(void) {
     free_disassembler_buffer();
 }
 
+static void test_rebase_replaces_the_pe_image_base(void) {
+    uint8_t pe[1024];
+    make_pe32(pe);
+    setup_bytes(pe, sizeof(pe));
+    ASSERT(addressing_rebase("10000000", 8));
+    uint64_t local = 0;
+    size_t offset = 0;
+    ASSERT(addressing_offset_to_local(0x210, &local));
+    ASSERT_EQ(local, UINT64_C(0x10001010));
+    ASSERT(addressing_local_to_offset(0x10001010, &offset));
+    ASSERT_EQ(offset, (size_t)0x210);
+    ASSERT(addressing_rebase("400000", 6));
+    ASSERT(!global_cfg.has_rebase);
+}
+
 int main(void) {
     printf("test_addressing:\n");
     RUN_TEST(test_elf_va_roundtrip_and_unmapped);
@@ -537,5 +552,6 @@ int main(void) {
     RUN_TEST(test_ne_segment_offset_and_current_segment_goto);
     RUN_TEST(test_le_and_lx_va_goto_large_object);
     RUN_TEST(test_dual_exe_mz_toggle_addressing);
+    RUN_TEST(test_rebase_replaces_the_pe_image_base);
     TEST_REPORT();
 }

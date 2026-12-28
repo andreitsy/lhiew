@@ -77,6 +77,7 @@ typedef struct offTblList {
 typedef struct insnMatch {
     size_t   offset;
     size_t   end_offset;
+    size_t   next_offset;    /* End of its first instruction; a repeat starts there. */
     uint64_t address;
     size_t   insn_count;
     char     text[256];

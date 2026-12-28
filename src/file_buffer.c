@@ -1,5 +1,6 @@
 #include "lhiew/types.h"
 #include "lhiew/file_buffer.h"
+#include "file_state.h"
 #include "lhiew/addressing.h"
 #include "lhiew/analysis.h"
 #include "lhiew/architecture.h"
@@ -222,6 +223,12 @@ byteSource file_source(void) {
     return (byteSource){.size = global_cfg.num_bytes, .read = file_read};
 }
 
+int file_is_open_file(const char *path) {
+    struct stat open_file_state, named;
+    return global_cfg.fp && fstat(fileno(global_cfg.fp), &open_file_state) == 0 &&
+           stat(path, &named) == 0 && file_same_inode(&open_file_state, &named);
+}
+
 int reload_file_in_editor(void) {
     size_t size;
     int is_block = 0;
@@ -280,10 +287,6 @@ int open_file(const char *filename) {
     bookmarks_clear_all();
     color_markers_clear();
     names_clear();
-    if (!is_block) {
-        color_markers_load(NULL);
-        names_load_file(NULL);
-    }
     addressing_reset_file_state();
     analysis_reset_file_state();
     file_refresh();
@@ -292,6 +295,9 @@ int open_file(const char *filename) {
     architecture_detect_file();
     architecture_report_archive();
     executable_fixups_refresh();
+    /* Names can use addresses, which need the detected format. */
+    color_markers_load(NULL);
+    names_load_file(NULL);
     return 1;
 }
 

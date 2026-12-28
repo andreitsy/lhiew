@@ -234,6 +234,31 @@ void draw_text_at(append_buffer *ab, size_t start, size_t length) {
     }
 }
 
+/* Column, before horizontal scrolling, where draw_text_at puts the byte at cursor in
+   a row that begins at start. */
+static size_t text_column(size_t start, size_t cursor) {
+    if (!global_cfg.text_utf8 && !global_cfg.text_wrap)
+        return cursor - start;
+    size_t tab_size = global_cfg.text_tab_size ? global_cfg.text_tab_size : TEXT_TAB_SIZE_DEFAULT;
+    size_t column = 0;
+    while (start < cursor) {
+        uint8_t bytes[4];
+        size_t available = global_cfg.num_bytes - start;
+        if (available > sizeof(bytes))
+            available = sizeof(bytes);
+        file_read(start, bytes, available);
+        uint32_t character = bytes[0];
+        size_t length = 1;
+        if (global_cfg.text_utf8)
+            xlat_decode_utf8(bytes, available, &character, &length);
+        if (length > cursor - start)
+            break;
+        column += global_cfg.text_wrap && character == '\t' ? tab_size - column % tab_size : 1;
+        start += length;
+    }
+    return column;
+}
+
 void draw_row_text(size_t y, append_buffer *ab) {
     size_t start = 0;
     size_t len = displayed_row_length(y, &start);
@@ -936,13 +961,15 @@ void editor_draw_screen(append_buffer *ab) {
         global_cfg.mode == TEXT_MODE &&
         global_cfg.screenrows && global_cfg.screencols) {
         size_t cursor_row = global_cfg.cy - global_cfg.rowoff;
-        size_t cursor_col = global_cfg.cx;
+        size_t cursor_col = text_column(global_cfg.cur_byte - global_cfg.cx, global_cfg.cur_byte);
         if (cursor_row >= global_cfg.screenrows)
             cursor_row = global_cfg.screenrows - 1;
-        if (cursor_col >= global_cfg.screencols)
-            cursor_col = global_cfg.screencols - 1;
-        append_position(ab, cursor_row + 1, cursor_col + 1);
-        append_to_buffer(ab, "\x1b[?25h", 6);
+        /* Leave the cursor hidden while its column is scrolled out of view. */
+        if (cursor_col >= global_cfg.text_col_offset &&
+            cursor_col - global_cfg.text_col_offset < global_cfg.screencols) {
+            append_position(ab, cursor_row + 1, cursor_col - global_cfg.text_col_offset + 1);
+            append_to_buffer(ab, "\x1b[?25h", 6);
+        }
     } else {
         append_position(ab, 1, 1);
     }

@@ -1,5 +1,6 @@
 #include "lhiew/types.h"
 #include "lhiew/bookmarks.h"
+#include "lhiew/addressing.h"
 #include "lhiew/editor.h"
 #include "lhiew/render.h"
 
@@ -129,4 +130,14 @@ void bookmarks_format(char *out, size_t capacity) {
             out[i] = (char)('1' + i);
     }
     out[len] = '\0';
+}
+
+void bookmarks_remap(const offsetSpan *spans, size_t count) {
+    for (size_t mode = 0; mode < BOOKMARK_MODE_COUNT; ++mode) {
+        for (size_t slot = 0; slot < BOOKMARK_COUNT; ++slot) {
+            editorBookmark *mark = &global_cfg.bookmarks[mode].slots[slot];
+            if (mark->valid && !addressing_remap(spans, count, &mark->cur_byte))
+                *mark = (editorBookmark){0};
+        }
+    }
 }

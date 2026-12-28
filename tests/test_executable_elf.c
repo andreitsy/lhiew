@@ -730,12 +730,12 @@ static void test_hybrid_pe_arm64ec_and_arm64x_headers(void) {
     ASSERT_EQ(ax->offset, (size_t)0x808);
     ASSERT_EQ(ax->length, (size_t)20);
 
-    /* Malformed DVRT section index fails cleanly and disables all edits. */
+    /* A malformed DVRT section index is a problem of the headers tab only. */
     put16(pe + 0x400 + 0xe4, 99, 0);
     executable_parse(memory_source(pe, sizeof(pe)), &info);
-    ASSERT_EQ(info.status, EXE_MALFORMED);
-    for (size_t i = 0; i < info.count; ++i)
-        ASSERT(!info.rows[i].editable);
+    ASSERT_EQ(info.status, EXE_OK);
+    ASSERT_EQ(info.problems[EXE_HEADER].status, EXE_MALFORMED);
+    ASSERT(strstr(info.problems[EXE_HEADER].message, "DVRT") != NULL);
     executable_free(&info);
 }
 

@@ -299,6 +299,24 @@ int architecture_address_to_offset(uint64_t address, size_t *offset) {
     return 1;
 }
 
+int architecture_is_object_file(void) {
+    const binaryInfo *info = architecture_binary_info();
+    return info && info->format == BINARY_FORMAT_ELF && !info->table_count;
+}
+
+int architecture_address_to_offset_near(uint64_t address, size_t from, size_t *offset) {
+    binaryRegion region;
+    if (offset && architecture_region(from, &region)) {
+        if (address >= region.address && address - region.address < region.size) {
+            *offset = region.offset + (size_t)(address - region.address);
+            return 1;
+        }
+        if (architecture_is_object_file())
+            return 0;
+    }
+    return architecture_address_to_offset(address, offset);
+}
+
 size_t architecture_alignment(void) {
     switch (global_cfg.architecture) {
         case ARCH_ARM: case ARCH_AARCH64: case ARCH_MIPS32: case ARCH_MIPS64:

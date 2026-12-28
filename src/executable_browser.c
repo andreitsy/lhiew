@@ -80,6 +80,16 @@ static const char *tab_title(executableTab tab) {
     return "Imports";
 }
 
+const executableProblem *executable_tab_problem(const executableInfo *info, executableTab tab) {
+    static const executableRowKind kinds[] = {
+        [EXE_TAB_HEADERS] = EXE_HEADER, [EXE_TAB_IMPORTS] = EXE_IMPORT,
+        [EXE_TAB_EXPORTS] = EXE_EXPORT, [EXE_TAB_RESOURCES] = EXE_RESOURCE,
+        [EXE_TAB_EXCEPTIONS] = EXE_EXCEPTION,
+    };
+    const executableProblem *problem = &info->problems[kinds[tab]];
+    return problem->status == EXE_OK ? NULL : problem;
+}
+
 static const char *tab_empty_message(executableTab tab) {
     switch (tab) {
         case EXE_TAB_HEADERS:    return "No header records";
@@ -592,6 +602,8 @@ void executable_browser_draw(append_buffer *ab) {
     size_t visible_rows = global_cfg.screenrows > 1 ? global_cfg.screenrows - 1 : 1;
     size_t first = global_cfg.executable_choice / visible_rows * visible_rows;
     size_t position = 0, index = 0;
+    const executableProblem *problem = executable_tab_problem(&browser, tab);
+    const char *incomplete = browser.status == EXE_OK && !problem ? "" : " [incomplete]";
     for (size_t y = 0; y < global_cfg.screenrows; ++y) {
         append_to_buffer(ab, "\x1b[K", 3);
         char line[512] = "";
@@ -601,20 +613,18 @@ void executable_browser_draw(append_buffer *ab) {
                 snprintf(line, sizeof(line), "%s %s %zu/%zu (matched %zu/%zu: %s)%s",
                          browser.format, tab_title(tab),
                          count ? global_cfg.executable_choice + 1 : 0, count,
-                         count, total, global_cfg.executable_filter,
-                         browser.status == EXE_OK ? "" : " [incomplete]");
+                         count, total, global_cfg.executable_filter, incomplete);
             } else {
                 snprintf(line, sizeof(line), "%s %s %zu/%zu%s", browser.format,
                          tab_title(tab),
-                         count ? global_cfg.executable_choice + 1 : 0, count,
-                         browser.status == EXE_OK ? "" : " [incomplete]");
+                         count ? global_cfg.executable_choice + 1 : 0, count, incomplete);
             }
         } else if (!count && y == 1) {
             if (global_cfg.executable_filter_length && total) {
                 snprintf(line, sizeof(line), "No matching records (Esc clears filter)");
             } else {
-                snprintf(line, sizeof(line), "%s", browser.status == EXE_OK
-                         ? tab_empty_message(tab) : browser.message);
+                snprintf(line, sizeof(line), "%s", browser.status != EXE_OK ? browser.message
+                         : problem ? problem->message : tab_empty_message(tab));
             }
         } else {
             while (!row && index < browser.count) {
@@ -640,6 +650,8 @@ const char *executable_browser_message(void) {
     if (global_cfg.executable_prompt == 3) return "Enter apply | ^U clear | Esc cancel";
     if (global_cfg.executable_prompt == 5) return "Enter extract | ^U clear | Esc cancel";
     if (global_cfg.executable_prompt) return "Enter stage | ^U clear | Esc cancel";
+    const executableProblem *problem = executable_tab_problem(&browser, current_tab());
+    if (browser.status == EXE_OK && problem) return problem->message;
     if (browser.message[0]) return browser.message;
     const executableRow *row = selected();
     if (row && row->is_slice)
