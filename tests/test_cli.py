@@ -21,7 +21,7 @@ import tempfile
 import unittest
 import zipfile
 
-from import_fixtures import all_fixtures, pe_fixture
+from import_fixtures import all_fixtures, nlm_fixture, pe_fixture
 from test_terminal_resize import Viewer
 
 
@@ -2286,7 +2286,8 @@ class OperandNameTests(CliTestCase):
         path = self.file(elf)
         for base in ((), ("--base", "0x10000000")):
             with self.subTest(base=base):
-                self.assertEqual(self.names(elf, *base), ["slot"])
+                row = self.json("disasm", path, "--offset", hex(CODE), "--count", 1, *base)["rows"][0]
+                self.assertEqual((row["pointer_name"], row["target_name"]), ("slot", "f"))
                 self.assertEqual(self.references(elf, CODE + 0x1c, *base), [("0x100", "CALL")])
                 self.assertEqual(self.references(elf, CODE + 0x10, *base), [("0x11c", "PTR")])
                 row = self.json("offtbl", path, "--offset", "0x11c", "--count", 1, *base)["rows"][0]
@@ -2309,6 +2310,112 @@ class OperandNameTests(CliTestCase):
         found = self.json("imports", self.file(elf), status=2)
         self.assertEqual(found["status"], "limit")
         self.assertIn("symbol inspection limit", found["message"])
+
+    def test_disasm_indirect_branches(self):
+        # ELF64:
+        #   0x401000 (off 0x100): call [rip+0x7a] -> slot 0x401080 (unnamed) -> 0x401040 (target_fn)
+        #   0x401006 (off 0x106): call [rip+0x7c] -> slot 0x401088 (slot_var) -> 0x401040 (target_fn)
+        #   0x40100c (off 0x10c): call [rip+0x7e] -> slot 0x401090 (NULL -> no indirect target)
+        code = bytearray(0xa0)
+        code[0x00:0x06] = b"\xff\x15\x7a\x00\x00\x00"
+        code[0x06:0x0c] = b"\xff\x15\x7c\x00\x00\x00"
+        code[0x0c:0x12] = b"\xff\x15\x7e\x00\x00\x00"
+        code[0x40] = 0xc3
+        struct.pack_into("<QQQ", code, 0x80, 0x401040, 0x401040, 0)
+        elf = symbol_elf(62, code, [
+            ("target_fn", GLOBAL | FUNC, 0x401040),
+            ("slot_var", GLOBAL | 1, 0x401088),
+        ])
+        path = self.file(elf, "indirect.elf")
+
+        lines = self.lines("disasm", path, "--count", "3")
+        self.assertIn("-> 0x401040 <target_fn>", lines[0])
+        self.assertIn("<slot_var> -> 0x401040 <target_fn>", lines[1])
+        self.assertNotIn("->", lines[2])
+
+        rows = self.json("disasm", path, "--count", "3")["rows"]
+        self.assertEqual(rows[0]["target_address"], "0x401040")
+        self.assertEqual(rows[0]["target_offset"], hex(CODE + 0x40))
+        self.assertEqual(rows[0]["target_name"], "target_fn")
+        self.assertNotIn("pointer_name", rows[0])
+        self.assertEqual(rows[1]["target_address"], "0x401040")
+        self.assertEqual(rows[1]["target_offset"], hex(CODE + 0x40))
+        self.assertEqual(rows[1]["target_name"], "target_fn")
+        self.assertEqual(rows[1]["pointer_name"], "slot_var")
+        self.assertNotIn("target_address", rows[2])
+        self.assertNotIn("target_offset", rows[2])
+        self.assertNotIn("target_name", rows[2])
+        self.assertNotIn("pointer_name", rows[2])
+
+        # Interactive viewer: jump key '1' follows the indirect call and '0' returns.
+        with Viewer(self.binary, path, 110, 24) as viewer:
+            viewer.expect_mode("text", 0, len(elf))
+            viewer.press(b"mm")
+            viewer.expect(lambda f: any("-> 0x401040 <target_fn> [1]" in line for line in f.lines),
+                          "indirect branch labeled with jump key [1]")
+            viewer.press(b"1")
+            viewer.expect(lambda f: "Jumped [1] to 140" in f.lines[-1],
+                          "jump key [1] followed indirect branch to 0x140")
+            viewer.press(b"0")
+            viewer.expect(lambda f: "Returned to 100" in f.lines[-1],
+                          "0 returned to indirect caller at 0x100")
+            viewer.quit()
+
+
+    def test_pointers_that_are_not_final_have_no_target(self):
+        call = b"\xff\x15"
+        nlm = bytearray(nlm_fixture().data)
+        nlm[256:262] = call + struct.pack("<I", 0x110)
+        struct.pack_into("<I", nlm, 0x110, 0x118)
+        struct.pack_into("<I", nlm, 110, 0)               # The entry point, at the call.
+        coff = bytearray(0x40000)
+        struct.pack_into("<HHIIIHH", coff, 0, 0x14c, 3, 0x200, 0x30000, 2, 0, 0)
+        coff[0x100:0x10c] = call + bytes(4) + call + struct.pack("<I", 4)
+        for name, data, count in (("module.nlm", nlm, 1), ("object.obj", coff, 2)):
+            with self.subTest(name=name):
+                rows = self.json("disasm", self.file(data, name), "--offset", "0x100",
+                                 "--count", count)["rows"]
+                self.assertEqual([row["bytes"][:4] for row in rows], ["ff15"] * count)
+                self.assertFalse([row for row in rows if "target_address" in row])
+        # The same calls in a file that is no object file, except through address zero.
+        struct.pack_into("<H", coff, 18, 2)
+        rows = self.json("disasm", self.file(coff), "--offset", "0x100", "--count", 2)["rows"]
+        self.assertEqual([row.get("target_address") for row in rows], [None, "0x200"])
+
+    def test_object_file_placeholders_refer_to_nothing(self):
+        # call *pointer(%rip); mov local(%rip), %rax; mov pointer(%rip), %rax; ret
+        code = bytearray(0x28)
+        code[0:6] = b"\xff\x15" + bytes(4)
+        code[6:13] = b"\x48\x8b\x05" + struct.pack("<i", 0x20 - 13)
+        code[13:21] = b"\x48\x8b\x05" + bytes(4) + b"\xc3"
+        relocations = [(2, 1, 9, -4), (16, 1, 9, -4)]             # R_X86_64_GOTPCREL
+        elf = symbol_elf(62, code, [("pointer", GLOBAL, 0)], relocations)
+        self.assertEqual(self.names(elf), ["pointer"])
+        self.assertEqual(self.references(elf, CODE + 6), [])
+        self.assertEqual(self.references(elf, CODE + 20), [])
+        # The assembler knows how far a place in the same section is.
+        self.assertEqual(self.references(elf, CODE + 0x20), [(hex(CODE + 6), "PTR")])
+
+        coff = bytearray(0x200)
+        struct.pack_into("<HHIIIHH", coff, 0, 0x8664, 1, 0, 0, 0, 0, 0)
+        coff[0x100:0x106] = b"\xff\x15" + bytes(4)
+        arch = ("--arch", "x86-64")
+        self.assertEqual(self.references(coff, 0x106, *arch), [])
+        coff[0] = 0                                             # No object file any more.
+        self.assertEqual(self.references(coff, 0x106, *arch), [("0x100", "CALL")])
+
+    def test_references_through_gs(self):
+        # mov %gs:0x78(%rip), %rax and call *%gs:0x69(%rip), as for Linux per-CPU data.
+        code = bytearray(0x90)
+        code[0:8] = bytes.fromhex("65488b05") + struct.pack("<i", 0x78)
+        code[0x10:0x17] = bytes.fromhex("65ff15") + struct.pack("<i", 0x80 - 0x17)
+        struct.pack_into("<Q", code, 0x80, 0x401040)
+        path = self.file(symbol_elf(62, code, [("percpu", GLOBAL | 1, 0x401080)]), "gs.elf")
+        rows = self.json("xrefs", path, "--offset", hex(CODE + 0x80))["rows"]
+        self.assertEqual([row["offset"] for row in rows], [hex(CODE), hex(CODE + 0x10)])
+        row = self.json("disasm", path, "--offset", hex(CODE + 0x10), "--count", 1)["rows"][0]
+        self.assertNotIn("target_address", row)
+        self.assertEqual(row["target_name"], "percpu")
 
 
 def main():

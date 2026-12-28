@@ -145,6 +145,7 @@ static int detect_elf(byteSource *file, binaryInfo *info) {
     if (size < header || read_u32(data + 20, be) != 1 ||
         read_u16(data + (wide ? 52 : 40), be) < header ||
         read_u16(data + (wide ? 52 : 40), be) > size) return 0;
+    info->is_object = read_u16(data + 16, be) == 1;
     uint64_t entry = wide ? read_u64(data + 24, be) : read_u32(data + 24, be);
     uint64_t phoff = wide ? read_u64(data + 32, be) : read_u32(data + 28, be);
     uint64_t shoff = wide ? read_u64(data + 40, be) : read_u32(data + 32, be);
@@ -899,6 +900,7 @@ static int detect_macho_at(byteSource *file, size_t base_offset, size_t slice_si
         !source_read(file, base_offset, data, header)) return 0;
     info->container_big_endian = be;
     info->container_64 = wide;
+    info->is_object = read_u32(data + 12, be) == 1;
     info->table_offset = base_offset + header;
     info->table_count = read_u32(data + 16, be);
     info->data_size = read_u32(data + 20, be);
@@ -1165,6 +1167,21 @@ static int detect_nlm(byteSource *file, binaryInfo *info) {
     return 1;
 }
 
+/* An x86 COFF object file. It has no signature, so check every header field that is bounded.
+   It stays a raw file, whose pointers are placeholders. */
+static int is_coff_object(byteSource *file) {
+    uint8_t header[20];
+    if (!read_head(file, 0, header, sizeof(header)) || file->size < sizeof(header))
+        return 0;
+    unsigned machine = read_u16(header, 0), sections = read_u16(header + 2, 0);
+    uint32_t symbols = read_u32(header + 8, 0), symbol_count = read_u32(header + 12, 0);
+    return (machine == 0x14c || machine == 0x8664) && sections &&
+           !read_u16(header + 16, 0) &&             /* An image has an optional header, */
+           !(read_u16(header + 18, 0) & 2) &&       /* and says that it can run. */
+           table_span(file->size, sizeof(header), sections, 40, 40) &&
+           (!symbol_count || table_span(file->size, symbols, symbol_count, 18, 18));
+}
+
 void binary_detect_with_options(byteSource *file, int prefer_mz, binaryInfo *info) {
     if (!info) return;
     memset(info, 0, sizeof(*info));
@@ -1190,6 +1207,8 @@ void binary_detect_with_options(byteSource *file, int prefer_mz, binaryInfo *inf
         else if (magic == 0xcafebabe || magic == 0xcafebabf || magic == 0xbebafeca || magic == 0xbfbafeca)
             valid = detect_fat(file, info, magic);
     }
+    if (valid && info->format == BINARY_FORMAT_RAW)
+        info->is_object = is_coff_object(file);
     if (!valid) {
         info->status = BINARY_MALFORMED;
         info->architecture.id = ARCH_UNKNOWN;

@@ -529,7 +529,7 @@ int analysis_find_xrefs(uint64_t target_addr, size_t target_offset,
 
         for (size_t i = 0; i < exec_count; ++i) {
             sctx.region_end = exec_regions[i].offset + exec_regions[i].size;
-            disassemble_from(exec_regions[i].offset, xref_visit_row, &sctx);
+            disassemble_scan(exec_regions[i].offset, xref_visit_row, &sctx);
             if (sctx.oom) {
                 ok = 0;
                 break;
@@ -1088,7 +1088,7 @@ int analysis_search_instructions(size_t from, const char *pattern,
         sctx.ring_count = 0;
         sctx.ring_next = 0;
         sctx.region_end = r_end;
-        disassemble_from(start, insn_search_visit, &sctx);
+        disassemble_scan(start, insn_search_visit, &sctx);
         if (sctx.oom || out->aborted || out->truncated)
             break;
     }
@@ -1315,7 +1315,7 @@ static size_t instruction_end(size_t offset) {
     size_t end = global_cfg.num_bytes;
     int nops = global_cfg.pack_nops, int3 = global_cfg.pack_int3;
     global_cfg.pack_nops = global_cfg.pack_int3 = 0;
-    disassemble_from(offset, store_row_end, &end);
+    disassemble_scan(offset, store_row_end, &end);
     global_cfg.pack_nops = nops;
     global_cfg.pack_int3 = int3;
     return end;

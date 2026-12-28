@@ -104,9 +104,10 @@ typedef struct disassemblerRow {
     uint64_t address;            /* Runtime address where mapped, else the offset. */
     int      has_branch_target;
     int      has_branch_addr;    /* Nonzero if direct branch target address was decoded. */
-    int      branch_is_call;     /* Nonzero if direct branch is a call instruction. */
-    size_t   branch_target;      /* File offset of direct branch target. */
-    uint64_t branch_target_addr; /* Target runtime/local address of direct branch. */
+    int      branch_is_indirect; /* Nonzero if target came from dereferencing a pointer slot. */
+    int      branch_is_call;     /* Nonzero if branch is a call instruction. */
+    size_t   branch_target;      /* File offset of direct or indirect branch target. */
+    uint64_t branch_target_addr; /* Target runtime/local address of direct or indirect branch. */
     int      has_mem_target;     /* Nonzero for a RIP/EIP-relative or absolute memory operand. */
     int      mem_is_call;        /* Nonzero if memory-relative operand belongs to call. */
     int      mem_is_jump;        /* Nonzero if memory-relative operand belongs to jump. */
