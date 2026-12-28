@@ -59,7 +59,6 @@ the user's side. For what LHiew already does, see [README.md](README.md),
 
 - [ ] **Virtual-address display.** Let `Alt-F1` switch the gutter between file offsets and
   `addressing_offset_to_local`. AGENTS.md now says that the gutter stays a file offset.
-- [ ] **Jump labels.** Read `JumpTable` from the INI file instead of using fixed labels.
 
 ## Executables
 

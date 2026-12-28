@@ -39,6 +39,9 @@
 #define TEXT_MODE_STR      "Text Mode"
 #define HEX_MODE_STR       "Hex Mode"
 
+/* Every digit and capital letter once. */
+#define JUMP_TABLE_MAX     36
+
 typedef enum editorMode {
     TEXT_MODE = 0,
     HEX_MODE,
@@ -259,6 +262,7 @@ typedef struct editorConfig {
     size_t            last_break_offset;
     int               has_last_break;
     int               intel_syntax;
+    char              jump_table[JUMP_TABLE_MAX + 1];   /* Empty for the default. */
     int               pack_nops;
     int               pack_int3;
     int               save_edit_undo;

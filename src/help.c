@@ -149,6 +149,7 @@ static const char *const BUILTIN_HELP_PARTS[] = {
     "  /              Force instruction resynchronization at cursor\n"
     "  1-9 / A-Z (!N) Follow one-touch direct branch target [1]..[Z]\n"
     "  0 / Backspace  Return from branch jump (64-entry stack)\n"
+    "                 JumpTable in lhiew.ini sets these keys\n"
     "  Ctrl-G / G     Follow 32/64-bit pointer under cursor\n"
     "  F6 / Ctrl-F6   Find cross-references (Refer) / jump to next xref\n"
     "  A / F3+Tab     Inline x86-16/32/64 & AVX assembler (F4 picks variant)\n"

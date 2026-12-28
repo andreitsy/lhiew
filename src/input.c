@@ -976,6 +976,9 @@ static void dispatch_key_internal(int c, int from_macro) {
         color_picker_keypress(c);
         return;
     }
+    /* A label on screen comes before the other meaning of its letter. */
+    if (global_cfg.mode == DISASSEMBLER_MODE && disassembler_jump_key(c))
+        return;
     switch (c) {
         case F8_KEY:
         case 'b':
@@ -1088,10 +1091,7 @@ static void dispatch_key_internal(int c, int from_macro) {
             analysis_go_cursor();
             break;
         case 'G':
-            if (global_cfg.mode == HEX_MODE)
-                analysis_go_cursor();
-            else if (global_cfg.mode == DISASSEMBLER_MODE &&
-                     !disassembler_jump_follow('G'))
+            if (global_cfg.mode == HEX_MODE || global_cfg.mode == DISASSEMBLER_MODE)
                 analysis_go_cursor();
             break;
         case 127:
@@ -1128,10 +1128,6 @@ static void dispatch_key_internal(int c, int from_macro) {
         case '/':
             if (global_cfg.mode == DISASSEMBLER_MODE)
                 disassembler_force_resync(global_cfg.cur_byte);
-            break;
-        case '0':
-            if (global_cfg.mode == DISASSEMBLER_MODE)
-                disassembler_jump_back();
             break;
         case 'n':
             search_repeat(0);
@@ -1256,13 +1252,9 @@ static void dispatch_key_internal(int c, int from_macro) {
         case 'j':
             editor_move_cursor(c);
             break;
-        default:
-            if (global_cfg.mode == DISASSEMBLER_MODE &&
-                ((c >= '1' && c <= '9') ||
-                 (c >= 'A' && c <= 'Z' && c != 'N'))) {
-                if (!disassembler_jump_follow((char)c) && c == 'A')
-                    assembler_open_prompt();
-            }
+        case 'A':
+            if (global_cfg.mode == DISASSEMBLER_MODE)
+                assembler_open_prompt();
             break;
     }
 }

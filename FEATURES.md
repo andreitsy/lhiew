@@ -37,7 +37,6 @@ Marking, coloring, writing, reading, filling, copying, moving and deleting block
 
 ## Code view
 
-- **Jump labels** — LHiew labels direct branches on x86, ARM, Thumb, AArch64 and RISC-V, and x86 indirect branches through a mapped pointer slot (`call [addr]`, `jmp [addr]`), with fixed keys skipping `N`; Hiew reads the keys from `JumpTable`.
 - **Virtual-address display** — `Alt-F1` switches the offsets on screen between file and virtual addresses. LHiew's gutter and cursor stay on file offsets, also after `Ctrl-F5`; the calculator shows the cursor's address, and `lhiew disasm --json` shows each instruction's.
 
 ## Executables

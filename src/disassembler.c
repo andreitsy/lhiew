@@ -784,6 +784,39 @@ void disassembler_force_resync(size_t offset) {
     editor_set_status_message("Resynced at %zx", offset);
 }
 
+/* Without N, which repeats a search. */
+static const char default_jump_table[] = "0123456789ABCDEFGHIJKLMOPQRSTUVWXYZ";
+
+static const char *jump_table(void) {
+    return global_cfg.jump_table[0] ? global_cfg.jump_table : default_jump_table;
+}
+
+int disassembler_set_jump_table(const char *keys) {
+    char table[JUMP_TABLE_MAX + 1] = {0};
+    size_t length = keys ? strlen(keys) : 0;
+    if (!length || length > JUMP_TABLE_MAX)
+        return 0;
+    for (size_t i = 0; i < length; ++i) {
+        char key = keys[i];
+        if (key >= 'a' && key <= 'z')
+            key = (char)(key - 'a' + 'A');
+        if (!((key >= '0' && key <= '9') || (key >= 'A' && key <= 'Z')) || strchr(table, key))
+            return 0;
+        table[i] = key;
+    }
+    memcpy(global_cfg.jump_table, table, sizeof(table));
+    disassembler_clear_cache();
+    return 1;
+}
+
+int disassembler_jump_key(int key) {
+    if (key == jump_table()[0]) {
+        disassembler_jump_back();
+        return 1;
+    }
+    return key > 0 && key < 127 && disassembler_jump_follow((char)key);
+}
+
 int disassembler_jump_follow(char key) {
     if (!global_cfg.disassembler_buffer || !key)
         return 0;
@@ -800,8 +833,8 @@ int disassembler_jump_follow(char key) {
             global_cfg.disasm_sync_active = 0;
             global_cfg.cur_byte = row->branch_target;
             switch_mode();
-            editor_set_status_message("Jumped [%c] to %zx (0/BkSp returns)",
-                                      key, row->branch_target);
+            editor_set_status_message("Jumped [%c] to %zx (%c/BkSp returns)",
+                                      key, row->branch_target, jump_table()[0]);
             return 1;
         }
     }
@@ -944,14 +977,12 @@ int disassemble_block(size_t cur_byte) {
         decode_row(&decoder, &read_offset, anchor, &global_cfg.disassembler_buffer[output_row++]);
     decoder_free(&decoder);
 
-    /* Assign one-touch jump keys ('1'..'9', 'A'..'Z' excluding 'N') to visible branches. */
-    static const char jump_keys[] = "123456789ABCDEFGHIJKLMOPQRSTUVWXYZ";
-    size_t next_key = 0;
+    /* Assign one-touch jump keys to visible branches. */
+    const char *next_key = jump_table() + 1;
     for (size_t i = 0; i < global_cfg.screenrows; ++i) {
         disassemblerRow *row = &global_cfg.disassembler_buffer[i];
-        if (row->start_byte < row->end_byte && row->has_branch_target &&
-            next_key < sizeof(jump_keys) - 1)
-            row->jump_key = jump_keys[next_key++];
+        if (row->start_byte < row->end_byte && row->has_branch_target && *next_key)
+            row->jump_key = *next_key++;
         else
             row->jump_key = '\0';
     }

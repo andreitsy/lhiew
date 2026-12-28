@@ -43,6 +43,7 @@ The built-in tables are 0 As Is, 1 Latin-1, 2 CP437, 3 CP866, 4 Windows-1251, 5 
 | `StartMode` | `Text`, `Hex`, `Code` | View to open a file in |
 | `DefaultCodesize` | 16, 32, 64 | x86 mode for files without a known header |
 | `IntelSyntax` | `On`, `Off` | Intel instead of AT&T syntax |
+| `JumpTable` | up to 36 digits and letters | Keys in the assembly view: the first returns from a jump, the others label the branches on screen, in this order. `"0123456789ABCDEFGHIJKLMOPQRSTUVWXYZ"` by default |
 | `PackNops`, `PackInt3` | `On`, `Off` | Show a run of `nop` or `int3` as one row |
 | `MinStringLength` | 4 or more | Shortest string that `Alt-F6` lists |
 | `SaveEditUndo` | `On`, `Off` | Keep the undo history after a save |
@@ -52,3 +53,7 @@ The built-in tables are 0 As Is, 1 Latin-1, 2 CP437, 3 CP866, 4 Windows-1251, 5 
 
 `XlatFile` and `HelpFile` are relative to the folder of the INI file. If one does not
 load, the message line says so and the built-in version stays.
+
+Labels are capital letters, also if `JumpTable` has small ones. A label on screen comes
+before the other meaning of its key: Hiew's own table has `N`, which searches backward in
+LHiew, so the default leaves it out.
