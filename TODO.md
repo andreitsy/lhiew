@@ -50,8 +50,6 @@ the user's side. For what LHiew already does, see [README.md](README.md),
 - [ ] **Data step.** `Alt-F9` switches instruction search and cross-references between
   steps of one instruction and one byte. The key is decoded but does nothing.
 - [ ] **Direction toggle.** `Alt-F7` flips `search_backward` in the dialog.
-- [ ] **Strings dialog.** Change the minimum length with `+` and `-`, save the list, and
-  find references to a string from the assembly view.
 - [ ] **Search history.** Remember earlier patterns, as the goto prompt does, and save them
   in the session file.
 

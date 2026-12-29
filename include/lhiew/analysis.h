@@ -139,6 +139,7 @@ void analysis_reset_file_state(void);
 
 /* Interactive F6 / Ctrl-F6 Refer browser and F7-F7 instruction search hooks. */
 void analysis_refer_open(void);
+void analysis_refer_open_at(size_t target_offset);
 void analysis_refer_close(void);
 int  analysis_refer_next(void);
 void analysis_refer_keypress(int key);

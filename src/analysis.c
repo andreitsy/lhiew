@@ -1109,7 +1109,7 @@ int analysis_search_instructions(size_t from, const char *pattern,
 
 /* --- Interactive F6 / Ctrl-F6 Refer browser --- */
 
-void analysis_refer_open(void) {
+void analysis_refer_open_at(size_t target_offset) {
     register_cleanup();
     analysis_xref_list_free(&refer_list);
     refer_next_index = 0;
@@ -1121,8 +1121,8 @@ void analysis_refer_open(void) {
         return;
     }
 
-    refer_target_offset = global_cfg.cur_byte < global_cfg.num_bytes
-        ? global_cfg.cur_byte : global_cfg.num_bytes - 1;
+    refer_target_offset = target_offset < global_cfg.num_bytes
+        ? target_offset : global_cfg.num_bytes - 1;
     refer_target_addr = (uint64_t)refer_target_offset;
     (void)addressing_offset_to_local(refer_target_offset, &refer_target_addr);
 
@@ -1141,6 +1141,16 @@ void analysis_refer_open(void) {
             return;
     }
     global_cfg.refer_browser = 1;
+}
+
+void analysis_refer_open(void) {
+    if (!global_cfg.fp || !global_cfg.num_bytes) {
+        analysis_refer_open_at(0);
+        return;
+    }
+    size_t target = global_cfg.cur_byte < global_cfg.num_bytes
+        ? global_cfg.cur_byte : global_cfg.num_bytes - 1;
+    analysis_refer_open_at(target);
 }
 
 void analysis_refer_close(void) {
