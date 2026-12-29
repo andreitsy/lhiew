@@ -521,6 +521,68 @@ static const char *status_container_badge(void) {
     }
 }
 
+static void next_utf8_glyph(const char *text, size_t len, size_t pos,
+                            size_t *step_bytes, size_t *cols, int *raw_utf8) {
+    uint8_t byte = (uint8_t)text[pos];
+    if (byte < 0x80) {
+        *step_bytes = 1;
+        *cols = 1;
+        *raw_utf8 = 0;
+        return;
+    }
+    uint32_t cp = 0;
+    size_t seq_len = 0;
+    if (xlat_decode_utf8((const uint8_t *)text + pos, len - pos, &cp, &seq_len)) {
+        size_t w = text_character_columns(cp);
+        if (w > 0) {
+            *step_bytes = seq_len;
+            *cols = w;
+            *raw_utf8 = 1;
+            return;
+        }
+    }
+    *step_bytes = seq_len ? seq_len : 1;
+    *cols = 1;
+    *raw_utf8 = 0;
+}
+
+static size_t append_utf8_clipped(append_buffer *ab, const char *text,
+                                  size_t len, size_t max_cols) {
+    if (!max_cols)
+        return 0;
+    size_t total_cols = 0;
+    for (size_t pos = 0; pos < len;) {
+        size_t step_bytes = 0, cols = 0;
+        int raw_utf8 = 0;
+        next_utf8_glyph(text, len, pos, &step_bytes, &cols, &raw_utf8);
+        total_cols += cols;
+        pos += step_bytes;
+    }
+    int truncate = total_cols > max_cols;
+    size_t limit = truncate ? max_cols - 1 : max_cols;
+    size_t used_cols = 0;
+    for (size_t pos = 0; pos < len;) {
+        size_t step_bytes = 0, cols = 0;
+        int raw_utf8 = 0;
+        next_utf8_glyph(text, len, pos, &step_bytes, &cols, &raw_utf8);
+        if (used_cols + cols > limit)
+            break;
+        if (raw_utf8) {
+            append_to_buffer(ab, text + pos, step_bytes);
+        } else {
+            char ch = (uint8_t)text[pos] < 0x80 ? xlat_printable_byte((uint8_t)text[pos]) : '?';
+            append_to_buffer(ab, &ch, 1);
+        }
+        used_cols += cols;
+        pos += step_bytes;
+    }
+    if (truncate) {
+        append_to_buffer(ab, "~", 1);
+        used_cols += 1;
+    }
+    return used_cols;
+}
+
 void editor_draw_status_bar(append_buffer *ab) {
     size_t width = global_cfg.screencols;
     char mode[48], status[256];
@@ -671,12 +733,9 @@ void editor_draw_status_bar(append_buffer *ab) {
     if (basename)
         filename = basename + 1;
     size_t filename_width = width > status_len ? width - status_len - 1 : 0;
-    size_t filename_len = strlen(filename);
-    if (filename_len > filename_width)
-        filename_len = filename_width;
     append_to_buffer(ab, "\x1b[7m", 4);
-    append_clipped(ab, filename, strlen(filename), filename_len, 1);
-    append_spaces(ab, width - filename_len - status_len);
+    size_t used_cols = append_utf8_clipped(ab, filename, strlen(filename), filename_width);
+    append_spaces(ab, width - used_cols - status_len);
     append_clipped(ab, status, strlen(status), status_len, 1);
     append_to_buffer(ab, "\x1b[m\r\n", 5);
 }
