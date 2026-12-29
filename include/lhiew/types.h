@@ -74,6 +74,14 @@ typedef enum textTabMode {
     TEXT_TABS_OFF,
 } textTabMode;
 
+typedef enum searchEncoding {
+    SEARCH_ENC_XLAT = 0,
+    SEARCH_ENC_UTF8,
+    SEARCH_ENC_UTF16LE,
+    SEARCH_ENC_UTF16BE,
+    SEARCH_ENC_COUNT,
+} searchEncoding;
+
 typedef enum disassemblerMode {
     REAL = 0,
     MODE_LONG_COMPAT_16,
@@ -213,6 +221,7 @@ typedef struct editorConfig {
     int               search_ignore_case;
     int               search_block_only;
     int               search_has_mask;
+    searchEncoding    search_encoding;
     size_t            search_input_length;
     char              search_input[2 * SEARCH_PATTERN_MAX + 1];
     uint8_t           search_pattern[SEARCH_PATTERN_MAX];

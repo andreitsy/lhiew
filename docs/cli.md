@@ -45,14 +45,14 @@ same edits.
 | Expand tabs: `Ctrl-F6` in the text view | `text --tabs`, `text --tab-size` |
 | Architecture: `Shift-F1`, `a`, `o` | `disasm --arch ID` |
 | x86 syntax toggle: `i` (in Disassembler mode) | `disasm --syntax intel` or `--syntax att` |
-| Search: `F7`, `s`, `Tab` text, `F4` scope, `F6`/`Alt-I` case, `Alt-?` `??`, `Alt-S`/`Shift-Alt-S` yank | `search --hex`, `search --text`, `--ignore-case` |
+| Search: `F7`, `s`, `Tab` text, `F8`/`Alt-F8` encoding, `F4` scope, `F6`/`Alt-I` case, `Alt-?` `??`, `Alt-S`/`Shift-Alt-S` yank | `search --hex`, `search --text`, `--encoding`, `--ignore-case` |
 | Repeat a search: `n`, `N`, `Shift-F7` | `search` lists every match; `--backward` reverses the order |
 | Disassembler instruction sequence search: `F7-F7`, `/` | `disasm-search --pattern`, `--offset`, `--arch`, `--syntax` |
 | Jump to last aborted scan offset: `F7-F10` | *(interactive only)* |
 | Go to pointer under cursor: `Ctrl-G`, `G` | *(interactive only)* |
 | Cross-references (`Refer`): `F6`, `Ctrl-F6` | `xrefs --offset`, `--count`, `--arch`, `--syntax` |
 | Pointer table view (`OffTbl`) | `offtbl --offset`, `--count` |
-| Search and replace | `replace --hex`/`--text` with `--replace-hex`/`--replace-text` |
+| Search and replace | `replace --hex`/`--text` with `--replace-hex`/`--replace-text`, `--encoding`, `--ignore-case` |
 | Extract strings: `Alt-F6`, `Tab`, `f`/`/` | `strings --min-len`, `strings --utf16`, `strings --filter` |
 | Executable browser: `F8`, `b`, then `Tab` / `F9` / `F12` / `Alt-F4` | `imports`, `headers`, `exports`, `resources`, `exceptions` |
 | Universal Mach-O slice chooser: `Enter` (decode) / `s` (inspect) on a slice row in `F8` | `--slice N` (0-based), with `info`, `headers`, `imports`, `hex`, `text` and every command that decodes instructions or pointers |
@@ -276,12 +276,17 @@ lhiew fill a.out --offset entry --nop --dry-run
 
 `replace` finds non-overlapping occurrences of a `--hex` (supporting `??`
 single-byte wildcards) or `--text` pattern starting at `--offset` (default `0`),
-optionally case-insensitively (`--ignore-case`) and bounded by `--count`
+optionally encoded with `--encoding` (`utf-8`, `utf-16le`, `utf-16be`, or a
+character table such as `ascii`, `latin1`, `cp437`, `cp866`, `cp1251`, `koi8-r`,
+`ebcdic`), case-insensitively (`--ignore-case`, using Unicode case folding for
+UTF-8/UTF-16 or the table's uppercase map), and bounded by `--count`
 replacements, and overwrites each match with equal-length `--replace-hex` or
-`--replace-text` bytes:
+`--replace-text` bytes (`search --text` accepts the same `--encoding` values):
 
 ```sh
+lhiew search app.bin --text "Привет" --encoding utf-16le --ignore-case
 lhiew replace app.bin --text "DEBUG" --replace-text "RELSE" --ignore-case --dry-run
+lhiew replace app.bin --text "Привет" --replace-text "Пока!!" --encoding cp1251 --ignore-case
 lhiew replace app.bin --hex "90 ?? 90" --replace-hex "90 90 90" --count 2
 ```
 

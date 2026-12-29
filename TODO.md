@@ -42,9 +42,6 @@ the user's side. For what LHiew already does, see [README.md](README.md),
 
 - [ ] **Replace in the viewer.** The search dialog needs a replacement field that calls
   `search_replace_range`. Replacing in several files needs several open files.
-- [ ] **Text in other encodings.** Encode the typed text as UTF-16 or UTF-8, or through the
-  selected character table, before `search_compile_masked`. Ignoring case should then use
-  `xlat_upper`, which nothing calls yet, instead of ASCII rules.
 - [ ] **Search for an assembled instruction.** In the instruction prompt, `Ctrl-Enter`
   should assemble the line with `assembler_encode` and search for its bytes.
 - [ ] **Data step.** `Alt-F9` switches instruction search and cross-references between

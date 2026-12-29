@@ -5,6 +5,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 
 #define XLAT_SLOTS_MAX (XLAT_MAX_TABLES + 1)
 
@@ -399,6 +400,76 @@ uint32_t xlat_to_unicode(uint8_t byte) {
     if (table->has_unicode)
         return table->unicode_map[byte];
     return table->table_out[byte];
+}
+
+int xlat_from_unicode(uint32_t codepoint, uint8_t *out) {
+    if (!out)
+        return 0;
+    const xlatTable *table = active_table();
+    if (!table->has_unicode) {
+        if (codepoint < 0x80) {
+            *out = (uint8_t)codepoint;
+            return 1;
+        }
+        return 0;
+    }
+    if (codepoint < 0x80) {
+        uint8_t mapped = table->table_in[codepoint];
+        if ((uint32_t)table->unicode_map[mapped] == codepoint) {
+            *out = mapped;
+            return 1;
+        }
+    }
+    for (size_t b = 0; b < 256; ++b) {
+        if ((uint32_t)table->unicode_map[b] == codepoint) {
+            *out = (uint8_t)b;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int xlat_find_by_name(const char *name, size_t *index) {
+    ensure_initialized();
+    if (!name || !name[0] || !index)
+        return 0;
+    for (size_t i = 0; i < xlat_table_count; ++i) {
+        if (!strcasecmp(name, xlat_tables[i].title)) {
+            *index = i;
+            return 1;
+        }
+    }
+    static const struct {
+        const char *alias;
+        const char *title;
+    } aliases[] = {
+        {"asis", "As Is"},
+        {"as-is", "As Is"},
+        {"ascii", "As Is"},
+        {"latin1", "Latin-1"},
+        {"latin-1", "Latin-1"},
+        {"iso-8859-1", "Latin-1"},
+        {"cp437", "CP437"},
+        {"cp866", "CP866"},
+        {"cp1251", "Windows-1251"},
+        {"windows-1251", "Windows-1251"},
+        {"koi8r", "KOI8-R"},
+        {"koi8-r", "KOI8-R"},
+        {"ebcdic", "EBCDIC"},
+        {"cp037", "EBCDIC"},
+    };
+    for (size_t a = 0; a < sizeof(aliases) / sizeof(aliases[0]); ++a) {
+        if (!strcasecmp(name, aliases[a].alias)) {
+            for (size_t i = 0; i < xlat_table_count; ++i) {
+                if (!strcasecmp(aliases[a].title, xlat_tables[i].title)) {
+                    *index = i;
+                    return 1;
+                }
+            }
+            break;
+        }
+    }
+    return 0;
 }
 
 char xlat_printable_byte(uint8_t byte) {

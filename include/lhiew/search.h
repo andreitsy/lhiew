@@ -21,11 +21,23 @@ int search_compile_masked(const char *text, size_t text_length, int ascii,
    match before them, file->failed tells. */
 int search_find(byteSource *file, const uint8_t *pattern, size_t length,
                 size_t from, int backward, size_t *found);
+/* Encode text according to enc (and global_cfg.xlat_table for SEARCH_ENC_XLAT)
+   into at most SEARCH_PATTERN_MAX bytes. Writes a diagnostic to err when non-NULL
+   and returns 0 on error. */
+int search_encode_text(const char *text, size_t text_length, searchEncoding enc,
+                       uint8_t *out, size_t *out_len,
+                       char *err, size_t err_size);
+/* Human-readable name for enc (returns xlat_current_name() for SEARCH_ENC_XLAT). */
+const char *search_encoding_name(searchEncoding enc);
 /* Scan within [range_start, range_end) with optional per-byte mask (NULL means
-   all exact) and optional ASCII case-insensitivity. */
+   all exact) and optional case-insensitivity using xlat_upper(). */
 int search_find_masked(byteSource *file, const uint8_t *pattern, const uint8_t *mask,
                        size_t length, size_t from, size_t range_start, size_t range_end,
                        int backward, int ignore_case, size_t *found);
+/* Like search_find_masked, with encoding-aware case-insensitive matching. */
+int search_find_encoded(byteSource *file, const uint8_t *pattern, const uint8_t *mask,
+                        size_t length, size_t from, size_t range_start, size_t range_end,
+                        int backward, int ignore_case, searchEncoding enc, size_t *found);
 
 /* Store the pattern that later searches use. Zero, with a status message and
    the previous pattern kept, if the text is empty or cannot be compiled. */
@@ -41,6 +53,12 @@ int  search_replace_range(size_t range_start, size_t range_end,
                           const uint8_t *pat, const uint8_t *mask, size_t pat_len,
                           const uint8_t *repl, size_t repl_len, int ignore_case,
                           size_t max_replacements, size_t *replaced_count);
+/* Like search_replace_range, with encoding-aware case-insensitive matching. */
+int  search_replace_range_encoded(size_t range_start, size_t range_end,
+                                  const uint8_t *pat, const uint8_t *mask, size_t pat_len,
+                                  const uint8_t *repl, size_t repl_len, int ignore_case,
+                                  searchEncoding enc, size_t max_replacements,
+                                  size_t *replaced_count);
 /* Move the cursor to the first match at or beyond from. Nonzero when found;
    the status message reports the outcome. */
 int  search_run(size_t from, int backward);

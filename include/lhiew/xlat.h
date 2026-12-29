@@ -54,6 +54,11 @@ uint8_t  xlat_map_out(uint8_t byte);
 uint8_t  xlat_map_in(uint8_t byte);
 uint8_t  xlat_upper(uint8_t byte);
 uint32_t xlat_to_unicode(uint8_t byte);
+int      xlat_from_unicode(uint32_t codepoint, uint8_t *out);
+
+/* Look up a built-in or loaded table by title or common CLI alias
+   (case-insensitively). Returns 1 and writes *index on match, 0 otherwise. */
+int      xlat_find_by_name(const char *name, size_t *index);
 
 /* The ASCII character that stands for byte without a table: itself or '.', '@', '?'. */
 char     xlat_printable_byte(uint8_t byte);

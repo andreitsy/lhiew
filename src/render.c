@@ -27,9 +27,11 @@
 #include "lhiew/xlat.h"
 
 #include <errno.h>
+#include <locale.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#include <wchar.h>
 
 static void append_spaces(append_buffer *ab, size_t count) {
     static const char spaces[] = "                                                                ";
@@ -440,16 +442,108 @@ static void draw_view_menu(append_buffer *ab) {
                  (size_t)global_cfg.mode, view_choice_name);
 }
 
+static size_t prompt_utf8_columns(uint32_t cp) {
+    static locale_t utf8_locale;
+    static int locale_tried;
+    if (cp < 0x80u)
+        return 1;
+    if (cp < 0xA0u || cp == 0xADu)
+        return 0;
+    if (!locale_tried) {
+        utf8_locale = newlocale(LC_CTYPE_MASK, "C.UTF-8", (locale_t)0);
+        locale_tried = 1;
+    }
+    if (!utf8_locale)
+        return cp < 0x300u ? 1 : 0;
+    locale_t previous = uselocale(utf8_locale);
+    int cols = wcwidth((wchar_t)cp);
+    uselocale(previous);
+    return cols > 0 ? (size_t)cols : 0;
+}
+
+static size_t prompt_utf8_step(const char *input, size_t length, size_t offset,
+                               size_t *columns, int *raw_utf8) {
+    uint8_t byte = (uint8_t)input[offset];
+    if (byte < 0x80u) {
+        *columns = 1;
+        *raw_utf8 = 0;
+        return 1;
+    }
+    uint32_t cp = 0;
+    size_t seq = 1;
+    if (xlat_decode_utf8((const uint8_t *)input + offset, length - offset, &cp, &seq)) {
+        size_t cols = prompt_utf8_columns(cp);
+        if (cols > 0) {
+            *columns = cols;
+            *raw_utf8 = 1;
+            return seq;
+        }
+    }
+    *columns = 1;
+    *raw_utf8 = 0;
+    return 1;
+}
+
+static void prompt_utf8_visible(const char *input, size_t length, size_t room,
+                                size_t *start_out, size_t *cols_out) {
+    size_t total = 0;
+    size_t i = 0;
+    while (i < length) {
+        size_t cols = 0;
+        int raw = 0;
+        i += prompt_utf8_step(input, length, i, &cols, &raw);
+        total += cols;
+    }
+    size_t start = 0;
+    size_t rem = total;
+    while (start < length && rem > room) {
+        size_t cols = 0;
+        int raw = 0;
+        start += prompt_utf8_step(input, length, start, &cols, &raw);
+        rem -= cols;
+    }
+    *start_out = start;
+    *cols_out = rem;
+}
+
 void editor_draw_prompt(append_buffer *ab, const char *title, const char *input,
                         size_t length, const char *help) {
     size_t width = global_cfg.screencols;
     size_t room = width > 3 ? width - 3 : 0;
-    size_t start = length > room ? length - room : 0;
+    int utf8_input = global_cfg.search_prompt && global_cfg.search_ascii &&
+                     !global_cfg.search_disasm;
+    size_t start = 0;
+    if (utf8_input) {
+        size_t visible = 0;
+        prompt_utf8_visible(input, length, room, &start, &visible);
+    } else {
+        start = length > room ? length - room : 0;
+    }
     for (size_t y = 0; y < global_cfg.screenrows; ++y) {
         append_to_buffer(ab, "\x1b[K", 3);
         if (y == 1) {
             append_clipped(ab, start ? "< " : "> ", 2, width, 0);
-            append_clipped(ab, input + start, length - start, room, 0);
+            if (utf8_input) {
+                size_t used = 0;
+                size_t i = start;
+                while (i < length) {
+                    size_t cols = 0;
+                    int raw = 0;
+                    size_t step = prompt_utf8_step(input, length, i, &cols, &raw);
+                    if (used + cols > room)
+                        break;
+                    if (raw) {
+                        append_to_buffer(ab, input + i, step);
+                    } else {
+                        char c = xlat_printable_byte((uint8_t)input[i]);
+                        append_to_buffer(ab, &c, 1);
+                    }
+                    used += cols;
+                    i += step;
+                }
+            } else {
+                append_clipped(ab, input + start, length - start, room, 0);
+            }
         } else {
             const char *line = !y ? title : y == 2 ? help : "";
             append_clipped(ab, line, strlen(line), width, 1);
@@ -913,7 +1007,18 @@ void editor_draw_screen(append_buffer *ab) {
             : (global_cfg.macro_manager && global_cfg.macro_prompt) ? global_cfg.macro_input_length
             : global_cfg.strings_browser ? global_cfg.strings_filter_length
             : global_cfg.executable_input_length;
-        size_t column = length + 3;
+        size_t column;
+        if (global_cfg.search_prompt && global_cfg.search_ascii &&
+            !global_cfg.search_disasm) {
+            size_t room = global_cfg.screencols > 3 ? global_cfg.screencols - 3 : 0;
+            size_t start = 0;
+            size_t visible = 0;
+            prompt_utf8_visible(global_cfg.search_input, global_cfg.search_input_length,
+                                room, &start, &visible);
+            column = visible + 3;
+        } else {
+            column = length + 3;
+        }
         if (column > global_cfg.screencols) column = global_cfg.screencols;
         append_position(ab, 2, column);
         append_to_buffer(ab, "\x1b[?25h", 6);
