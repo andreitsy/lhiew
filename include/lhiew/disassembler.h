@@ -32,4 +32,9 @@ int  disassembler_jump_back(void);
    is the pointer; the other function names the target. */
 const char *disassembler_operand_name(const disassemblerRow *row);
 const char *disassembler_indirect_target_name(const disassemblerRow *row);
+/* Load custom LE/LX VxD and VMM service names (hiew.vmm format). Atomic: a malformed
+   input or I/O error returns zero and leaves the previous custom table intact. */
+int  disassembler_load_vmm_bytes(const char *data, size_t size);
+int  disassembler_load_vmm_file(const char *path);
+void disassembler_reset_vmm(void);
 void free_disassembler_buffer(void);

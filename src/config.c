@@ -179,7 +179,7 @@ static int set_jump_table(const char *val) {
 }
 
 static void apply_ini_kv(const char *ini, const char *key, const char *val,
-                         size_t *xlat_table) {
+                         size_t *xlat_table, int *vmm_explicit) {
     int flag = 0;
     if (!strcasecmp(key, "StartMode")) {
         editorMode mode;
@@ -228,6 +228,9 @@ static void apply_ini_kv(const char *ini, const char *key, const char *val,
         (void)parse_size_base(val, 10, xlat_table);
     } else if (!strcasecmp(key, "HelpFile")) {
         load_ini_resource(ini, val, "help", help_load_file);
+    } else if (!strcasecmp(key, "VmmFile")) {
+        *vmm_explicit = 1;
+        load_ini_resource(ini, val, "VxD service names", disassembler_load_vmm_file);
     } else {
         (void)config_set_text_option(key, val);
     }
@@ -242,6 +245,7 @@ int config_load_ini(const char *path) {
 
     ini_error[0] = '\0';
     size_t xlat_table = 0;
+    int vmm_explicit = 0;
     char line[1024];
     while (fgets(line, sizeof(line), fp)) {
         char *s = trim_whitespace(line);
@@ -255,9 +259,15 @@ int config_load_ini(const char *path) {
         char *key = trim_whitespace(s);
         char *val = trim_whitespace(eq + 1);
         if (key[0] && val[0])
-            apply_ini_kv(path, key, val, &xlat_table);
+            apply_ini_kv(path, key, val, &xlat_table, &vmm_explicit);
     }
     fclose(fp);
+    if (!vmm_explicit) {
+        char vmm_path[SAV_PATH_MAX];
+        if (path_beside_ini(path, "hiew.vmm", vmm_path, sizeof(vmm_path)) &&
+            access(vmm_path, R_OK) == 0)
+            load_ini_resource(path, "hiew.vmm", "VxD service names", disassembler_load_vmm_file);
+    }
     /* The index counts the tables of XlatFile, which may come after it. */
     if (xlat_table && !xlat_select(xlat_table) && !ini_error[0])
         set_error(ini_error, sizeof(ini_error), "XlatTableIndex %zu is past the last table, %zu",

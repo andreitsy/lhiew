@@ -69,7 +69,6 @@ the user's side. For what LHiew already does, see [README.md](README.md),
   offset or size.
 - [ ] **Import table rebuilding.** Adding entries needs free space in a section, or a new
   section, and new directory entries.
-- [ ] **VxD service names from a file.** Read `hiew.vmm` in addition to the built-in table.
 
 ## Data tools
 

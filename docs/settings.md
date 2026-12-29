@@ -57,9 +57,11 @@ The built-in tables are 0 As Is, 1 Latin-1, 2 CP437, 3 CP866, 4 Windows-1251, 5 
 | `Mouse` | `On`, `Off` | Click to move the cursor, and scroll with the wheel |
 | `ClipboardExternal` | `On`, `Off` | Copy with `wl-copy` or `xclip` too, for terminals that ignore the OSC 52 sequence |
 | `HelpFile` | path | Topics for `F1` in the format of `hiew8.hlp`, in place of the built-in ones |
+| `VmmFile` | path | VxD and VMM service names in the format of `hiew.vmm`, overriding or extending the built-in table |
 
-`XlatFile` and `HelpFile` are relative to the folder of the INI file. If one does not
-load, the message line says so and the built-in version stays.
+`XlatFile`, `HelpFile` and `VmmFile` are relative to the folder of the INI file. If `VmmFile`
+is omitted, `hiew.vmm` beside the INI file is loaded automatically when present. If one does
+not load, the message line says so and the built-in version stays.
 
 Labels are capital letters, also if `JumpTable` has small ones. A label on screen comes
 before the other meaning of its key: Hiew's own table has `N`, which searches backward in
