@@ -5,6 +5,7 @@ Fixtures include a sparse file larger than 4 GiB; no large allocation is needed.
 """
 
 import argparse
+import os
 from pathlib import Path
 import re
 import tempfile
@@ -391,6 +392,42 @@ class HexEditorTests(unittest.TestCase):
             self.assertEqual(self.fixture.read_bytes(), self.original)
             self.assertNotRegex(viewer.latest.lines[-2], r"\bEDIT (HEX|ASCII)\b")
             viewer.quit()
+
+    def test_timestamp_control_on_esc_and_f10(self):
+        historical_ns = 1577934245_123456789
+        cases = (
+            ("esc_save_prompt", b"\x1b", True, False),
+            ("f9_then_esc", b"\x1b", False, False),
+            ("f10_save_prompt", F10, True, True),
+            ("f9_then_f10", F10, False, True),
+        )
+        for label, leave_key, use_prompt, expect_updated in cases:
+            with self.subTest(case=label):
+                self.fixture.write_bytes(self.original)
+                os.utime(self.fixture, ns=(historical_ns, historical_ns))
+                before_ns = self.fixture.stat().st_mtime_ns
+                self.assertEqual(before_ns // 1_000_000_000, 1577934245)
+                with self.viewer() as viewer:
+                    viewer.expect_mode("text", 0, len(self.original))
+                    viewer.press(F3 + b"aa")
+                    self.expect_edit(viewer, 1)
+                    if use_prompt:
+                        viewer.press(leave_key)
+                        frame = self.expect_prompt(viewer)
+                        expected_hint = "update timestamp" if expect_updated else "keep timestamp"
+                        self.assertIn(expected_hint, frame.lines[1].lower())
+                        viewer.press(b"s")
+                    else:
+                        self.save(viewer)
+                        viewer.press(leave_key)
+                    viewer.expect_mode("hex", 1, len(self.original))
+                    viewer.quit()
+                self.assertEqual(self.fixture.read_bytes(), b"\xaa" + self.original[1:])
+                after_ns = self.fixture.stat().st_mtime_ns
+                if expect_updated:
+                    self.assertGreater(after_ns, before_ns)
+                else:
+                    self.assertEqual(after_ns, before_ns)
 
 
 if __name__ == "__main__":

@@ -28,11 +28,6 @@ the user's side. For what LHiew already does, see [README.md](README.md),
 - [ ] **Transcoding.** Pass bytes through a character table on the way, with `xlat_map_out`
   and `xlat_map_in`, and add a table choice to the `F2` and `Ctrl-F2` prompts.
 
-## Editing
-
-- [ ] **Timestamp control.** Keep the old modification time on `Esc` and set a new one on
-  `F10`. A save checks the file's version, so restore the time after the last check.
-
 ## Navigation
 
 - [ ] **32-bit builds.** Offsets are `size_t`, so a 32-bit build refuses files of 4 GiB and

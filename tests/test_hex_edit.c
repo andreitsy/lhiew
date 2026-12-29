@@ -11,8 +11,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-static int write_calls, sync_calls;
-static int fail_write_call, fail_sync, fail_allocation;
+static int write_calls, sync_calls, futimens_calls;
+static int fail_write_call, fail_sync, fail_allocation, fail_futimens;
 static int interrupt_write, interrupt_read, interrupt_sync, short_read, zero_write;
 static char test_path[64];
 static int test_fd = -1;
@@ -21,6 +21,7 @@ static int test_fd = -1;
 ssize_t hex_test_pwrite(int fd, const void *buffer, size_t size, off_t offset);
 ssize_t hex_test_pread(int fd, void *buffer, size_t size, off_t offset);
 int hex_test_fsync(int fd);
+int hex_test_futimens(int fd, const struct timespec times[2]);
 void *hex_test_realloc(void *pointer, size_t size);
 
 ssize_t hex_test_pwrite(int fd, const void *buffer, size_t size, off_t offset) {
@@ -68,6 +69,15 @@ int hex_test_fsync(int fd) {
     return fsync(fd);
 }
 
+int hex_test_futimens(int fd, const struct timespec times[2]) {
+    futimens_calls++;
+    if (fail_futimens) {
+        errno = EPERM;
+        return -1;
+    }
+    return futimens(fd, times);
+}
+
 void *hex_test_realloc(void *pointer, size_t size) {
     if (fail_allocation) {
         errno = ENOMEM;
@@ -94,7 +104,8 @@ static void cleanup(void) {
     test_fd = -1;
     test_path[0] = '\0';
     RESET_GLOBAL_CFG();
-    write_calls = sync_calls = fail_write_call = fail_sync = fail_allocation = 0;
+    write_calls = sync_calls = futimens_calls = 0;
+    fail_write_call = fail_sync = fail_allocation = fail_futimens = 0;
     interrupt_write = interrupt_read = interrupt_sync = short_read = zero_write = 0;
 }
 
@@ -645,6 +656,142 @@ static void test_edit_group_is_one_step_and_can_be_taken_back(void) {
     ASSERT(view_holds(bytes, sizeof(bytes)));
 }
 
+static int set_historical_mtime(time_t sec, long nsec, struct stat *out) {
+    const struct timespec ts[2] = {{sec, nsec}, {sec, nsec}};
+    struct stat st;
+    if (futimens(test_fd, ts) != 0 || fstat(test_fd, &st) != 0 || st.st_mtim.tv_sec != sec)
+        return 0;
+    if (out)
+        *out = st;
+    return 1;
+}
+
+static void test_leave_keep_mtime_preserves_original_timestamp(void) {
+    const uint8_t bytes[] = {0x10, 0x20, 0x30, 0x40};
+    struct stat before;
+    ASSERT(open_bytes(bytes, sizeof(bytes)));
+    ASSERT(set_historical_mtime(1577934245, 123456789, &before));
+    ASSERT(hex_edit_begin());
+    ASSERT(hex_edit_set_byte(1, 0xaa));
+    ASSERT(hex_edit_save());
+    ASSERT(hex_edit_leave(0));
+    ASSERT(!global_cfg.editing);
+    ASSERT_EQ(disk_byte(1), 0xaa);
+    ASSERT_EQ(futimens_calls, 1);
+    struct stat after;
+    ASSERT_EQ(fstat(test_fd, &after), 0);
+    ASSERT_EQ(after.st_mtim.tv_sec, before.st_mtim.tv_sec);
+    ASSERT_EQ(after.st_mtim.tv_nsec, before.st_mtim.tv_nsec);
+}
+
+static void test_leave_keep_mtime_preserves_original_across_multiple_saves(void) {
+    const uint8_t bytes[] = {0x10, 0x20, 0x30, 0x40};
+    struct stat before;
+    ASSERT(open_bytes(bytes, sizeof(bytes)));
+    ASSERT(set_historical_mtime(1577934245, 123456789, &before));
+    ASSERT(hex_edit_begin());
+    ASSERT(hex_edit_set_byte(0, 0x11));
+    ASSERT(hex_edit_save());
+    ASSERT(hex_edit_set_byte(2, 0x33));
+    ASSERT(hex_edit_save());
+    ASSERT(hex_edit_leave(0));
+    ASSERT(!global_cfg.editing);
+    ASSERT_EQ(disk_byte(0), 0x11);
+    ASSERT_EQ(disk_byte(2), 0x33);
+    ASSERT_EQ(futimens_calls, 1);
+    struct stat after;
+    ASSERT_EQ(fstat(test_fd, &after), 0);
+    ASSERT_EQ(after.st_mtim.tv_sec, before.st_mtim.tv_sec);
+    ASSERT_EQ(after.st_mtim.tv_nsec, before.st_mtim.tv_nsec);
+}
+
+static void test_leave_update_mtime_advances_timestamp(void) {
+    const uint8_t bytes[] = {0x10, 0x20, 0x30, 0x40};
+    struct stat before;
+    ASSERT(open_bytes(bytes, sizeof(bytes)));
+    ASSERT(set_historical_mtime(1577934245, 123456789, &before));
+    ASSERT(hex_edit_begin());
+    ASSERT(hex_edit_set_byte(0, 0xbb));
+    ASSERT(hex_edit_save());
+    ASSERT(hex_edit_leave(1));
+    ASSERT(!global_cfg.editing);
+    ASSERT_EQ(disk_byte(0), 0xbb);
+    ASSERT_EQ(futimens_calls, 1);
+    struct stat after;
+    ASSERT_EQ(fstat(test_fd, &after), 0);
+    ASSERT_GT(after.st_mtim.tv_sec, before.st_mtim.tv_sec);
+}
+
+static void test_leave_after_external_change_fails_without_clobbering_mtime(void) {
+    const uint8_t bytes[] = {0x10, 0x20, 0x30, 0x40};
+    struct stat ext_st;
+    ASSERT(open_bytes(bytes, sizeof(bytes)));
+    ASSERT(set_historical_mtime(1577934245, 123456789, NULL));
+    ASSERT(hex_edit_begin());
+    ASSERT(hex_edit_set_byte(0, 0xaa));
+    ASSERT(hex_edit_save());
+    const uint8_t external = 0x77;
+    ASSERT_EQ(pwrite(test_fd, &external, 1, 3), 1);
+    ASSERT(set_historical_mtime(1600000000, 222222222, &ext_st));
+    ASSERT(!hex_edit_leave(0));
+    ASSERT(global_cfg.editing);
+    ASSERT_EQ(futimens_calls, 0);
+    ASSERT(strstr(global_cfg.statusmsg, "changed externally") != NULL);
+    struct stat after;
+    ASSERT_EQ(fstat(test_fd, &after), 0);
+    ASSERT_EQ(after.st_mtim.tv_sec, ext_st.st_mtim.tv_sec);
+    ASSERT_EQ(after.st_mtim.tv_nsec, ext_st.st_mtim.tv_nsec);
+    hex_edit_cancel();
+}
+
+static void test_leave_without_save_does_not_touch_mtime(void) {
+    const uint8_t bytes[] = {0x10, 0x20, 0x30, 0x40};
+    struct stat before;
+    ASSERT(open_bytes(bytes, sizeof(bytes)));
+    ASSERT(set_historical_mtime(1577934245, 123456789, &before));
+    ASSERT(hex_edit_begin());
+    ASSERT(hex_edit_leave(1));
+    ASSERT(!global_cfg.editing);
+    ASSERT_EQ(futimens_calls, 0);
+    struct stat after;
+    ASSERT_EQ(fstat(test_fd, &after), 0);
+    ASSERT_EQ(after.st_mtim.tv_sec, before.st_mtim.tv_sec);
+    ASSERT_EQ(after.st_mtim.tv_nsec, before.st_mtim.tv_nsec);
+
+    ASSERT(hex_edit_begin());
+    ASSERT(hex_edit_set_byte(1, 0xcc));
+    ASSERT(hex_edit_leave(1));
+    ASSERT(!global_cfg.editing);
+    ASSERT_EQ(futimens_calls, 0);
+    ASSERT_EQ(disk_byte(1), 0x20);
+    ASSERT_EQ(fstat(test_fd, &after), 0);
+    ASSERT_EQ(after.st_mtim.tv_sec, before.st_mtim.tv_sec);
+    ASSERT_EQ(after.st_mtim.tv_nsec, before.st_mtim.tv_nsec);
+}
+
+static void test_leave_futimens_failure_reports_error_and_keeps_editing_open(void) {
+    const uint8_t bytes[] = {0x10, 0x20, 0x30, 0x40};
+    struct stat before;
+    ASSERT(open_bytes(bytes, sizeof(bytes)));
+    ASSERT(set_historical_mtime(1577934245, 123456789, &before));
+    ASSERT(hex_edit_begin());
+    ASSERT(hex_edit_set_byte(0, 0xdd));
+    ASSERT(hex_edit_save());
+    fail_futimens = 1;
+    ASSERT(!hex_edit_leave(0));
+    ASSERT(global_cfg.editing);
+    ASSERT_EQ(futimens_calls, 1);
+    ASSERT(strstr(global_cfg.statusmsg, "Cannot update file timestamp") != NULL);
+    fail_futimens = 0;
+    ASSERT(hex_edit_leave(0));
+    ASSERT(!global_cfg.editing);
+    ASSERT_EQ(futimens_calls, 2);
+    struct stat after;
+    ASSERT_EQ(fstat(test_fd, &after), 0);
+    ASSERT_EQ(after.st_mtim.tv_sec, before.st_mtim.tv_sec);
+    ASSERT_EQ(after.st_mtim.tv_nsec, before.st_mtim.tv_nsec);
+}
+
 int main(void) {
     printf("test_hex_edit:\n");
     RUN_TEST(test_private_edits_save_only_changed_bytes);
@@ -672,6 +819,12 @@ int main(void) {
     RUN_TEST(test_preview_stages_without_backup_and_never_saves);
     RUN_TEST(test_random_patches_undo_and_redo_match_a_model);
     RUN_TEST(test_edit_group_is_one_step_and_can_be_taken_back);
+    RUN_TEST(test_leave_keep_mtime_preserves_original_timestamp);
+    RUN_TEST(test_leave_keep_mtime_preserves_original_across_multiple_saves);
+    RUN_TEST(test_leave_update_mtime_advances_timestamp);
+    RUN_TEST(test_leave_after_external_change_fails_without_clobbering_mtime);
+    RUN_TEST(test_leave_without_save_does_not_touch_mtime);
+    RUN_TEST(test_leave_futimens_failure_reports_error_and_keeps_editing_open);
     cleanup();
     TEST_REPORT();
 }

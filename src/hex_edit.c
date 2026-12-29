@@ -33,6 +33,11 @@ ssize_t HEX_PREAD(int fd, void *buffer, size_t size, off_t offset);
 #else
 int HEX_FSYNC(int fd);
 #endif
+#ifndef HEX_FUTIMENS
+#define HEX_FUTIMENS futimens
+#else
+int HEX_FUTIMENS(int fd, const struct timespec times[2]);
+#endif
 #ifndef HEX_REALLOC
 #define HEX_REALLOC realloc
 #else
@@ -69,6 +74,8 @@ static int edit_is_block;
 static int edit_is_real_blk;
 static size_t edit_blk_size;
 static struct stat baseline;
+static struct timespec orig_mtim;
+static int saved_in_session;
 static char last_journal_path[DEVICE_JOURNAL_PATH_MAX];
 
 static int validate_file(void) {
@@ -195,13 +202,15 @@ static int begin_editing(int preview) {
     edit_is_real_blk = viewed_is_blk;
     edit_blk_size = opened_size;
     baseline = opened;
+    orig_mtim = opened.st_mtim;
+    saved_in_session = 0;
     last_journal_path[0] = '\0';
     global_cfg.editing = 1;
     global_cfg.edit_ascii = 0;
     global_cfg.edit_nibble = 0;
     editor_set_status_message(is_blk
         ? "Device edit (journaled): Tab hex/text, F9 save, Esc exit"
-        : "Edit: Tab hex/text, F9 save, Esc exit");
+        : "Edit: Tab hex/text, F9 save, Esc keep time, F10 new time");
     return 1;
 }
 
@@ -584,6 +593,8 @@ int hex_edit_save(void) {
     size_t saved_count = change_count;
     baseline = current;
     change_count = 0;
+    if (saved_count > 0)
+        saved_in_session = 1;
     if (!global_cfg.save_edit_undo) {
         undo_pos = 0;
         undo_count = 0;
@@ -601,6 +612,28 @@ int hex_edit_save(void) {
     return 1;
 }
 
+int hex_edit_leave(int update_mtime) {
+    if (!global_cfg.editing)
+        return 1;
+    if (!edit_is_block && !preview_only && saved_in_session) {
+        if (!validate_file())
+            return 0;
+        const struct timespec ts[2] = {
+            {0, UTIME_OMIT},
+            update_mtime ? (struct timespec){0, UTIME_NOW} : orig_mtim,
+        };
+        if (HEX_FUTIMENS(edit_fd, ts) != 0) {
+            editor_set_status_message("Cannot update file timestamp: %s", strerror(errno));
+            return 0;
+        }
+        struct stat current;
+        if (fstat(edit_fd, &current) == 0)
+            baseline = current;
+    }
+    hex_edit_cancel();
+    return !global_cfg.editing;
+}
+
 void hex_edit_cancel(void) {
     if (!global_cfg.editing)
         return;
@@ -613,6 +646,8 @@ void hex_edit_cancel(void) {
     edit_is_block = 0;
     edit_is_real_blk = 0;
     edit_blk_size = 0;
+    saved_in_session = 0;
+    orig_mtim = (struct timespec){0};
     free(changes);
     changes = NULL;
     change_count = 0;

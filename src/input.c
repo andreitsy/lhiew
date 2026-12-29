@@ -541,7 +541,7 @@ static void handle_view_mouse(void) {
     }
 }
 
-static void leave_editor(int quit) {
+static void leave_editor(int quit, int update_mtime) {
     global_cfg.goto_prompt = 0;
     global_cfg.rebase_prompt = 0;
     global_cfg.asm_prompt = 0;
@@ -565,20 +565,20 @@ static void leave_editor(int quit) {
     if (global_cfg.refer_browser)
         analysis_refer_close();
     if (global_cfg.editing && hex_edit_dirty_count()) {
-        global_cfg.edit_exit_prompt = quit ? 2 : 1;
+        global_cfg.edit_exit_prompt = quit ? 2 : (update_mtime ? 3 : 1);
         return;
     }
     if (quit)
         quit_editor();
     if (global_cfg.editing) {
-        hex_edit_cancel();
-        if (global_cfg.editing)
+        if (!hex_edit_leave(update_mtime))
             return;
     }
 }
 
 static void edit_exit_keypress(int key) {
     int quit = global_cfg.edit_exit_prompt == 2;
+    int update_mtime = global_cfg.edit_exit_prompt == 3;
     if (key == '\x1b') {
         global_cfg.edit_exit_prompt = 0;
         return;
@@ -591,7 +591,7 @@ static void edit_exit_keypress(int key) {
         return;
     if (quit)
         quit_editor();
-    hex_edit_cancel();
+    (void)hex_edit_leave(update_mtime);
 }
 
 static void open_goto_prompt(void) {
@@ -715,8 +715,10 @@ static void rebase_keypress(int key) {
 static void edit_keypress(int key) {
     switch (key) {
         case '\x1b':
+            leave_editor(0, 0);
+            return;
         case F10_KEY:
-            leave_editor(0);
+            leave_editor(0, 1);
             return;
         case F9_KEY:
             if (hex_edit_save())
@@ -871,7 +873,7 @@ static void dispatch_key_internal(int c, int from_macro) {
             macros_stop();
         if (macros_is_recording())
             macros_record_stop();
-        leave_editor(1);
+        leave_editor(1, 1);
         return;
     }
     if (c == CTRL_KEY('z')) {

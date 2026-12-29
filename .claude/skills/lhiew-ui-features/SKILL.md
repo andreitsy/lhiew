@@ -82,8 +82,11 @@ While viewing text, F2 wraps lines, F6 steps through the line endings and Ctrl-F
 F3 enters hex editing from any view. `editing`, `edit_ascii` and `edit_nibble`
 track the edit session, input pane and nibble. Each typed digit updates the
 pending byte immediately; after two digits the cursor advances. Tab
-switches to printable ASCII. F9 saves; Escape/F10 leaves edit mode. Leaving or
-quitting with pending changes opens `edit_exit_prompt` (1 = leave, 2 = quit):
+switches to printable ASCII. F9 saves; Escape leaves edit mode while keeping
+the file's original modification time (after validating the file), and F10
+leaves edit mode and updates the modification time (when bytes were saved in
+the session). Leaving or quitting with pending changes opens `edit_exit_prompt`
+(1 = leave keeping timestamp, 2 = quit, 3 = leave updating timestamp):
 `s` saves, `d` discards, Escape continues. Mode/architecture shortcuts are
 inactive while editing so letters remain data. Ctrl-U and Ctrl-R undo and redo.
 Editing never resizes the file; the structural block commands (Shift-F2, Shift-F3,
