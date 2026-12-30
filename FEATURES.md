@@ -31,7 +31,6 @@ Marking, coloring, writing, reading, filling, copying, moving and deleting block
 - **Replace, and multi-file scope** — Hiew searches and replaces across several files from the search dialog. LHiew replaces only with `lhiew replace`, in one file.
 - **String encodings** — `Alt-F8` selects the translation table, for example UTF-16; `F6` toggles UTF-16 even/odd offsets. LHiew's search matches bytes and printable ASCII, and ignores the case of ASCII letters only.
 - **Search for an assembled instruction** — `Ctrl-Enter` in the instruction dialog assembles the line and searches for its bytes. LHiew matches the text of instructions only.
-- **Search step** — `Alt-F9` makes instruction search and cross-references advance by one byte instead of one instruction. LHiew always advances by instructions.
 - **Direction toggle** — `Alt-F7` flips the next direction from the dialog. LHiew takes it from `n` / `N` / `Shift-F7`.
 - **Strings dialog** — Hiew changes the minimum length with `+` / `-`, saves the list with `F10`, and in code view finds references to a string. LHiew's `Alt-F6` takes the length from `MinStringLength` in `lhiew.ini`; `lhiew strings` takes `--min-len` and prints the list.
 

@@ -773,6 +773,9 @@ static void edit_keypress(int key) {
         case ALT_F6:
             strings_browser_open();
             return;
+        case ALT_F9:
+            analysis_toggle_byte_step();
+            return;
         case F11_KEY:
             plugin_menu_open();
             return;
@@ -931,6 +934,10 @@ static void dispatch_key_internal(int c, int from_macro) {
     }
     if (global_cfg.rebase_prompt) {
         rebase_keypress(c);
+        return;
+    }
+    if (c == ALT_F9 && global_cfg.search_prompt) {
+        analysis_toggle_byte_step();
         return;
     }
     if (global_cfg.search_prompt) {
@@ -1154,6 +1161,9 @@ static void dispatch_key_internal(int c, int from_macro) {
         case '/':
             if (global_cfg.mode == DISASSEMBLER_MODE)
                 disassembler_force_resync(global_cfg.cur_byte);
+            break;
+        case ALT_F9:
+            analysis_toggle_byte_step();
             break;
         case 'n':
             search_repeat(0);

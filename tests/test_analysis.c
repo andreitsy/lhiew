@@ -7,6 +7,7 @@
 #include "lhiew/architecture.h"
 #include "lhiew/disassembler.h"
 #include "lhiew/editor.h"
+#include "lhiew/input.h"
 #include "lhiew/names.h"
 #include "lhiew/search.h"
 #include "lhiew/terminal.h"
@@ -630,6 +631,134 @@ static void test_repeat_continues_after_the_matched_instruction(void) {
     free_disassembler_buffer();
 }
 
+/* --- Feature 6: Data step (Alt-F9) --- */
+
+static void test_data_step_toggle_and_reset(void) {
+    const uint8_t raw[16] = {0x90};
+    setup_bytes(raw, sizeof(raw));
+
+    ASSERT_EQ(analysis_get_byte_step(), 0);
+    analysis_toggle_byte_step();
+    ASSERT_EQ(analysis_get_byte_step(), 1);
+    ASSERT_STR_EQ(global_cfg.statusmsg, "Search step: 1 byte (data step)");
+
+    analysis_toggle_byte_step();
+    ASSERT_EQ(analysis_get_byte_step(), 0);
+    ASSERT_STR_EQ(global_cfg.statusmsg, "Search step: 1 instruction");
+
+    /* Alt-F9 in viewer mode toggles data step. */
+    editor_dispatch_key(ALT_F9);
+    ASSERT_EQ(analysis_get_byte_step(), 1);
+    ASSERT_STR_EQ(global_cfg.statusmsg, "Search step: 1 byte (data step)");
+
+    /* Alt-F9 inside F7 search prompt toggles data step without closing prompt. */
+    search_open_prompt();
+    ASSERT_EQ(global_cfg.search_prompt, 1);
+    editor_dispatch_key(ALT_F9);
+    ASSERT_EQ(global_cfg.search_prompt, 1);
+    ASSERT_EQ(analysis_get_byte_step(), 0);
+    ASSERT_STR_EQ(global_cfg.statusmsg, "Search step: 1 instruction");
+    editor_dispatch_key(ALT_F9);
+    ASSERT_EQ(global_cfg.search_prompt, 1);
+    ASSERT_EQ(analysis_get_byte_step(), 1);
+    search_keypress('\x1b');
+    ASSERT_EQ(global_cfg.search_prompt, 0);
+
+    /* File-state reset returns to instruction-step mode. */
+    analysis_reset_file_state();
+    ASSERT_EQ(analysis_get_byte_step(), 0);
+    free_disassembler_buffer();
+}
+
+static void test_data_step_embedded_instruction_search(void) {
+    /* mov $0xc3909090, %eax (5 bytes) hides nop / nop / nop / ret starting at offset 1. */
+    const uint8_t code[] = {0xb8, 0x90, 0x90, 0x90, 0xc3};
+    setup_bytes(code, sizeof(code));
+    global_cfg.disassembler_mode = MODE_LONG_COMPAT_64;
+
+    /* Instruction-step mode skips the embedded sequence inside mov's immediate. */
+    ASSERT_EQ(analysis_get_byte_step(), 0);
+    insnMatchList matches = {0};
+    ASSERT(analysis_search_instructions(0, "nop / nop / nop / ret", 0, &matches, NULL, NULL));
+    ASSERT_EQ(matches.count, (size_t)0);
+    analysis_insn_match_list_free(&matches);
+
+    /* Byte-step mode finds the embedded sequence at offset 1 with next_offset == 2. */
+    analysis_set_byte_step(1);
+    ASSERT(analysis_search_instructions(0, "nop / nop / nop / ret", 0, &matches, NULL, NULL));
+    ASSERT_EQ(matches.count, (size_t)1);
+    ASSERT_EQ(matches.items[0].offset, (size_t)1);
+    ASSERT_EQ(matches.items[0].end_offset, (size_t)5);
+    ASSERT_EQ(matches.items[0].next_offset, (size_t)2);
+    ASSERT_EQ(matches.items[0].insn_count, (size_t)4);
+    analysis_insn_match_list_free(&matches);
+
+    /* Repeat advances by 1 byte in byte-step mode, finding overlapping embedded matches. */
+    global_cfg.search_disasm = 1;
+    strcpy(global_cfg.search_input, "nop / nop");
+    global_cfg.search_input_length = strlen(global_cfg.search_input);
+    ASSERT(analysis_run_insn_search(0, global_cfg.search_input));
+    ASSERT_EQ(global_cfg.cur_byte, (size_t)1);
+    ASSERT(analysis_repeat_insn_search());
+    ASSERT_EQ(global_cfg.cur_byte, (size_t)2);
+    ASSERT(!analysis_repeat_insn_search());
+
+    /* Progress callback aborts byte-step instruction search cleanly. */
+    abortAfterCtx actx = {.limit_offset = 1, .calls = 0};
+    ASSERT(analysis_search_instructions(0, "nop / nop / nop / ret", 0, &matches,
+                                        abort_at_offset, &actx));
+    ASSERT_EQ(matches.aborted, 1);
+    ASSERT_EQ(matches.break_offset, (size_t)1);
+    ASSERT_EQ(matches.count, (size_t)0);
+    analysis_insn_match_list_free(&matches);
+
+    analysis_set_byte_step(0);
+    free_disassembler_buffer();
+}
+
+static void test_data_step_embedded_xref(void) {
+    /* 0x00..0x04: mov $0x000004e8, %eax (b8 e8 04 00 00) followed by 0x00;
+       0x01..0x05: call 0x0a (e8 04 00 00 00, next = 0x06, +0x04 = 0x0a). */
+    uint8_t raw[16];
+    memset(raw, 0x90, sizeof(raw));
+    raw[0x00] = 0xb8;
+    raw[0x01] = 0xe8;
+    put32_le(raw + 0x02, 0x04);
+    raw[0x0a] = 0xc3;
+
+    setup_bytes(raw, sizeof(raw));
+    global_cfg.disassembler_mode = MODE_LONG_COMPAT_64;
+
+    /* Instruction-step mode does not see the embedded CALL at offset 1. */
+    ASSERT_EQ(analysis_get_byte_step(), 0);
+    xrefList list = {0};
+    ASSERT(analysis_find_xrefs(0x0a, 0x0a, &list, 0, NULL, NULL));
+    for (size_t i = 0; i < list.count; ++i)
+        ASSERT(!(list.items[i].offset == 1 && list.items[i].kind == XREF_CALL));
+    analysis_xref_list_free(&list);
+
+    /* Byte-step mode finds the embedded XREF_CALL at offset 1. */
+    analysis_set_byte_step(1);
+    ASSERT(analysis_find_xrefs(0x0a, 0x0a, &list, 0, NULL, NULL));
+    int found_embedded_call = 0;
+    for (size_t i = 0; i < list.count; ++i) {
+        if (list.items[i].offset == 1 && list.items[i].kind == XREF_CALL)
+            found_embedded_call = 1;
+    }
+    ASSERT(found_embedded_call);
+    analysis_xref_list_free(&list);
+
+    /* Progress callback aborts byte-step xref scan cleanly. */
+    abortAfterCtx actx = {.limit_offset = 1, .calls = 0};
+    ASSERT(analysis_find_xrefs(0x0a, 0x0a, &list, 0, abort_at_offset, &actx));
+    ASSERT_EQ(list.aborted, 1);
+    ASSERT_EQ(list.break_offset, (size_t)1);
+    analysis_xref_list_free(&list);
+
+    analysis_set_byte_step(0);
+    free_disassembler_buffer();
+}
+
 int main(void) {
     printf("test_analysis:\n");
     RUN_TEST(test_go_cursor_raw_32bit_le);
@@ -641,5 +770,8 @@ int main(void) {
     RUN_TEST(test_disasm_sequence_search_matches_gaps_and_validation);
     RUN_TEST(test_progress_early_abort_and_last_break_f7_f10);
     RUN_TEST(test_repeat_continues_after_the_matched_instruction);
+    RUN_TEST(test_data_step_toggle_and_reset);
+    RUN_TEST(test_data_step_embedded_instruction_search);
+    RUN_TEST(test_data_step_embedded_xref);
     TEST_REPORT();
 }
