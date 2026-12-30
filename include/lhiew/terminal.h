@@ -69,6 +69,8 @@ enum editorKey {
     CTRL_LEFT,
     CTRL_RIGHT,
     ALT_I,
+    ALT_P,
+    ALT_B,
     ALT_QUESTION,
     ALT_S,
     SHIFT_ALT_S,

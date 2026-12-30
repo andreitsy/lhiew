@@ -107,6 +107,8 @@ static const keyNameEntry special_key_table[] = {
     {CTRL_LEFT,    "Ctrl-Left"},
     {CTRL_RIGHT,   "Ctrl-Right"},
     {ALT_I,        "Alt-I"},
+    {ALT_P,        "Alt-P"},
+    {ALT_B,        "Alt-B"},
     {ALT_QUESTION, "Alt-?"},
     {ALT_S,        "Alt-S"},
     {SHIFT_ALT_S,  "Shift-Alt-S"},

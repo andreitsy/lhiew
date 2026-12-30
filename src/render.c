@@ -8,6 +8,7 @@
 #include "lhiew/block_ops.h"
 #include "lhiew/bookmarks.h"
 #include "lhiew/calc.h"
+#include "lhiew/clipboard.h"
 #include "lhiew/color_markers.h"
 #include "lhiew/device.h"
 #include "lhiew/disassembler.h"
@@ -690,6 +691,8 @@ void editor_draw_message_bar(append_buffer *ab) {
             : "s save | d discard | Esc continue editing";
     } else if (global_cfg.help_viewer && expired) {
         message = help_message();
+    } else if ((info_panel_is_open() || screenshot_prompt_is_open()) && expired) {
+        message = info_panel_or_screenshot_message();
     } else if (global_cfg.goto_prompt && expired) {
         message = global_cfg.screencols < 48 ? "Enter go | Up/PgDn hist | Esc cancel"
             : "Enter go | Up/Down/PgDn history | Esc cancel";
@@ -842,6 +845,10 @@ void editor_draw_screen(append_buffer *ab) {
         draw_edit_prompt(ab);
     } else if (global_cfg.help_viewer) {
         help_draw(ab);
+    } else if (info_panel_is_open()) {
+        info_panel_draw(ab);
+    } else if (screenshot_prompt_is_open()) {
+        screenshot_prompt_draw(ab);
     } else if (global_cfg.goto_prompt || global_cfg.rebase_prompt) {
         draw_edit_prompt(ab);
     } else if (global_cfg.search_prompt) {
@@ -893,6 +900,10 @@ void editor_draw_screen(append_buffer *ab) {
     editor_draw_status_bar(ab);
     editor_draw_message_bar(ab);
     if (global_cfg.help_viewer && !global_cfg.edit_exit_prompt) {
+        append_position(ab, 1, 1);
+    } else if (screenshot_prompt_is_open() && !global_cfg.edit_exit_prompt) {
+        screenshot_prompt_place_cursor(ab);
+    } else if (info_panel_is_open() && !global_cfg.edit_exit_prompt) {
         append_position(ab, 1, 1);
     } else if (!global_cfg.edit_exit_prompt && (global_cfg.goto_prompt || global_cfg.rebase_prompt ||
         global_cfg.search_prompt || global_cfg.asm_prompt || global_cfg.calc_prompt ||

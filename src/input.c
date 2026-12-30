@@ -886,6 +886,14 @@ static void dispatch_key_internal(int c, int from_macro) {
         help_keypress(c);
         return;
     }
+    if (info_panel_is_open()) {
+        info_panel_keypress(c);
+        return;
+    }
+    if (screenshot_prompt_is_open()) {
+        screenshot_prompt_keypress(c);
+        return;
+    }
     if (c == F1_KEY) {
         help_open();
         return;
@@ -1054,6 +1062,16 @@ static void dispatch_key_internal(int c, int from_macro) {
             break;
         case '$':
             clipboard_copy_current_offset();
+            break;
+        case ALT_I:
+        case '?':
+            info_panel_open();
+            break;
+        case ALT_P:
+            screenshot_prompt_open();
+            break;
+        case ALT_B:
+            editor_toggle_beep();
             break;
         case MOUSE_EVENT:
             handle_view_mouse();

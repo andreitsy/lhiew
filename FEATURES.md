@@ -58,8 +58,6 @@ Marking, coloring, writing, reading, filling, copying, moving and deleting block
 - **File history** *(6.03)* — `hiew.sav` also keeps the files opened before. LHiew's `Ctrl-F10` session covers one file, its cursor position and its bookmarks.
 - **Drives** — LHiew views and edits block devices, but has no partition or filesystem browser.
 - **HEM plugins** — `F11` loads Hiew External Modules. LHiew's `F11` loads its own `.so` plugins and cannot run `.hem` files.
-- **Information panel** — `Ctrl-Alt` shows the full path, file size, free memory and the last error. LHiew has a one-line status bar.
-- **Screenshots and beeps** — `Alt-P` saves a text screenshot to a file or the clipboard; `Alt-B` toggles beeps.
 
 ## Display
 

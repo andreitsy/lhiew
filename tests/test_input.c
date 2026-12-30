@@ -1,10 +1,16 @@
 #include "lhiew/types.h"
 #include "test_harness.h"
 #include "test_bytes.h"
+#include "lhiew/append_buffer.h"
+#include "lhiew/clipboard.h"
 #include "lhiew/input.h"
 #include "lhiew/disassembler.h"
 #include "lhiew/editor.h"
+#include "lhiew/file_buffer.h"
+#include "lhiew/render.h"
 #include "lhiew/terminal.h"
+
+#include <fcntl.h>
 
 static void setup_text_mode(size_t nbytes, size_t cols) {
     RESET_GLOBAL_CFG();
@@ -384,6 +390,166 @@ static void test_goto_moves_only_to_offsets_in_the_file(void) {
     ASSERT_EQ(global_cfg.cur_byte, (size_t)0x11f);
 }
 
+static void test_info_panel_open_render_and_close(void) {
+    char path[] = "/tmp/lhiew-info-XXXXXX";
+    int fd = mkstemp(path);
+    ASSERT(fd >= 0);
+    const char payload[] = "Hello Info Panel!";
+    ASSERT_EQ(write(fd, payload, sizeof(payload) - 1), (ssize_t)(sizeof(payload) - 1));
+    close(fd);
+
+    RESET_GLOBAL_CFG();
+    info_panel_close();
+    screenshot_prompt_close();
+    editor_set_beep(0);
+    ASSERT(open_file(path));
+    editor_resize(24, 80);
+    editor_set_status_message("Simulated last error");
+
+    editor_dispatch_key(ALT_I);
+    ASSERT(info_panel_is_open());
+
+    append_buffer ab = ABUF_INIT;
+    editor_draw_screen(&ab);
+    ASSERT(ab.buffer != NULL);
+    ASSERT(strstr(ab.buffer, "File & System Information") != NULL);
+    ASSERT(strstr(ab.buffer, "17 bytes") != NULL);
+    ASSERT(strstr(ab.buffer, "Format:") != NULL);
+    ASSERT(strstr(ab.buffer, "Free memory:") != NULL);
+    ASSERT(strstr(ab.buffer, "Simulated last error") != NULL);
+    ASSERT(strstr(ab.buffer, "lhiew-info-") != NULL);
+    free_append_buffer(&ab);
+
+    editor_dispatch_key('\x1b');
+    ASSERT(!info_panel_is_open());
+
+    editor_dispatch_key('?');
+    ASSERT(info_panel_is_open());
+    editor_resize(5, 24);
+    append_buffer small_ab = ABUF_INIT;
+    editor_draw_screen(&small_ab);
+    ASSERT(small_ab.buffer != NULL);
+    ASSERT(strstr(small_ab.buffer, "File & System Informati~") != NULL);
+    free_append_buffer(&small_ab);
+
+    editor_dispatch_key('?');
+    ASSERT(!info_panel_is_open());
+
+    free_disassembler_buffer();
+    if (global_cfg.fp) {
+        fclose(global_cfg.fp);
+        global_cfg.fp = NULL;
+    }
+    free(global_cfg.filename);
+    global_cfg.filename = NULL;
+    unlink(path);
+}
+
+static void test_screenshot_prompt_file_and_clipboard(void) {
+    char open_path[] = "/tmp/lhiew-shot-src-XXXXXX";
+    char out_path[] = "/tmp/lhiew-shot-out-XXXXXX";
+    int src_fd = mkstemp(open_path);
+    ASSERT(src_fd >= 0);
+    const char payload[] = "Screenshot test payload";
+    ASSERT_EQ(write(src_fd, payload, sizeof(payload) - 1), (ssize_t)(sizeof(payload) - 1));
+    close(src_fd);
+
+    int out_fd = mkstemp(out_path);
+    ASSERT(out_fd >= 0);
+    close(out_fd);
+
+    RESET_GLOBAL_CFG();
+    info_panel_close();
+    screenshot_prompt_close();
+    ASSERT(open_file(open_path));
+    editor_resize(12, 80);
+
+    append_buffer plain = ABUF_INIT;
+    ASSERT(screenshot_capture_plain(&plain));
+    ASSERT(plain.len > 0);
+    ASSERT(memchr(plain.buffer, '\x1b', plain.len) == NULL);
+    ASSERT(strstr(plain.buffer, "Screenshot test payload") != NULL);
+    ASSERT_EQ(plain.buffer[plain.len - 1], '\n');
+    free_append_buffer(&plain);
+
+    /* Refuses to overwrite the open file. */
+    ASSERT(!screenshot_save_to_file(open_path));
+    ASSERT(strstr(global_cfg.statusmsg, "is the open file") != NULL);
+
+    /* Interactive Alt-P to save to out_path. */
+    editor_dispatch_key(ALT_P);
+    ASSERT(screenshot_prompt_is_open());
+    append_buffer prompt_ab = ABUF_INIT;
+    editor_draw_screen(&prompt_ab);
+    ASSERT(prompt_ab.buffer != NULL);
+    ASSERT(strstr(prompt_ab.buffer, "Save text screenshot") != NULL);
+    free_append_buffer(&prompt_ab);
+
+    for (size_t i = 0; out_path[i]; ++i)
+        editor_dispatch_key((unsigned char)out_path[i]);
+    editor_dispatch_key('\r');
+    ASSERT(!screenshot_prompt_is_open());
+    ASSERT(strstr(global_cfg.statusmsg, "Saved screenshot") != NULL);
+
+    FILE *fp = fopen(out_path, "rb");
+    ASSERT(fp != NULL);
+    char saved[4096];
+    size_t nread = fread(saved, 1, sizeof(saved) - 1, fp);
+    fclose(fp);
+    saved[nread] = '\0';
+    ASSERT(nread > 0);
+    ASSERT(memchr(saved, '\x1b', nread) == NULL);
+    ASSERT(strstr(saved, "Screenshot test payload") != NULL);
+
+    /* Interactive Alt-P with '*' copies to clipboard (redirect stdout to /dev/null). */
+    int saved_stdout = dup(STDOUT_FILENO);
+    ASSERT(saved_stdout >= 0);
+    int devnull = open("/dev/null", O_WRONLY);
+    ASSERT(devnull >= 0);
+    ASSERT(dup2(devnull, STDOUT_FILENO) >= 0);
+    close(devnull);
+
+    editor_dispatch_key(ALT_P);
+    ASSERT(screenshot_prompt_is_open());
+    editor_dispatch_key('*');
+    editor_dispatch_key('\r');
+
+    ASSERT(dup2(saved_stdout, STDOUT_FILENO) >= 0);
+    close(saved_stdout);
+
+    ASSERT(!screenshot_prompt_is_open());
+    ASSERT(strstr(global_cfg.statusmsg, "Copied screenshot") != NULL);
+
+    /* Esc cancels the screenshot prompt. */
+    editor_dispatch_key(ALT_P);
+    ASSERT(screenshot_prompt_is_open());
+    editor_dispatch_key('\x1b');
+    ASSERT(!screenshot_prompt_is_open());
+    ASSERT_STR_EQ(global_cfg.statusmsg, "Screenshot cancelled");
+
+    free_disassembler_buffer();
+    if (global_cfg.fp) {
+        fclose(global_cfg.fp);
+        global_cfg.fp = NULL;
+    }
+    free(global_cfg.filename);
+    global_cfg.filename = NULL;
+    unlink(open_path);
+    unlink(out_path);
+}
+
+static void test_beep_toggle_key(void) {
+    setup_text_mode(32, 80);
+    editor_set_beep(0);
+    ASSERT_EQ(editor_beep_enabled(), 0);
+    editor_dispatch_key(ALT_B);
+    ASSERT_EQ(editor_beep_enabled(), 1);
+    ASSERT_STR_EQ(global_cfg.statusmsg, "Beeps: on");
+    editor_dispatch_key(ALT_B);
+    ASSERT_EQ(editor_beep_enabled(), 0);
+    ASSERT_STR_EQ(global_cfg.statusmsg, "Beeps: off");
+}
+
 int main(void) {
     printf("test_input:\n");
     RUN_TEST(test_move_right);
@@ -408,5 +574,8 @@ int main(void) {
     RUN_TEST(test_pages_and_row_boundaries_clamp_without_overflow);
     RUN_TEST(test_hex_pairs_respect_separators_and_capacity);
     RUN_TEST(test_goto_moves_only_to_offsets_in_the_file);
+    RUN_TEST(test_info_panel_open_render_and_close);
+    RUN_TEST(test_screenshot_prompt_file_and_clipboard);
+    RUN_TEST(test_beep_toggle_key);
     TEST_REPORT();
 }

@@ -85,7 +85,6 @@ the user's side. For what LHiew already does, see [README.md](README.md),
 - [ ] **File navigator.** A directory browser with sorting, filters and stored folders.
 - [ ] **Partition and filesystem browser** for block devices.
 - [ ] **HEM plugins.** `.hem` modules are Windows code; running them is not planned.
-- [ ] **Information panel, screenshots and beeps.**
 - [ ] **More settings.** Colors, the path of the `.names` file, and the step of
   `Ctrl-Left` and `Ctrl-Right`.
 
