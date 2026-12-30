@@ -70,7 +70,6 @@ the user's side. For what LHiew already does, see [README.md](README.md),
 - [ ] **Several open files.** `global_cfg` holds one file. Split its per-file state into a
   structure first; the file history, `argv` stepping and multi-file search follow.
 - [ ] **File navigator.** A directory browser with sorting, filters and stored folders.
-- [ ] **Partition and filesystem browser** for block devices.
 - [ ] **HEM plugins.** `.hem` modules are Windows code; running them is not planned.
 - [ ] **Information panel, screenshots and beeps.**
 - [ ] **More settings.** Colors, the path of the `.names` file, and the step of
