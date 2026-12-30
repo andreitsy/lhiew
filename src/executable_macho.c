@@ -92,6 +92,52 @@ static int macho_vaddr_to_offset(const machoSeg *segs, size_t count,
     return 0;
 }
 
+typedef struct machoField {
+    size_t offset;
+    unsigned width;
+    uint64_t value;
+    char label[128];
+} machoField;
+
+typedef struct machoFields {
+    machoField *items;
+    size_t count, capacity;
+} machoFields;
+
+static int macho_queue_field(machoFields *fields, executableInfo *info,
+                             size_t offset, unsigned width, uint64_t value,
+                             const char *label) {
+    if (fields->count == fields->capacity) {
+        size_t next = fields->capacity ? fields->capacity * 2 : 32;
+        machoField *grown = realloc(fields->items, next * sizeof(*grown));
+        if (!grown)
+            return exe_error(info, EXE_LIMIT, "Not enough memory for Mach-O fields");
+        fields->items = grown;
+        fields->capacity = next;
+    }
+    machoField *f = &fields->items[fields->count++];
+    f->offset = offset;
+    f->width = width;
+    f->value = value;
+    snprintf(f->label, sizeof(f->label), "%s", label);
+    return 1;
+}
+
+static int macho_add_hex_field(executableInfo *info, size_t offset, unsigned width,
+                               int be, uint64_t value, const char *label) {
+    executableRow *row = exe_add(info, EXE_HEADER, offset, width, "%s", label);
+    if (!row)
+        return 0;
+    row->ordinal_offset = offset;
+    row->ordinal_width = width;
+    row->field_value = value;
+    row->field_max = width == 8 ? UINT64_MAX : UINT32_MAX;
+    row->is_hex_field = 1;
+    row->big_endian_field = be;
+    row->editable = 1;
+    return 1;
+}
+
 int exe_parse_macho_at(byteSource *file, size_t base_offset, size_t slice_size,
                        executableInfo *info) {
     snprintf(info->format, sizeof(info->format), "Mach-O");
@@ -134,6 +180,17 @@ int exe_parse_macho_at(byteSource *file, size_t base_offset, size_t slice_size,
 
     machoSeg *segs = NULL;
     size_t seg_count = 0, seg_cap = 0;
+    machoFields fields = {0};
+    char flabel[128];
+
+    snprintf(flabel, sizeof(flabel), "Field filetype=0x%08" PRIx32, filetype);
+    if (!macho_queue_field(&fields, info, base_offset + 12, 4, filetype, flabel))
+        return 0;
+    snprintf(flabel, sizeof(flabel), "Field flags=0x%08" PRIx32, flags);
+    if (!macho_queue_field(&fields, info, base_offset + 24, 4, flags, flabel)) {
+        free(fields.items);
+        return 0;
+    }
 
     int has_symtab = 0;
     uint32_t symoff = 0, nsyms = 0, stroff = 0, strsize = 0;
@@ -159,6 +216,7 @@ int exe_parse_macho_at(byteSource *file, size_t base_offset, size_t slice_size,
             int seg64 = cmd == 0x19u;
             size_t fixed = seg64 ? 72 : 56;
             size_t stride = seg64 ? 80 : 68;
+            unsigned w = seg64 ? 8u : 4u;
             if (cmdsize < fixed) {
                 ok = exe_error(info, EXE_MALFORMED, "Truncated Mach-O segment command");
                 break;
@@ -174,6 +232,9 @@ int exe_parse_macho_at(byteSource *file, size_t base_offset, size_t slice_size,
             uint64_t vmsize = seg64 ? read_u64(p + 32, be) : read_u32(p + 28, be);
             uint64_t fileoff = seg64 ? read_u64(p + 40, be) : read_u32(p + 32, be);
             uint64_t filesize = seg64 ? read_u64(p + 48, be) : read_u32(p + 36, be);
+            uint32_t maxprot = read_u32(p + (seg64 ? 56 : 40), be);
+            uint32_t initprot = read_u32(p + (seg64 ? 60 : 44), be);
+            uint32_t segflags = read_u32(p + (seg64 ? 68 : 52), be);
             if (!byte_span(size, fileoff, filesize)) {
                 ok = exe_error(info, EXE_MALFORMED, "Mach-O segment extends past file");
                 break;
@@ -185,6 +246,7 @@ int exe_parse_macho_at(byteSource *file, size_t base_offset, size_t slice_size,
             }
             char segname[17];
             copy_fixed_name(p + 8, 16, segname);
+            const char *seg_tag = segname[0] ? segname : "(unnamed)";
             size_t jump_off = filesize ? abs_fileoff : offset;
             size_t jump_len = filesize ? (size_t)filesize : cmdsize;
             if (!exe_add(info, EXE_REGION, jump_off, jump_len,
@@ -193,6 +255,29 @@ int exe_parse_macho_at(byteSource *file, size_t base_offset, size_t slice_size,
                 ok = 0;
                 break;
             }
+            snprintf(flabel, sizeof(flabel),
+                     seg64 ? "Field Segment %s vmaddr=0x%016" PRIx64
+                           : "Field Segment %s vmaddr=0x%08" PRIx64, seg_tag, vmaddr);
+            if (!macho_queue_field(&fields, info, offset + 24, w, vmaddr, flabel)) { ok = 0; break; }
+            snprintf(flabel, sizeof(flabel),
+                     seg64 ? "Field Segment %s vmsize=0x%016" PRIx64
+                           : "Field Segment %s vmsize=0x%08" PRIx64, seg_tag, vmsize);
+            if (!macho_queue_field(&fields, info, offset + (seg64 ? 32 : 28), w, vmsize, flabel)) { ok = 0; break; }
+            snprintf(flabel, sizeof(flabel),
+                     seg64 ? "Field Segment %s fileoff=0x%016" PRIx64
+                           : "Field Segment %s fileoff=0x%08" PRIx64, seg_tag, fileoff);
+            if (!macho_queue_field(&fields, info, offset + (seg64 ? 40 : 32), w, fileoff, flabel)) { ok = 0; break; }
+            snprintf(flabel, sizeof(flabel),
+                     seg64 ? "Field Segment %s filesize=0x%016" PRIx64
+                           : "Field Segment %s filesize=0x%08" PRIx64, seg_tag, filesize);
+            if (!macho_queue_field(&fields, info, offset + (seg64 ? 48 : 36), w, filesize, flabel)) { ok = 0; break; }
+            snprintf(flabel, sizeof(flabel), "Field Segment %s maxprot=0x%08" PRIx32, seg_tag, maxprot);
+            if (!macho_queue_field(&fields, info, offset + (seg64 ? 56 : 40), 4, maxprot, flabel)) { ok = 0; break; }
+            snprintf(flabel, sizeof(flabel), "Field Segment %s initprot=0x%08" PRIx32, seg_tag, initprot);
+            if (!macho_queue_field(&fields, info, offset + (seg64 ? 60 : 44), 4, initprot, flabel)) { ok = 0; break; }
+            snprintf(flabel, sizeof(flabel), "Field Segment %s flags=0x%08" PRIx32, seg_tag, segflags);
+            if (!macho_queue_field(&fields, info, offset + (seg64 ? 68 : 52), 4, segflags, flabel)) { ok = 0; break; }
+
             for (uint32_t j = 0; j < nsects; ++j) {
                 size_t sect_hdr_off = offset + fixed + (size_t)j * stride;
                 uint8_t s[80];
@@ -218,6 +303,22 @@ int exe_parse_macho_at(byteSource *file, size_t base_offset, size_t slice_size,
                     ok = 0;
                     break;
                 }
+                snprintf(flabel, sizeof(flabel),
+                         seg64 ? "Field Section %s,%s addr=0x%016" PRIx64
+                               : "Field Section %s,%s addr=0x%08" PRIx64,
+                         ssegname, sectname, saddr);
+                if (!macho_queue_field(&fields, info, sect_hdr_off + 32, w, saddr, flabel)) { ok = 0; break; }
+                snprintf(flabel, sizeof(flabel),
+                         seg64 ? "Field Section %s,%s size=0x%016" PRIx64
+                               : "Field Section %s,%s size=0x%08" PRIx64,
+                         ssegname, sectname, ssize);
+                if (!macho_queue_field(&fields, info, sect_hdr_off + (seg64 ? 40 : 36), w, ssize, flabel)) { ok = 0; break; }
+                snprintf(flabel, sizeof(flabel), "Field Section %s,%s offset=0x%08" PRIx32,
+                         ssegname, sectname, soff);
+                if (!macho_queue_field(&fields, info, sect_hdr_off + (seg64 ? 48 : 40), 4, soff, flabel)) { ok = 0; break; }
+                snprintf(flabel, sizeof(flabel), "Field Section %s,%s flags=0x%08" PRIx32,
+                         ssegname, sectname, sflags);
+                if (!macho_queue_field(&fields, info, sect_hdr_off + (seg64 ? 64 : 56), 4, sflags, flabel)) { ok = 0; break; }
             }
         } else if (cmd == 0x80000028u) { /* LC_MAIN */
             if (cmdsize < 24) {
@@ -234,6 +335,10 @@ int exe_parse_macho_at(byteSource *file, size_t base_offset, size_t slice_size,
                 ok = 0;
                 break;
             }
+            snprintf(flabel, sizeof(flabel), "Field LC_MAIN entryoff=0x%016" PRIx64, entryoff);
+            if (!macho_queue_field(&fields, info, offset + 8, 8, entryoff, flabel)) { ok = 0; break; }
+            snprintf(flabel, sizeof(flabel), "Field LC_MAIN stacksize=0x%016" PRIx64, stacksize);
+            if (!macho_queue_field(&fields, info, offset + 16, 8, stacksize, flabel)) { ok = 0; break; }
         } else if (cmd == 0x2u) { /* LC_SYMTAB */
             if (cmdsize < 24) {
                 ok = exe_error(info, EXE_MALFORMED, "Truncated Mach-O LC_SYMTAB command");
@@ -272,16 +377,25 @@ int exe_parse_macho_at(byteSource *file, size_t base_offset, size_t slice_size,
                 ok = exe_error(info, EXE_MALFORMED, "Invalid Mach-O dylib name");
                 break;
             }
-            if (!exe_add(info, EXE_MODULE, offset, cmdsize, "Dylib %s", dylib)) {
+            executableRow *drow = exe_add(info, EXE_MODULE, offset, cmdsize, "Dylib %s", dylib);
+            if (!drow) {
                 ok = 0;
                 break;
             }
+            drow->name_offset = chars;
+            drow->name_length = len;
+            drow->editable = 1;
         }
         offset += cmdsize;
     }
 
     if (ok && offset != end)
         ok = exe_error(info, EXE_MALFORMED, "Mach-O load commands do not fill sizeofcmds");
+
+    for (size_t i = 0; ok && i < fields.count; ++i) {
+        const machoField *f = &fields.items[i];
+        ok = macho_add_hex_field(info, f->offset, f->width, be, f->value, f->label);
+    }
 
     if (ok && has_symtab && nsyms) {
         size_t stride = wide ? 16 : 12;
@@ -290,8 +404,19 @@ int exe_parse_macho_at(byteSource *file, size_t base_offset, size_t slice_size,
             ok = exe_error(info, EXE_MALFORMED, "Invalid Mach-O symbol/string table span");
         } else {
             size_t abs_symoff = base_offset + (size_t)symoff;
+            size_t sym_bytes = (size_t)nsyms * stride;
             size_t abs_stroff = base_offset + (size_t)stroff;
             size_t str_end = abs_stroff + strsize;
+            for (size_t k = 0; k < info->count; ++k) {
+                executableRow *r = &info->rows[k];
+                if (!r->editable) continue;
+                size_t edit_off = r->name_offset != SIZE_MAX ? r->name_offset : r->ordinal_offset;
+                size_t edit_len = r->name_offset != SIZE_MAX ? r->name_length + 1 : r->ordinal_width;
+                if (byte_overlap(edit_off, edit_len, abs_symoff, sym_bytes) ||
+                    byte_overlap(edit_off, edit_len, abs_stroff, strsize)) {
+                    r->editable = 0;
+                }
+            }
             for (uint32_t i = 0; ok && i < nsyms; ++i) {
                 size_t rec_off = abs_symoff + (size_t)i * stride;
                 uint8_t sym[16];
@@ -328,6 +453,7 @@ int exe_parse_macho_at(byteSource *file, size_t base_offset, size_t slice_size,
         }
     }
 
+    free(fields.items);
     free(segs);
     return ok;
 }

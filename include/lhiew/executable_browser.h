@@ -38,6 +38,10 @@ void executable_draw_row(append_buffer *ab, const executableRow *row, size_t wid
    with a status message, if the row is read-only or the value does not fit. */
 int executable_encode_edit(const executableRow *row, const char *input, size_t length,
                            executableEdit *edit);
+/* Nonzero if applying edit to base leaves the executable (or selected slice)
+   valid and introduces no new table problem; zero, with a status message, otherwise. */
+int executable_validate_edit_source(byteSource *base, int slice_selected,
+                                    size_t slice_index, const executableEdit *edit);
 void executable_browser_open(void);
 void executable_browser_keypress(int key);
 void executable_browser_draw(append_buffer *ab);

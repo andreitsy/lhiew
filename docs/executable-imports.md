@@ -1,13 +1,17 @@
 # Executable headers and import editing
 
-LHiew can browse **PE32/PE32+, NE, LE, LX and i386 NLM v4** files and edit
-existing import names and ordinals in place. It reads file bytes; it does not
-load or execute the inspected program or its dependencies.
+LHiew can browse **ELF, Mach-O, PE32/PE32+, TE, MZ, NE, LE, LX and i386 NLM v4**
+files and edit existing import/export names, ordinals, and fixed-width header
+fields in place across **PE32/PE32+, Mach-O, NE, LE, LX and i386 NLM v4**. It
+reads file bytes; it does not load or execute the inspected program or its
+dependencies.
 
-Names retain their exact byte length, ordinal fields retain their width, and
-the file keeps its original size. Adding/removing imports, moving tables,
-converting name imports to ordinal imports, and editing exports or headers other
-than the PE fields listed below are not implemented.
+Names retain their exact byte length, ordinal and hexadecimal header fields
+retain their exact width and endianness, and the file keeps its original size.
+Every structured edit is re-parsed before staging, so values that make the
+header or its tables malformed or unsupported are rejected. Adding/removing
+imports, moving tables, or converting name imports to ordinal imports are not
+implemented.
 
 ## Reachable workflow
 
@@ -20,13 +24,16 @@ than the PE fields listed below are not implemented.
 4. **Enter** opens the selected record or region in hex view. Use F8 to reopen
    the browser. Region rows represent the underlying file data or table record;
    they do not uniformly represent runtime addresses.
-5. Select an editable module, function name or ordinal and press **F3**. LHiew
-   secures `<filename>.backup` before enabling edits. **Ctrl-U** clears the
-   current value; Backspace removes its last character. Type the replacement.
+5. Select an editable module, function or export name, ordinal, or hexadecimal
+   header field and press **F3**. LHiew secures `<filename>.backup` before
+   enabling edits. **Ctrl-U** clears the current value; Backspace removes its
+   last character. Type the replacement.
 6. Press **Enter** to stage the change. A name must have exactly the original
-   number of bytes; an ordinal is decimal and must fit the existing field.
-   Invalid input leaves the original field unchanged. Input accepts printable
-   ASCII; use the raw hex editor when working with other name encodings.
+   number of bytes; an ordinal is decimal and must fit the existing field; a
+   header field is hexadecimal (`0x...` optional) and must leave a valid
+   executable accepted by the parser. Invalid input leaves the original field
+   unchanged. Input accepts printable ASCII; use the raw hex editor when
+   working with other name encodings.
 7. **F9** saves staged bytes and keeps the browser open. **Escape** cancels an
    active field prompt; otherwise it closes the browser without discarding
    staged changes. Once back in hex editing, Escape/F10 or Ctrl-Q use the normal
@@ -52,8 +59,9 @@ LHiew does not verify whether a replacement symbol exists in a target module.
 
 | Format | Browsing and existing-field edits | Limits |
 |---|---|---|
-| PE32 / PE32+ | Header summary (with UTC timestamp), sections, editable `ImageBase`/`TimeDateStamp`/section fields, standard and delay-load imports, exports (with forwarders and MSVC C++ undecoration), 3-level resources (with extraction), `.pdata` exception handlers, and base relocation fixup highlighting | Bound and delay imports are browse-only; inconsistent or overlapping metadata is not editable; export names and resources are read-only |
-| NE | Header, segments, module references, per-segment imported names/ordinals (including additive fixups), and Resident/Non-Resident Name Table exports; 16-bit ordinal fields | Windows self-loading modules are unsupported; standard ordered name/entry tables required; iterated segments stay encoded |
+| PE32 / PE32+ | Header summary (with UTC timestamp), sections, editable COFF/Optional header fields (`Characteristics`, `AddressOfEntryPoint`, `ImageBase`, `TimeDateStamp`, alignments, image/header sizes, `CheckSum`, `Subsystem`, `DllCharacteristics`), populated data directory RVAs/sizes, section sizes/addresses/flags, standard and unbound delay-load imports, bound import directory timestamps and module names, export names and timestamps/ordinal base (with forwarders and MSVC C++ undecoration), 3-level resources (with extraction), `.pdata` exception handlers, and base relocation fixup highlighting | Pre-bound standard imports (whose IAT holds resolved addresses), bound delay imports, inconsistent or overlapping metadata, ordinal-only exports, and resources are read-only |
+| Mach-O | 32/64-bit little- and big-endian headers, universal slices, editable header `filetype`/`flags`, `LC_SEGMENT`/`LC_SEGMENT_64` and section address/size/offset/protection/flag fields, `LC_MAIN` `entryoff`/`stacksize`, and `LC_LOAD*_DYLIB` library names; symbol table browsing | Symbol table entries and universal fat headers are read-only |
+| NE | Header, segments, editable header `Flags`, `AutoDataSeg`, `HeapSize`, `StackSize`, `EntryCSIP`, `InitSSSP`, `TargetOS`, segment descriptor `Sector`/`Length`/`Flags`/`MinAlloc`, module references, per-segment imported names/ordinals (including additive fixups), and editable Resident/Non-Resident Name Table export names; 16-bit ordinal fields | Windows self-loading modules are unsupported; standard ordered name/entry tables required; iterated segments stay encoded |
 | LE / LX | Header, object records, module names, external name/ordinal fixups (including source lists and additive forms), and Resident/Non-Resident Name Table exports; existing 8/16/32-bit ordinal fields | Little-endian format level 0 only; nonzero fixup checksum makes imports read-only; overloaded procedure names and entry-table forwarders are not decoded |
 | NLM | Primary i386 v4 header, code/data images, module dependencies and global imported symbols | Other versions/CPUs and shared-image import extensions are unsupported; imports have global names, not per-symbol DLL associations |
 
@@ -61,13 +69,17 @@ For unbound PE ordinal imports, the lookup table and matching import-address
 table are changed together. Existing encoding flag bits are retained. If a
 bound PE has no independent lookup table, symbol names/ordinals cannot be
 recovered from its resolved addresses and are not invented. PE delay-load
-imports (`ImgDelayDescr`, both RVA-based and VA-based) are decoded alongside
-standard imports as read-only `[delay]` rows. In the `F8` browser, `Tab` cycles
-available views (`Imports`, `Headers/regions`, `Exports`, `Resources`,
-`Exceptions`); `F9` (when not editing), `F12`, and `Alt-F4` jump directly to
-Exports, Resources, and Exceptions, and `F2` extracts a selected resource to
-disk. PE base relocations and DOS MZ relocation spans are highlighted in Hex
-and Disassembler views.
+imports (`ImgDelayDescr`, both RVA-based and VA-based) are editable in place
+when unbound (`rvaINT != 0` and `dwTimeStamp == 0`), alongside editable
+descriptor `grAttrs` and `TimeDateStamp` header fields; bound delay imports are
+shown as read-only. Bound import directory records (`Directory 11`) expose
+editable module/forwarder names and timestamps in `Headers/regions`, while
+standard `Directory 1` imports remain read-only until unbound. In the `F8`
+browser, `Tab` cycles available views (`Imports`, `Headers/regions`, `Exports`,
+`Resources`, `Exceptions`); `F9` (when not editing), `F12`, and `Alt-F4` jump
+directly to Exports, Resources, and Exceptions, and `F2` extracts a selected
+resource to disk. PE base relocations and DOS MZ relocation spans are
+highlighted in Hex and Disassembler views.
 
 NE segment rows jump to encoded segment bytes, or the segment descriptor when
 no file data exists. LE/LX object rows show address/size/flags/page information

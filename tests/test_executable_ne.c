@@ -1,4 +1,6 @@
+#include "lhiew/types.h"
 #include "lhiew/executable.h"
+#include "lhiew/executable_browser.h"
 #include "test_harness.h"
 #include "test_bytes.h"
 
@@ -343,6 +345,14 @@ static void test_ne_self_loading_is_explicitly_unsupported(void) {
     executable_free(&info);
 }
 
+static executableRow *find_label(executableInfo *info, executableRowKind kind, const char *needle) {
+    for (size_t i = 0; i < info->count; ++i) {
+        if (info->rows[i].kind == kind && strstr(info->rows[i].label, needle))
+            return info->rows + i;
+    }
+    return NULL;
+}
+
 static void test_ne_resident_and_nonresident_exports(void) {
     uint8_t data[1024];
     make_ne(data);
@@ -372,9 +382,89 @@ static void test_ne_resident_and_nonresident_exports(void) {
     ASSERT(e0 && e1);
     ASSERT(find_row(&info, EXE_EXPORT, 2) == NULL);
     ASSERT_EQ(e0->ordinal, 3u);
+    ASSERT(e0->editable);
     ASSERT_STR_EQ(e0->label, "WndProc (#3 resident)");
     ASSERT_EQ(e1->ordinal, 9u);
+    ASSERT(e1->editable);
     ASSERT_STR_EQ(e1->label, "Helper (#9 non-resident)");
+
+    executableEdit edit;
+    ASSERT(executable_encode_edit(e0, "DlgProc", 7, &edit));
+    ASSERT(executable_validate_edit_source(memory_source(data, sizeof(data)), 0, 0, &edit));
+    memcpy(data + edit.patches[0].offset, edit.patches[0].bytes, edit.patches[0].length);
+    ASSERT(executable_encode_edit(e1, "Worker", 6, &edit));
+    ASSERT(executable_validate_edit_source(memory_source(data, sizeof(data)), 0, 0, &edit));
+    memcpy(data + edit.patches[0].offset, edit.patches[0].bytes, edit.patches[0].length);
+
+    executable_parse(memory_source(data, sizeof(data)), &info);
+    ASSERT_EQ(info.status, EXE_OK);
+    e0 = find_row(&info, EXE_EXPORT, 0);
+    e1 = find_row(&info, EXE_EXPORT, 1);
+    ASSERT(e0 && e1);
+    ASSERT_STR_EQ(e0->label, "DlgProc (#3 resident)");
+    ASSERT_STR_EQ(e1->label, "Worker (#9 non-resident)");
+    executable_free(&info);
+}
+
+static void test_ne_editable_headers_and_validation(void) {
+    uint8_t data[1024];
+    make_ne(data);
+    executableInfo info = {0};
+    executable_parse(memory_source(data, sizeof(data)), &info);
+    ASSERT_EQ(info.status, EXE_OK);
+
+    executableRow *flags = find_label(&info, EXE_HEADER, "Field Flags=");
+    executableRow *heap = find_label(&info, EXE_HEADER, "Field HeapSize=");
+    executableRow *csip = find_label(&info, EXE_HEADER, "Field EntryCSIP=");
+    executableRow *os = find_label(&info, EXE_HEADER, "Field TargetOS=");
+    executableRow *seg_sec = find_label(&info, EXE_HEADER, "Field Seg1 Sector=");
+    executableRow *seg_min = find_label(&info, EXE_HEADER, "Field Seg1 MinAlloc=");
+    ASSERT(flags && heap && csip && os && seg_sec && seg_min);
+    ASSERT(flags->editable && heap->editable && csip->editable && os->editable);
+    ASSERT_EQ(os->ordinal_width, 1u);
+    ASSERT_EQ(os->field_max, UINT64_C(0xff));
+    ASSERT_EQ(flags->ordinal_width, 2u);
+    ASSERT_EQ(csip->ordinal_width, 4u);
+
+    executableEdit edit;
+    /* Setting self-loading flag (0x0800) on Windows NE (TargetOS=2) is rejected. */
+    ASSERT(executable_encode_edit(flags, "0x0800", 6, &edit));
+    ASSERT(!executable_validate_edit_source(memory_source(data, sizeof(data)), 0, 0, &edit));
+    /* Segment sector past EOF and CS > segments are rejected. */
+    ASSERT(executable_encode_edit(seg_sec, "0x0200", 6, &edit));
+    ASSERT(!executable_validate_edit_source(memory_source(data, sizeof(data)), 0, 0, &edit));
+    ASSERT(executable_encode_edit(csip, "0x00020000", 10, &edit));
+    ASSERT(!executable_validate_edit_source(memory_source(data, sizeof(data)), 0, 0, &edit));
+    /* 1-byte overflow rejected. */
+    ASSERT(!executable_encode_edit(os, "0x100", 5, &edit));
+
+    /* Valid edits apply and reparse cleanly. */
+    ASSERT(executable_encode_edit(heap, "0x0400", 6, &edit));
+    ASSERT(executable_validate_edit_source(memory_source(data, sizeof(data)), 0, 0, &edit));
+    memcpy(data + edit.patches[0].offset, edit.patches[0].bytes, edit.patches[0].length);
+
+    ASSERT(executable_encode_edit(csip, "0x00010004", 10, &edit));
+    ASSERT(executable_validate_edit_source(memory_source(data, sizeof(data)), 0, 0, &edit));
+    memcpy(data + edit.patches[0].offset, edit.patches[0].bytes, edit.patches[0].length);
+
+    ASSERT(executable_encode_edit(os, "0x01", 4, &edit));
+    ASSERT(executable_validate_edit_source(memory_source(data, sizeof(data)), 0, 0, &edit));
+    memcpy(data + edit.patches[0].offset, edit.patches[0].bytes, edit.patches[0].length);
+
+    ASSERT(executable_encode_edit(seg_min, "0x0080", 6, &edit));
+    ASSERT(executable_validate_edit_source(memory_source(data, sizeof(data)), 0, 0, &edit));
+    memcpy(data + edit.patches[0].offset, edit.patches[0].bytes, edit.patches[0].length);
+
+    executable_parse(memory_source(data, sizeof(data)), &info);
+    ASSERT_EQ(info.status, EXE_OK);
+    heap = find_label(&info, EXE_HEADER, "Field HeapSize=");
+    csip = find_label(&info, EXE_HEADER, "Field EntryCSIP=");
+    os = find_label(&info, EXE_HEADER, "Field TargetOS=");
+    seg_min = find_label(&info, EXE_HEADER, "Field Seg1 MinAlloc=");
+    ASSERT(heap && heap->field_value == UINT64_C(0x0400));
+    ASSERT(csip && csip->field_value == UINT64_C(0x00010004));
+    ASSERT(os && os->field_value == UINT64_C(0x01));
+    ASSERT(seg_min && seg_min->field_value == UINT64_C(0x0080));
     executable_free(&info);
 }
 
@@ -394,5 +484,6 @@ int main(void) {
     RUN_TEST(test_ne_iterated_and_additive_fixups);
     RUN_TEST(test_ne_self_loading_is_explicitly_unsupported);
     RUN_TEST(test_ne_resident_and_nonresident_exports);
+    RUN_TEST(test_ne_editable_headers_and_validation);
     TEST_REPORT();
 }

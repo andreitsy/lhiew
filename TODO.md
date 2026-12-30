@@ -62,9 +62,6 @@ the user's side. For what LHiew already does, see [README.md](README.md),
 
 ## Executables
 
-- [ ] **More editable headers.** PE directories and flags, delay and bound imports, and the
-  headers of Mach-O and NE files are read-only. Each field needs a fixed width and a
-  parser that accepts the result.
 - [ ] **Sorting.** Sort imports by name or library, exports by name, and resources by type,
   offset or size.
 - [ ] **Import table rebuilding.** Adding entries needs free space in a section, or a new

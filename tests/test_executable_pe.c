@@ -617,7 +617,9 @@ static void test_pe_exports_named_ordinal_forwarded_and_undecorated(void) {
         ASSERT(e0->has_ordinal);
         ASSERT_EQ(e0->name_offset, (size_t)0x690);
         ASSERT_EQ(e0->name_length, (size_t)11);
-        ASSERT(!e0->editable);
+        ASSERT(e0->editable);
+        ASSERT(e1->editable);
+        ASSERT(e2->editable);
         ASSERT(strstr(e0->label, "SAMPLE.dll!PlainExport") != NULL);
 
         ASSERT_EQ(e1->offset, (size_t)0x220);
@@ -632,7 +634,33 @@ static void test_pe_exports_named_ordinal_forwarded_and_undecorated(void) {
         ASSERT_EQ(e3->offset, (size_t)0x230);
         ASSERT_EQ(e3->ordinal, 8u);
         ASSERT_EQ(e3->name_offset, SIZE_MAX);
+        ASSERT(!e3->editable);
         ASSERT(strstr(e3->label, "#8") != NULL);
+
+        /* Export header fields and in-place export name editing + validation. */
+        executableRow *exp_ts = find_label(&info, EXE_HEADER, "Field Export TimeDateStamp=");
+        executableRow *exp_base = find_label(&info, EXE_HEADER, "Field Export OrdinalBase=");
+        ASSERT(exp_ts && exp_ts->editable && exp_base && exp_base->editable);
+        ASSERT_EQ(exp_base->field_value, UINT64_C(5));
+
+        executableEdit edit;
+        ASSERT(executable_encode_edit(e0, "RenamedFunc", 11, &edit));
+        ASSERT(executable_validate_edit_source(memory_source(data, sizeof(data)), 0, 0, &edit));
+        memcpy(data + edit.patches[0].offset, edit.patches[0].bytes, edit.patches[0].length);
+
+        /* Overflowing OrdinalBase (UINT32_MAX with slot > 0) must fail validation. */
+        ASSERT(executable_encode_edit(exp_base, "0xffffffff", 10, &edit));
+        ASSERT(!executable_validate_edit_source(memory_source(data, sizeof(data)), 0, 0, &edit));
+
+        ASSERT(executable_encode_edit(exp_base, "0x10", 4, &edit));
+        ASSERT(executable_validate_edit_source(memory_source(data, sizeof(data)), 0, 0, &edit));
+        memcpy(data + edit.patches[0].offset, edit.patches[0].bytes, edit.patches[0].length);
+
+        executable_parse(memory_source(data, sizeof(data)), &info);
+        ASSERT_EQ(info.status, EXE_OK);
+        e0 = find_row(&info, EXE_EXPORT, 0);
+        ASSERT(e0 && strstr(e0->label, "SAMPLE.dll!RenamedFunc") != NULL);
+        ASSERT_EQ(e0->ordinal, 16u);
 
         executable_free(&info);
     }
@@ -779,16 +807,60 @@ static void test_pe_delay_imports_rva_and_va(void) {
         executableRow *dly_ord = find_row(&info, EXE_IMPORT, 3);
         ASSERT(std_mod && dly_mod && dly_fn && dly_ord);
         ASSERT(std_mod->editable);
-        ASSERT(!dly_mod->editable);
+        ASSERT(dly_mod->editable);
         ASSERT_STR_EQ(dly_mod->label, "Module DELAY64.dll [delay]");
         ASSERT_STR_EQ(dly_fn->label, "DELAY64.dll!DelayFunc64 [delay]");
         ASSERT_EQ(dly_fn->name_offset, (size_t)0x6d2);
         ASSERT_EQ(dly_fn->name_length, (size_t)11);
-        ASSERT(!dly_fn->editable);
+        ASSERT(dly_fn->editable);
         ASSERT_STR_EQ(dly_ord->label, "DELAY64.dll!#77 [delay]");
         ASSERT_EQ(dly_ord->ordinal, 77u);
         ASSERT(dly_ord->has_ordinal);
-        ASSERT(!dly_ord->editable);
+        ASSERT_EQ(dly_ord->mirror_offset, SIZE_MAX);
+        ASSERT(dly_ord->editable);
+
+        /* Delay descriptor fields + validation of invalid grAttrs flip. */
+        executableRow *dly_attrs = find_label(&info, EXE_HEADER, "Field DelayImport DELAY64.dll grAttrs=");
+        executableRow *dly_ts = find_label(&info, EXE_HEADER, "Field DelayImport DELAY64.dll TimeDateStamp=");
+        ASSERT(dly_attrs && dly_attrs->editable && dly_ts && dly_ts->editable);
+        executableEdit edit;
+        put64(data + OPTIONAL + 24, UINT64_C(0x140000000));
+        ASSERT(executable_encode_edit(dly_attrs, "0x0", 3, &edit));
+        ASSERT(!executable_validate_edit_source(memory_source(data, sizeof(data)), 0, 0, &edit));
+
+        /* Edit delay module, named import, and ordinal import in place. */
+        ASSERT(executable_encode_edit(dly_mod, "OTHER64.dll", 11, &edit));
+        ASSERT(executable_validate_edit_source(memory_source(data, sizeof(data)), 0, 0, &edit));
+        memcpy(data + edit.patches[0].offset, edit.patches[0].bytes, edit.patches[0].length);
+
+        ASSERT(executable_encode_edit(dly_fn, "OtherFunc64", 11, &edit));
+        ASSERT(executable_validate_edit_source(memory_source(data, sizeof(data)), 0, 0, &edit));
+        memcpy(data + edit.patches[0].offset, edit.patches[0].bytes, edit.patches[0].length);
+
+        ASSERT(executable_encode_edit(dly_ord, "99", 2, &edit));
+        ASSERT_EQ(edit.count, (size_t)1);
+        ASSERT(executable_validate_edit_source(memory_source(data, sizeof(data)), 0, 0, &edit));
+        memcpy(data + edit.patches[0].offset, edit.patches[0].bytes, edit.patches[0].length);
+
+        executable_parse(memory_source(data, sizeof(data)), &info);
+        ASSERT_EQ(info.status, EXE_OK);
+        dly_mod = find_row(&info, EXE_MODULE, 1);
+        dly_fn = find_row(&info, EXE_IMPORT, 2);
+        dly_ord = find_row(&info, EXE_IMPORT, 3);
+        ASSERT(dly_mod && dly_fn && dly_ord);
+        ASSERT_STR_EQ(dly_mod->label, "Module OTHER64.dll [delay]");
+        ASSERT_STR_EQ(dly_fn->label, "OTHER64.dll!OtherFunc64 [delay]");
+        ASSERT_STR_EQ(dly_ord->label, "OTHER64.dll!#99 [delay]");
+
+        /* Nonzero dwTimeStamp marks delay imports bound/read-only. */
+        put32(data + 0x600 + 28, 0x5f000000u);
+        executable_parse(memory_source(data, sizeof(data)), &info);
+        ASSERT_EQ(info.status, EXE_OK);
+        dly_mod = find_row(&info, EXE_MODULE, 1);
+        dly_fn = find_row(&info, EXE_IMPORT, 2);
+        dly_ord = find_row(&info, EXE_IMPORT, 3);
+        ASSERT(dly_mod && dly_fn && dly_ord);
+        ASSERT(!dly_mod->editable && !dly_fn->editable && !dly_ord->editable);
         executable_free(&info);
     }
 
@@ -1026,38 +1098,71 @@ static void test_pe_utc_timestamp_and_structured_header_edits(void) {
         executableRow *hdr = find_row(&info, EXE_HEADER, 0);
         ASSERT(hdr && strstr(hdr->label, "2023-11-14 22:13:20 UTC") != NULL);
 
+        executableRow *coff_chars = find_label(&info, EXE_HEADER, "Field Characteristics=");
+        executableRow *entry_ep = find_label(&info, EXE_HEADER, "Field AddressOfEntryPoint=");
         executableRow *imgbase = find_label(&info, EXE_HEADER, "Field ImageBase=");
         executableRow *stamp = find_label(&info, EXE_HEADER, "Field TimeDateStamp=");
-        executableRow *sec_va = find_label(&info, EXE_HEADER, "VirtualAddress=");
-        executableRow *sec_raw = find_label(&info, EXE_HEADER, "PointerToRawData=");
-        executableRow *sec_flags = find_label(&info, EXE_HEADER, "Characteristics=");
-        ASSERT(imgbase && stamp && sec_va && sec_raw && sec_flags);
+        executableRow *subsys = find_label(&info, EXE_HEADER, "Field Subsystem=");
+        executableRow *dll_chars = find_label(&info, EXE_HEADER, "Field DllCharacteristics=");
+        executableRow *dir_imp_rva = find_label(&info, EXE_HEADER, "Field Dir[1] Import RVA=");
+        executableRow *dir_imp_sz = find_label(&info, EXE_HEADER, "Field Dir[1] Import Size=");
+        executableRow *sec_vsz = find_label(&info, EXE_HEADER, "Field .idata VirtualSize=");
+        executableRow *sec_va = find_label(&info, EXE_HEADER, "Field .idata VirtualAddress=");
+        executableRow *sec_rsz = find_label(&info, EXE_HEADER, "Field .idata SizeOfRawData=");
+        executableRow *sec_raw = find_label(&info, EXE_HEADER, "Field .idata PointerToRawData=");
+        executableRow *sec_flags = find_label(&info, EXE_HEADER, "Field .idata Characteristics=");
+        ASSERT(coff_chars && entry_ep && imgbase && stamp && subsys && dll_chars);
+        ASSERT(dir_imp_rva && dir_imp_sz && sec_vsz && sec_va && sec_rsz && sec_raw && sec_flags);
+        ASSERT_EQ(coff_chars->ordinal_width, 2u);
+        ASSERT_EQ(coff_chars->field_max, UINT64_C(0xffff));
+        ASSERT_EQ(subsys->ordinal_width, 2u);
+        ASSERT_EQ(dll_chars->ordinal_width, 2u);
         ASSERT(imgbase->editable && imgbase->is_hex_field);
         ASSERT_EQ(imgbase->ordinal_width, wide ? 8u : 4u);
         ASSERT(sec_flags->editable && sec_flags->is_hex_field);
 
-        /* Encode and apply ImageBase + section Characteristics edits. */
+        /* Encode and apply ImageBase, Subsystem, DllCharacteristics & section Characteristics. */
         executableEdit edit;
         const char *new_base = wide ? "0x180000000" : "0x10000000";
         ASSERT(executable_encode_edit(imgbase, new_base, strlen(new_base), &edit));
         ASSERT_EQ(edit.count, (size_t)1);
+        ASSERT(executable_validate_edit_source(memory_source(data, sizeof(data)), 0, 0, &edit));
+        memcpy(data + edit.patches[0].offset, edit.patches[0].bytes, edit.patches[0].length);
+
+        ASSERT(executable_encode_edit(subsys, "0x3", 3, &edit));
+        ASSERT(executable_validate_edit_source(memory_source(data, sizeof(data)), 0, 0, &edit));
+        memcpy(data + edit.patches[0].offset, edit.patches[0].bytes, edit.patches[0].length);
+
+        ASSERT(executable_encode_edit(dll_chars, "0x8160", 6, &edit));
+        ASSERT(executable_validate_edit_source(memory_source(data, sizeof(data)), 0, 0, &edit));
         memcpy(data + edit.patches[0].offset, edit.patches[0].bytes, edit.patches[0].length);
 
         ASSERT(executable_encode_edit(sec_flags, "60000020", 8, &edit));
+        ASSERT(executable_validate_edit_source(memory_source(data, sizeof(data)), 0, 0, &edit));
         memcpy(data + edit.patches[0].offset, edit.patches[0].bytes, edit.patches[0].length);
 
-        /* Invalid hex / overflow rejected cleanly. */
+        /* Invalid hex / width overflow / parser-breaking edits rejected cleanly. */
+        ASSERT(!executable_encode_edit(subsys, "0x10000", 7, &edit));
         ASSERT(!executable_encode_edit(sec_flags, "0x100000000", 11, &edit));
         ASSERT(!executable_encode_edit(sec_flags, "nothex", 6, &edit));
         ASSERT(!executable_encode_edit(sec_flags, "", 0, &edit));
+
+        ASSERT(executable_encode_edit(sec_raw, "0xffff000", 9, &edit));
+        ASSERT(!executable_validate_edit_source(memory_source(data, sizeof(data)), 0, 0, &edit));
+        ASSERT(executable_encode_edit(dir_imp_rva, "0x9999000", 9, &edit));
+        ASSERT(!executable_validate_edit_source(memory_source(data, sizeof(data)), 0, 0, &edit));
 
         /* Reparse and verify updated fields. */
         executable_parse(memory_source(data, sizeof(data)), &info);
         ASSERT_EQ(info.status, EXE_OK);
         imgbase = find_label(&info, EXE_HEADER, "Field ImageBase=");
-        sec_flags = find_label(&info, EXE_HEADER, "Characteristics=");
-        ASSERT(imgbase && sec_flags);
+        subsys = find_label(&info, EXE_HEADER, "Field Subsystem=");
+        dll_chars = find_label(&info, EXE_HEADER, "Field DllCharacteristics=");
+        sec_flags = find_label(&info, EXE_HEADER, "Field .idata Characteristics=");
+        ASSERT(imgbase && subsys && dll_chars && sec_flags);
         ASSERT_EQ(imgbase->field_value, wide ? UINT64_C(0x180000000) : UINT64_C(0x10000000));
+        ASSERT_EQ(subsys->field_value, UINT64_C(3));
+        ASSERT_EQ(dll_chars->field_value, UINT64_C(0x8160));
         ASSERT_EQ(sec_flags->field_value, UINT64_C(0x60000020));
         executable_free(&info);
     }
@@ -1187,6 +1292,66 @@ static void test_pe_arm_exceptions_use_eight_byte_records(void) {
     executable_free(&info);
 }
 
+static void test_pe_bound_import_descriptor_edits(void) {
+    uint8_t data[2048];
+    make_pe(data, 0);
+    /* Place Bound Import table at RVA 0x1180 (file 0x380), size 0x40:
+       +0x00: primary descriptor (TimeDateStamp=0x11223344, OffsetModuleName=24, Forwarders=1)
+       +0x08: forwarder ref (TimeDateStamp=0x55667788, OffsetModuleName=37, Reserved=0)
+       +0x10: 8-byte zero terminator (descriptors end at rel 24)
+       +0x18 (24): "BOUNDLIB.dll\0" (13 bytes)
+       +0x25 (37): "FWDLIB.dll\0" (11 bytes) */
+    size_t bdir = directories_offset(0) + 11 * 8;
+    put32(data + bdir, 0x1180);
+    put32(data + bdir + 4, 0x40);
+    size_t boff = 0x380;
+    put32(data + boff + 0, 0x11223344u);
+    put16(data + boff + 4, 24);
+    put16(data + boff + 6, 1);
+    put32(data + boff + 8, 0x55667788u);
+    put16(data + boff + 12, 37);
+    put16(data + boff + 14, 0);
+    memcpy(data + boff + 24, "BOUNDLIB.dll", 13);
+    memcpy(data + boff + 37, "FWDLIB.dll", 11);
+
+    executableInfo info = {0};
+    executable_parse(memory_source(data, sizeof(data)), &info);
+    ASSERT_EQ(info.status, EXE_OK);
+
+    /* Standard Directory 1 rows remain bound/read-only. */
+    executableRow *std_mod = find_row(&info, EXE_MODULE, 0);
+    executableRow *std_imp = find_row(&info, EXE_IMPORT, 0);
+    ASSERT(std_mod && std_imp && !std_mod->editable && !std_imp->editable);
+
+    /* Bound directory records in Headers/regions are structured and editable. */
+    executableRow *bmod = find_label(&info, EXE_HEADER, "Field BoundImport Module=BOUNDLIB.dll");
+    executableRow *bts = find_label(&info, EXE_HEADER, "Field BoundImport BOUNDLIB.dll TimeDateStamp=");
+    executableRow *bfwd = find_label(&info, EXE_HEADER, "Field BoundImport Forwarder=FWDLIB.dll");
+    executableRow *bdir_rva = find_label(&info, EXE_HEADER, "Field Dir[11] BoundImport RVA=");
+    ASSERT(bmod && bts && bfwd && bdir_rva);
+    ASSERT(bmod->editable && bts->editable && bfwd->editable && bdir_rva->editable);
+
+    executableEdit edit;
+    ASSERT(executable_encode_edit(bmod, "PATCHLIB.dll", 12, &edit));
+    ASSERT(executable_validate_edit_source(memory_source(data, sizeof(data)), 0, 0, &edit));
+    memcpy(data + edit.patches[0].offset, edit.patches[0].bytes, edit.patches[0].length);
+
+    ASSERT(executable_encode_edit(bts, "0xaabbccdd", 10, &edit));
+    ASSERT(executable_validate_edit_source(memory_source(data, sizeof(data)), 0, 0, &edit));
+    memcpy(data + edit.patches[0].offset, edit.patches[0].bytes, edit.patches[0].length);
+
+    /* Zeroing only Dir[11] RVA while leaving Dir[11] Size != 0 is rejected by parser validation. */
+    ASSERT(executable_encode_edit(bdir_rva, "0x0", 3, &edit));
+    ASSERT(!executable_validate_edit_source(memory_source(data, sizeof(data)), 0, 0, &edit));
+
+    executable_parse(memory_source(data, sizeof(data)), &info);
+    ASSERT_EQ(info.status, EXE_OK);
+    ASSERT(find_label(&info, EXE_HEADER, "Field BoundImport Module=PATCHLIB.dll") != NULL);
+    bts = find_label(&info, EXE_HEADER, "Field BoundImport PATCHLIB.dll TimeDateStamp=");
+    ASSERT(bts && bts->field_value == UINT64_C(0xaabbccdd));
+    executable_free(&info);
+}
+
 int main(void) {
     RUN_TEST(test_pe32_and_pe64_name_and_ordinal_imports);
     RUN_TEST(test_pe_reparse_changed_name_and_mirrored_ordinal);
@@ -1214,6 +1379,7 @@ int main(void) {
     RUN_TEST(test_pe_resources_tree_and_extraction);
     RUN_TEST(test_pe_exceptions_pdata);
     RUN_TEST(test_pe_utc_timestamp_and_structured_header_edits);
+    RUN_TEST(test_pe_bound_import_descriptor_edits);
     RUN_TEST(test_pe_and_mz_fixups);
     RUN_TEST(test_pe_arm_exceptions_use_eight_byte_records);
     TEST_REPORT();
