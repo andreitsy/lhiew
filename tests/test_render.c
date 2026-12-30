@@ -7,6 +7,8 @@
 #include "lhiew/file_buffer.h"
 #include "lhiew/hex_edit.h"
 #include "lhiew/render.h"
+#include "lhiew/text_layout.h"
+#include "lhiew/xlat.h"
 
 #include <unistd.h>
 
@@ -101,6 +103,16 @@ static int frame_fits(const append_buffer *ab, size_t rows, size_t cols) {
         } else if (byte == '\n') {
             if (++row >= rows)
                 return 0;
+        } else if (byte >= 0x80) {
+            uint32_t cp = 0;
+            size_t seq_len = 0;
+            if (!xlat_decode_utf8((const uint8_t *)ab->buffer + i, ab->len - i, &cp, &seq_len))
+                return 0;
+            size_t w = text_character_columns(cp);
+            if (!w || row >= rows || col + w > cols)
+                return 0;
+            col += w;
+            i += seq_len - 1;
         } else {
             if (byte < 32 || byte >= 127 || row >= rows || col >= cols)
                 return 0;
@@ -758,6 +770,105 @@ static void test_menus_mark_the_last_item_for_a_choice_past_the_end(void) {
     teardown();
 }
 
+static void test_status_bar_utf8_filename(void) {
+    const char data[] = "ABC";
+    ASSERT(setup_file_data(data, sizeof(data) - 1));
+
+    /* Cyrillic and accented Latin filenames render intact and fit across widths. */
+    free(global_cfg.filename);
+    global_cfg.filename = strdup("/tmp/\xd0\xbe\xd1\x82\xd1\x87\xd1\x91\xd1\x82_caf\xc3\xa9.bin");
+    ASSERT(global_cfg.filename != NULL);
+    for (size_t w = 24; w <= 80; ++w) {
+        editor_resize(5, w);
+        append_buffer ab = ABUF_INIT;
+        editor_draw_screen(&ab);
+        ASSERT(frame_fits(&ab, 5, w));
+        if (w == 80) {
+            char *plain = plain_output(&ab);
+            ASSERT(strstr(plain, "\xd0\xbe\xd1\x82\xd1\x87\xd1\x91\xd1\x82_caf\xc3\xa9.bin") != NULL);
+            ASSERT(strchr(plain, '?') == NULL);
+            free(plain);
+        }
+        free_append_buffer(&ab);
+    }
+
+    /* Double-width CJK filenames fit intact when wide and truncate cleanly with '~'
+       at both odd and even column budgets without splitting UTF-8 sequences. */
+    free(global_cfg.filename);
+    global_cfg.filename = strdup("/tmp/\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e\xe3\x83\x87\xe3\x83\xbc\xe3\x82\xbf.bin");
+    ASSERT(global_cfg.filename != NULL);
+    {
+        editor_resize(5, 80);
+        append_buffer ab = ABUF_INIT;
+        editor_draw_screen(&ab);
+        ASSERT(frame_fits(&ab, 5, 80));
+        char *plain = plain_output(&ab);
+        ASSERT(strstr(plain, "\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e\xe3\x83\x87\xe3\x83\xbc\xe3\x82\xbf.bin") != NULL);
+        free(plain);
+        free_append_buffer(&ab);
+    }
+    int saw_odd_trunc = 0, saw_even_trunc = 0;
+    for (size_t w = 24; w <= 60; ++w) {
+        editor_resize(5, w);
+        append_buffer ab = ABUF_INIT;
+        editor_draw_screen(&ab);
+        ASSERT(frame_fits(&ab, 5, w));
+        free_append_buffer(&ab);
+
+        append_buffer sb = ABUF_INIT;
+        editor_draw_status_bar(&sb);
+        ASSERT(frame_fits(&sb, 2, w));
+        char *plain = plain_output(&sb);
+        if (strstr(plain, "\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e\xe3\x83\x87\xe3\x83\xbc\xe3\x82\xbf.bin") == NULL) {
+            ASSERT(strchr(plain, '~') != NULL);
+            if (w % 2)
+                saw_odd_trunc = 1;
+            else
+                saw_even_trunc = 1;
+        }
+        free(plain);
+        free_append_buffer(&sb);
+    }
+    ASSERT(saw_odd_trunc && saw_even_trunc);
+
+    /* Very tight budgets (including 0, 1, 2, 3 columns) in disassembly mode also fit. */
+    global_cfg.mode = DISASSEMBLER_MODE;
+    for (size_t w = 24; w <= 45; ++w) {
+        editor_resize(5, w);
+        append_buffer ab = ABUF_INIT;
+        editor_draw_screen(&ab);
+        ASSERT(frame_fits(&ab, 5, w));
+        free_append_buffer(&ab);
+    }
+    global_cfg.mode = TEXT_MODE;
+
+    /* Invalid UTF-8, C1 controls, soft hyphen, and combining marks fall back to '?'. */
+    const struct {
+        const char *path;
+        const char *expected;
+    } unsafe_cases[] = {
+        {"/tmp/bad_\xff\xfe.bin", "bad_??.bin"},
+        {"/tmp/c1_\xc2\x85.bin", "c1_?.bin"},
+        {"/tmp/shy_\xc2\xad.bin", "shy_?.bin"},
+        {"/tmp/comb_e\xcc\x81.bin", "comb_e?.bin"},
+    };
+    editor_resize(5, 80);
+    for (size_t i = 0; i < sizeof(unsafe_cases) / sizeof(unsafe_cases[0]); ++i) {
+        free(global_cfg.filename);
+        global_cfg.filename = strdup(unsafe_cases[i].path);
+        ASSERT(global_cfg.filename != NULL);
+        append_buffer ab = ABUF_INIT;
+        editor_draw_screen(&ab);
+        ASSERT(frame_fits(&ab, 5, 80));
+        char *plain = plain_output(&ab);
+        ASSERT(strstr(plain, unsafe_cases[i].expected) != NULL);
+        free(plain);
+        free_append_buffer(&ab);
+    }
+
+    teardown();
+}
+
 int main(void) {
     test_path(TMP_FILE, "render.bin");
     test_path(TMP_BACKUP, "render.bin.backup");
@@ -782,5 +893,6 @@ int main(void) {
     RUN_TEST(test_offset_formatting_above_four_gib);
     RUN_TEST(test_fixup_highlighting_in_hex_and_disasm);
     RUN_TEST(test_menus_mark_the_last_item_for_a_choice_past_the_end);
+    RUN_TEST(test_status_bar_utf8_filename);
     TEST_REPORT();
 }

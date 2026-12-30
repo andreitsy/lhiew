@@ -85,7 +85,6 @@ the user's side. For what LHiew already does, see [README.md](README.md),
   time, so it needs another decoder and rows that start on even offsets.
 - [ ] **Table menu.** List the character tables and show the selected one; `Alt-F8` only steps
   to the next.
-- [ ] **UTF-8 in file names.** The status bar shows other characters than ASCII as `?`.
 
 ## Suggested order
 

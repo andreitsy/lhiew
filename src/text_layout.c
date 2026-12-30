@@ -167,7 +167,7 @@ static size_t peek(textReader *reader, size_t offset, size_t wanted, const uint8
 
 /* Columns a terminal uses for character, or zero if it must not be drawn: controls,
    marks that join the character before them, and marks that change the direction. */
-static size_t character_columns(uint32_t character) {
+size_t text_character_columns(uint32_t character) {
     static locale_t utf8_locale;
     if (character < 0x80)
         return 1;
@@ -249,7 +249,7 @@ static void read_cell(textReader *reader, size_t offset, size_t column, textCell
     available = peek(reader, offset, UTF8_LENGTH_MAX, &bytes);
     uint32_t character = 0;
     size_t columns = xlat_decode_utf8(bytes, available, &character, &cell->length)
-        ? character_columns(character) : 0;
+        ? text_character_columns(character) : 0;
     if (!columns) {
         cell->glyph[0] = '?';
         return;

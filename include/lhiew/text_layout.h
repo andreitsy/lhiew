@@ -3,6 +3,7 @@
 #include "lhiew/append_buffer.h"
 
 #include <stddef.h>
+#include <stdint.h>
 
 /* Rows of Text mode.
 
@@ -49,6 +50,9 @@ size_t text_ending_at(size_t offset);
 
 /* The first byte of the character that offset is in. */
 size_t text_character_start(size_t offset);
+
+/* Columns a terminal uses for a Unicode code point, or zero if it must not be drawn. */
+size_t text_character_columns(uint32_t character);
 
 /* The column at which the row from start draws offset, before scrolling sideways. */
 size_t text_column(size_t start, size_t offset);
