@@ -33,10 +33,6 @@ Marking, coloring, writing, reading, filling, copying, moving and deleting block
 - **Sorting** — Hiew sorts imports by name, ordinal or library, exports by name, ordinal or offset, and resources by type, offset or size. LHiew keeps the order of the file.
 - **Import table rebuilding** — LHiew edits existing names and ordinals at their current byte width; it never adds or removes entries, and regenerates no checksums or signatures.
 
-## Data tools
-
-- **Crypt in the viewer** — `Alt-F3` runs a crypt program over the block, and `Ctrl-F7` while editing opens an editor that can trace, load and save programs. LHiew runs the same programs, `.cry` files included, but only as `lhiew crypt`.
-
 ## Files, sessions and environment
 
 - **Multiple files** — `F9` opens another file, `Tab` moves through the file history, `Ctrl-BkSp` lists open files, `Ctrl-F11` / `Ctrl-F12` step through command-line arguments. LHiew opens `argv[1]` and nothing else.

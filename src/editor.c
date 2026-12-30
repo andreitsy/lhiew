@@ -4,6 +4,7 @@
 #include "lhiew/analysis.h"
 #include "lhiew/architecture.h"
 #include "lhiew/color_markers.h"
+#include "lhiew/crypt.h"
 #include "lhiew/device.h"
 #include "lhiew/disassembler.h"
 #include "lhiew/executable.h"
@@ -244,6 +245,7 @@ void init_editor(size_t rows, size_t cols) {
     color_markers_clear();
     names_clear();
     macros_reset();
+    crypt_viewer_reset();
     plugin_unload_all();
     device_menu_close();
     analysis_reset_file_state();

@@ -50,11 +50,6 @@ the user's side. For what LHiew already does, see [README.md](README.md),
 - [ ] **Import table rebuilding.** Adding entries needs free space in a section, or a new
   section, and new directory entries.
 
-## Data tools
-
-- [ ] **Crypt in the viewer.** A program editor on `Ctrl-F7` and a run over the block, on top
-  of the functions behind `lhiew crypt`. Stage the result with `hex_edit_patch`.
-
 ## Files, sessions and environment
 
 - [ ] **Several open files.** `global_cfg` holds one file. Split its per-file state into a

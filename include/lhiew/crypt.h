@@ -1,5 +1,7 @@
 #pragma once
 
+#include "lhiew/append_buffer.h"
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -41,6 +43,7 @@ typedef struct cryptInstr {
     cryptReg src;
     uint64_t imm;         /* Immediate value, or 0-based target index for CRYPT_OP_LOOP. */
     unsigned line;        /* 1-based instruction number. */
+    unsigned src_line;    /* 1-based source line number. */
 } cryptInstr;
 
 typedef struct cryptProgram {
@@ -75,3 +78,14 @@ int crypt_xor_bytes(uint8_t *buf, size_t length, const uint8_t *key, size_t key_
    file and stage the modified bytes through hex_edit_patch. Returns 1 on success. */
 int crypt_xor_range(size_t offset, size_t length, const uint8_t *key, size_t key_len,
                     char *errbuf, size_t errbuf_size);
+
+/* Interactive Crypt program editor and runner (Ctrl-F7 / Alt-F3 while editing). */
+void crypt_viewer_reset(void);
+int  crypt_viewer_is_open(void);
+void crypt_viewer_open(void);
+void crypt_viewer_close(void);
+int  crypt_viewer_run_or_open(void);
+void crypt_viewer_keypress(int key);
+void crypt_viewer_draw(append_buffer *ab);
+void crypt_viewer_place_cursor(append_buffer *ab);
+const char *crypt_viewer_message(void);
