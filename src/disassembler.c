@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include "Zydis/Zydis.h"
 #include <capstone/capstone.h>
 
@@ -453,7 +454,446 @@ static const vxdServiceEntry vxd_services[] = {
     {0x0040, 0x0068, "RemoveFileSystemApiHook"},
 };
 
+#define VMM_MAX_FILE_BYTES (2u * 1024u * 1024u)
+#define VMM_NAME_MAX       63u
+
+typedef struct vmmCustomVxd {
+    uint16_t id;
+    char     name[VMM_NAME_MAX + 1];
+} vmmCustomVxd;
+
+typedef struct vmmCustomService {
+    uint16_t vxd_id;
+    uint16_t service_id;
+    char     name[VMM_NAME_MAX + 1];
+} vmmCustomService;
+
+typedef struct vmmTable {
+    vmmCustomVxd     *vxds;
+    size_t            vxd_count;
+    size_t            vxd_cap;
+    vmmCustomService *services;
+    size_t            service_count;
+    size_t            service_cap;
+} vmmTable;
+
+typedef struct vmmToken {
+    const char *ptr;
+    size_t      len;
+} vmmToken;
+
+static vmmTable custom_vmm;
+static int vmm_atexit_registered;
+
+static void vmm_table_free(vmmTable *table) {
+    if (!table)
+        return;
+    free(table->vxds);
+    free(table->services);
+    *table = (vmmTable){0};
+}
+
+static void vmm_register_cleanup(void) {
+    if (!vmm_atexit_registered) {
+        atexit(disassembler_reset_vmm);
+        vmm_atexit_registered = 1;
+    }
+}
+
+static int vmm_valid_name(const char *s, size_t len) {
+    if (!s || len < 1 || len > VMM_NAME_MAX)
+        return 0;
+    for (size_t i = 0; i < len; ++i) {
+        unsigned char c = (unsigned char)s[i];
+        if (c < 33u || c > 126u)
+            return 0;
+    }
+    return 1;
+}
+
+static int vmm_parse_hex16(const char *s, size_t len, uint16_t *out) {
+    if (!s || !len)
+        return 0;
+    int has_prefix = 0;
+    if (len >= 2 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) {
+        s += 2;
+        len -= 2;
+        has_prefix = 1;
+    }
+    if (!has_prefix && len >= 1 && (s[len - 1] == 'h' || s[len - 1] == 'H'))
+        len--;
+    if (len < 1 || len > 4)
+        return 0;
+    uint32_t value = 0;
+    for (size_t i = 0; i < len; ++i) {
+        unsigned char c = (unsigned char)s[i];
+        uint32_t digit;
+        if (c >= '0' && c <= '9')
+            digit = (uint32_t)(c - '0');
+        else if (c >= 'a' && c <= 'f')
+            digit = (uint32_t)(c - 'a' + 10);
+        else if (c >= 'A' && c <= 'F')
+            digit = (uint32_t)(c - 'A' + 10);
+        else
+            return 0;
+        value = (value << 4) | digit;
+    }
+    *out = (uint16_t)value;
+    return 1;
+}
+
+static int vmm_append_vxd(vmmTable *table, uint16_t id, const char *name, size_t len) {
+    if (!id || !vmm_valid_name(name, len))
+        return 0;
+    if (table->vxd_count == table->vxd_cap) {
+        size_t next = table->vxd_cap ? table->vxd_cap * 2 : 16;
+        if (next < table->vxd_cap || next > SIZE_MAX / sizeof(*table->vxds))
+            return 0;
+        vmmCustomVxd *grown = realloc(table->vxds, next * sizeof(*grown));
+        if (!grown)
+            return 0;
+        table->vxds = grown;
+        table->vxd_cap = next;
+    }
+    vmmCustomVxd *entry = &table->vxds[table->vxd_count++];
+    entry->id = id;
+    memcpy(entry->name, name, len);
+    entry->name[len] = '\0';
+    return 1;
+}
+
+static int vmm_append_service(vmmTable *table, uint16_t vxd_id, uint16_t service_id,
+                              const char *name, size_t len) {
+    if (!vxd_id || service_id > 0x7FFFu || !vmm_valid_name(name, len))
+        return 0;
+    if (table->service_count == table->service_cap) {
+        size_t next = table->service_cap ? table->service_cap * 2 : 32;
+        if (next < table->service_cap || next > SIZE_MAX / sizeof(*table->services))
+            return 0;
+        vmmCustomService *grown = realloc(table->services, next * sizeof(*grown));
+        if (!grown)
+            return 0;
+        table->services = grown;
+        table->service_cap = next;
+    }
+    vmmCustomService *entry = &table->services[table->service_count++];
+    entry->vxd_id = vxd_id;
+    entry->service_id = service_id;
+    memcpy(entry->name, name, len);
+    entry->name[len] = '\0';
+    return 1;
+}
+
+static int vmm_find_vxd_id_by_name(const vmmTable *table, const char *name, size_t len,
+                                   uint16_t *out_id) {
+    if (!vmm_valid_name(name, len))
+        return 0;
+    for (size_t i = table->vxd_count; i > 0; --i) {
+        const vmmCustomVxd *entry = &table->vxds[i - 1];
+        if (strlen(entry->name) == len && strncasecmp(entry->name, name, len) == 0) {
+            *out_id = entry->id;
+            return 1;
+        }
+    }
+    for (size_t i = 0; i < sizeof(vxd_names) / sizeof(vxd_names[0]); ++i) {
+        if (strlen(vxd_names[i].name) == len && strncasecmp(vxd_names[i].name, name, len) == 0) {
+            *out_id = vxd_names[i].id;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int vmm_resolve_vxd_ref(const vmmTable *table, const char *s, size_t len,
+                               uint16_t *out_id) {
+    if (vmm_find_vxd_id_by_name(table, s, len, out_id))
+        return 1;
+    uint16_t parsed = 0;
+    if (vmm_parse_hex16(s, len, &parsed) && parsed != 0) {
+        *out_id = parsed;
+        return 1;
+    }
+    return 0;
+}
+
+static void vmm_trim_span(const char **ptr, size_t *len) {
+    const char *s = *ptr;
+    size_t n = *len;
+    while (n > 0 && (s[0] == ' ' || s[0] == '\t')) {
+        s++;
+        n--;
+    }
+    while (n > 0 && (s[n - 1] == ' ' || s[n - 1] == '\t'))
+        n--;
+    *ptr = s;
+    *len = n;
+}
+
+static size_t vmm_split_tokens(const char *s, size_t len, vmmToken *tokens, size_t max_tokens) {
+    size_t count = 0;
+    size_t pos = 0;
+    while (pos < len) {
+        while (pos < len && (s[pos] == ' ' || s[pos] == '\t'))
+            pos++;
+        if (pos >= len)
+            break;
+        size_t start = pos;
+        while (pos < len && s[pos] != ' ' && s[pos] != '\t')
+            pos++;
+        if (count < max_tokens) {
+            tokens[count].ptr = s + start;
+            tokens[count].len = pos - start;
+        }
+        count++;
+        if (count > max_tokens)
+            break;
+    }
+    return count;
+}
+
+static int vmm_parse_section_header(vmmTable *table, const char *s, size_t len,
+                                    uint16_t *current_vxd_id, int *seen_section) {
+    if (len < 3 || s[0] != '[' || s[len - 1] != ']')
+        return 0;
+    const char *inner = s + 1;
+    size_t inner_len = len - 2;
+    vmm_trim_span(&inner, &inner_len);
+    if (!inner_len)
+        return 0;
+
+    const char *colon = memchr(inner, ':', inner_len);
+    if (colon) {
+        const char *left = inner;
+        size_t left_len = (size_t)(colon - inner);
+        const char *right = colon + 1;
+        size_t right_len = inner_len - left_len - 1;
+        vmm_trim_span(&left, &left_len);
+        vmm_trim_span(&right, &right_len);
+        uint16_t vxd_id = 0;
+        if (!vmm_parse_hex16(left, left_len, &vxd_id) || !vxd_id ||
+            !vmm_append_vxd(table, vxd_id, right, right_len))
+            return 0;
+        *current_vxd_id = vxd_id;
+        *seen_section = 1;
+        return 1;
+    }
+
+    vmmToken tokens[3];
+    size_t ntok = vmm_split_tokens(inner, inner_len, tokens, 2);
+    if (ntok == 1) {
+        uint16_t vxd_id = 0;
+        if (!vmm_resolve_vxd_ref(table, tokens[0].ptr, tokens[0].len, &vxd_id))
+            return 0;
+        *current_vxd_id = vxd_id;
+        *seen_section = 1;
+        return 1;
+    }
+    if (ntok == 2) {
+        uint16_t vxd_id = 0;
+        if (!vmm_parse_hex16(tokens[0].ptr, tokens[0].len, &vxd_id) || !vxd_id ||
+            !vmm_append_vxd(table, vxd_id, tokens[1].ptr, tokens[1].len))
+            return 0;
+        *current_vxd_id = vxd_id;
+        *seen_section = 1;
+        return 1;
+    }
+    return 0;
+}
+
+static int vmm_parse_line(vmmTable *table, const char *line, size_t line_len,
+                          uint16_t *current_vxd_id, int *seen_section) {
+    int indented = line_len > 0 && (line[0] == ' ' || line[0] == '\t');
+    for (size_t i = 0; i < line_len; ++i) {
+        if (line[i] == ';' || line[i] == '#') {
+            line_len = i;
+            break;
+        }
+    }
+    const char *s = line;
+    size_t len = line_len;
+    vmm_trim_span(&s, &len);
+    if (!len)
+        return 1;
+
+    for (size_t i = 0; i < len; ++i) {
+        unsigned char c = (unsigned char)s[i];
+        if (c != '\t' && (c < 32u || c > 126u))
+            return 0;
+    }
+
+    if (s[0] == '[')
+        return vmm_parse_section_header(table, s, len, current_vxd_id, seen_section);
+
+    vmmToken tokens[4];
+    size_t ntok = vmm_split_tokens(s, len, tokens, 3);
+    if (ntok == 0 || ntok > 3)
+        return 0;
+
+    if (ntok == 1) {
+        const char *eq = memchr(tokens[0].ptr, '=', tokens[0].len);
+        if (!eq)
+            return 0;
+        size_t left_len = (size_t)(eq - tokens[0].ptr);
+        const char *right = eq + 1;
+        size_t right_len = tokens[0].len - left_len - 1;
+        uint16_t vxd_id = 0;
+        if (!vmm_parse_hex16(tokens[0].ptr, left_len, &vxd_id) || !vxd_id ||
+            !vmm_append_vxd(table, vxd_id, right, right_len))
+            return 0;
+        *current_vxd_id = vxd_id;
+        return 1;
+    }
+
+    if (ntok == 2) {
+        vmmToken t0 = tokens[0];
+        vmmToken t1 = tokens[1];
+        if (t0.len > 1 && (t0.ptr[t0.len - 1] == '=' || t0.ptr[t0.len - 1] == ':')) {
+            uint16_t vxd_id = 0;
+            if (!vmm_parse_hex16(t0.ptr, t0.len - 1, &vxd_id) || !vxd_id ||
+                !vmm_append_vxd(table, vxd_id, t1.ptr, t1.len))
+                return 0;
+            *current_vxd_id = vxd_id;
+            return 1;
+        }
+        if (t1.len > 1 && t1.ptr[0] == '=') {
+            uint16_t vxd_id = 0;
+            if (!vmm_parse_hex16(t0.ptr, t0.len, &vxd_id) || !vxd_id ||
+                !vmm_append_vxd(table, vxd_id, t1.ptr + 1, t1.len - 1))
+                return 0;
+            *current_vxd_id = vxd_id;
+            return 1;
+        }
+        const char *dot = memchr(t0.ptr, '.', t0.len);
+        if (dot) {
+            size_t left_len = (size_t)(dot - t0.ptr);
+            const char *right = dot + 1;
+            size_t right_len = t0.len - left_len - 1;
+            uint16_t vxd_id = 0, svc_id = 0;
+            if (!vmm_resolve_vxd_ref(table, t0.ptr, left_len, &vxd_id) ||
+                !vmm_parse_hex16(right, right_len, &svc_id) || svc_id > 0x7FFFu)
+                return 0;
+            return vmm_append_service(table, vxd_id, svc_id, t1.ptr, t1.len);
+        }
+        const char *colon = memchr(t0.ptr, ':', t0.len);
+        if (colon) {
+            size_t left_len = (size_t)(colon - t0.ptr);
+            const char *right = colon + 1;
+            size_t right_len = t0.len - left_len - 1;
+            uint16_t vxd_id = 0, svc_id = 0;
+            if (!vmm_parse_hex16(t0.ptr, left_len, &vxd_id) || !vxd_id ||
+                !vmm_parse_hex16(right, right_len, &svc_id) || svc_id > 0x7FFFu)
+                return 0;
+            return vmm_append_service(table, vxd_id, svc_id, t1.ptr, t1.len);
+        }
+        if (indented || *seen_section) {
+            uint16_t svc_id = 0;
+            if (!*current_vxd_id || !vmm_parse_hex16(t0.ptr, t0.len, &svc_id) ||
+                svc_id > 0x7FFFu)
+                return 0;
+            return vmm_append_service(table, *current_vxd_id, svc_id, t1.ptr, t1.len);
+        }
+        uint16_t vxd_id = 0;
+        if (!vmm_parse_hex16(t0.ptr, t0.len, &vxd_id) || !vxd_id ||
+            !vmm_append_vxd(table, vxd_id, t1.ptr, t1.len))
+            return 0;
+        *current_vxd_id = vxd_id;
+        return 1;
+    }
+
+    /* ntok == 3 */
+    vmmToken t0 = tokens[0];
+    vmmToken t1 = tokens[1];
+    vmmToken t2 = tokens[2];
+    if (t0.len == 3 && strncasecmp(t0.ptr, "VxD", 3) == 0) {
+        uint16_t vxd_id = 0;
+        if (!vmm_parse_hex16(t1.ptr, t1.len, &vxd_id) || !vxd_id ||
+            !vmm_append_vxd(table, vxd_id, t2.ptr, t2.len))
+            return 0;
+        *current_vxd_id = vxd_id;
+        return 1;
+    }
+    if (t1.len == 1 && (t1.ptr[0] == '=' || t1.ptr[0] == ':')) {
+        uint16_t vxd_id = 0;
+        if (!vmm_parse_hex16(t0.ptr, t0.len, &vxd_id) || !vxd_id ||
+            !vmm_append_vxd(table, vxd_id, t2.ptr, t2.len))
+            return 0;
+        *current_vxd_id = vxd_id;
+        return 1;
+    }
+    uint16_t vxd_id = 0, svc_id = 0;
+    if (!vmm_parse_hex16(t0.ptr, t0.len, &vxd_id) || !vxd_id ||
+        !vmm_parse_hex16(t1.ptr, t1.len, &svc_id) || svc_id > 0x7FFFu)
+        return 0;
+    return vmm_append_service(table, vxd_id, svc_id, t2.ptr, t2.len);
+}
+
+int disassembler_load_vmm_bytes(const char *data, size_t size) {
+    if (!data || size > VMM_MAX_FILE_BYTES)
+        return 0;
+    if (size > 0 && memchr(data, '\0', size) != NULL)
+        return 0;
+
+    vmmTable parsed = {0};
+    uint16_t current_vxd_id = 0;
+    int seen_section = 0;
+    size_t pos = 0;
+    while (pos < size) {
+        size_t line_start = pos;
+        while (pos < size && data[pos] != '\n')
+            pos++;
+        size_t line_len = pos - line_start;
+        if (pos < size && data[pos] == '\n')
+            pos++;
+        if (line_len > 0 && data[line_start + line_len - 1] == '\r')
+            line_len--;
+        if (!vmm_parse_line(&parsed, data + line_start, line_len,
+                            &current_vxd_id, &seen_section)) {
+            vmm_table_free(&parsed);
+            return 0;
+        }
+    }
+
+    vmm_table_free(&custom_vmm);
+    custom_vmm = parsed;
+    vmm_register_cleanup();
+    disassembler_clear_cache();
+    return 1;
+}
+
+int disassembler_load_vmm_file(const char *path) {
+    if (!path || !path[0])
+        return 0;
+    FILE *fp = fopen(path, "rb");
+    if (!fp)
+        return 0;
+
+    char *buf = malloc(VMM_MAX_FILE_BYTES + 1);
+    if (!buf) {
+        fclose(fp);
+        return 0;
+    }
+    size_t nread = fread(buf, 1, VMM_MAX_FILE_BYTES + 1, fp);
+    int io_err = ferror(fp);
+    fclose(fp);
+
+    if (io_err || nread > VMM_MAX_FILE_BYTES) {
+        free(buf);
+        return 0;
+    }
+    int ok = disassembler_load_vmm_bytes(buf, nread);
+    free(buf);
+    return ok;
+}
+
+void disassembler_reset_vmm(void) {
+    vmm_table_free(&custom_vmm);
+    disassembler_clear_cache();
+}
+
 static const char *lookup_vxd_name(uint16_t vxd_id) {
+    for (size_t i = custom_vmm.vxd_count; i > 0; --i)
+        if (custom_vmm.vxds[i - 1].id == vxd_id)
+            return custom_vmm.vxds[i - 1].name;
     for (size_t i = 0; i < sizeof(vxd_names) / sizeof(vxd_names[0]); ++i)
         if (vxd_names[i].id == vxd_id)
             return vxd_names[i].name;
@@ -461,6 +901,10 @@ static const char *lookup_vxd_name(uint16_t vxd_id) {
 }
 
 static const char *lookup_vxd_service(uint16_t vxd_id, uint16_t service_id) {
+    for (size_t i = custom_vmm.service_count; i > 0; --i)
+        if (custom_vmm.services[i - 1].vxd_id == vxd_id &&
+            custom_vmm.services[i - 1].service_id == service_id)
+            return custom_vmm.services[i - 1].name;
     for (size_t i = 0; i < sizeof(vxd_services) / sizeof(vxd_services[0]); ++i)
         if (vxd_services[i].vxd_id == vxd_id && vxd_services[i].service_id == service_id)
             return vxd_services[i].name;
@@ -496,6 +940,9 @@ static size_t decode_le_vxd_call(const uint8_t *code, size_t length, char *text)
     else if (vxd)
         snprintf(text, DISASSEMBLED_BUFFER_SIZE, "%s %s.%04Xh",
                  is_jmp ? "VxDjmp" : "VxDcall", vxd, (unsigned)service_id);
+    else if (svc)
+        snprintf(text, DISASSEMBLED_BUFFER_SIZE, "%s %04Xh.%s",
+                 is_jmp ? "VxDjmp" : "VxDcall", (unsigned)vxd_id, svc);
     else
         snprintf(text, DISASSEMBLED_BUFFER_SIZE, "%s %04Xh.%04Xh",
                  is_jmp ? "VxDjmp" : "VxDcall", (unsigned)vxd_id, (unsigned)service_id);

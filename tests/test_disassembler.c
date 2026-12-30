@@ -1816,6 +1816,204 @@ static void test_indirect_branch_pending_hex_edit(void) {
     unlink(raw_path);
 }
 
+static void build_test_le_vxd(uint8_t *le, size_t total, size_t datapage,
+                              const uint8_t *code, size_t code_len) {
+    memset(le, 0, total);
+    memcpy(le, "MZ", 2);
+    put16_le_d(le + 2, 0x80);
+    put16_le_d(le + 4, 1);
+    put16_le_d(le + 8, 4);
+    put32_le_d(le + 60, 0x80);
+
+    uint8_t *h = le + 0x80;
+    memcpy(h, "LE", 2);
+    put16_le_d(h + 8, 2);      /* 386 */
+    put32_le_d(h + 0x14, 1);   /* 1 page */
+    put32_le_d(h + 0x18, 1);   /* start_obj = 1 */
+    put32_le_d(h + 0x1c, 0);   /* eip = 0 */
+    put32_le_d(h + 0x28, 4096);
+    put32_le_d(h + 0x2c, (uint32_t)(total - datapage));
+    put32_le_d(h + 0x40, 0xb0);
+    put32_le_d(h + 0x44, 1);
+    put32_le_d(h + 0x48, 0xc8);
+    put32_le_d(h + 0x80, (uint32_t)datapage);
+    put32_le_d(h + 0xb0, (uint32_t)(total - datapage));
+    put32_le_d(h + 0xb4, 0x10000);
+    put32_le_d(h + 0xb8, 0x2005);
+    put32_le_d(h + 0xbc, 1);
+    put32_le_d(h + 0xc0, 1);
+    h[0xca] = 1;               /* LE page 1 */
+    memcpy(le + datapage, code, code_len);
+}
+
+static void test_le_vmm_file_formats_overrides_and_errors(void) {
+    const size_t datapage = 0x200;
+    const size_t total = datapage + 0x100;
+    const uint8_t vxd_code[] = {
+        0xCD, 0x20, 0x00, 0x00, 0x01, 0x00, /* 0: VMMcall 0001.0000 (overridden) */
+        0xCD, 0x20, 0x53, 0x00, 0x01, 0x00, /* 1: VMMcall 0001.0053 (builtin fallback) */
+        0xCD, 0x20, 0x02, 0x80, 0x01, 0x00, /* 2: VMMjmp  0001.0002 (overridden via VMM.0002) */
+        0xCD, 0x20, 0x01, 0x00, 0x56, 0x04, /* 3: VxDcall 0456.0001 ([0x0456 CustomDrv]) */
+        0xCD, 0x20, 0x02, 0x80, 0x56, 0x04, /* 4: VxDjmp  0456.0002 (CustomDrv.0002) */
+        0xCD, 0x20, 0x03, 0x00, 0x57, 0x04, /* 5: VxDcall 0457.0003 ([0457:ColonDrv]) */
+        0xCD, 0x20, 0x04, 0x00, 0x58, 0x04, /* 6: VxDcall 0458.0004 ([0458] unnamed VxD) */
+        0xCD, 0x20, 0x01, 0x00, 0x59, 0x04, /* 7: VxDcall 0459.0001 (VxD 0459 + dot) */
+        0xCD, 0x20, 0x02, 0x00, 0x5A, 0x04, /* 8: VxDcall 045A.0002 (0x045A = EqDrv + colon) */
+        0xCD, 0x20, 0x03, 0x00, 0x5B, 0x04, /* 9: VxDcall 045B.0003 (045Bh: ColDrv + 3-token) */
+        0xCD, 0x20, 0x00, 0x00, 0x0A, 0x00, /* 10: VxDcall 000A.0000 (VDD override) */
+        0xCD, 0x20, 0x03, 0x00, 0x0A, 0x00, /* 11: VxDcall 000A.0003 (VDD builtin fallback) */
+        0xCD, 0x20, 0x01, 0x00, 0x00, 0x05, /* 12: VxDcall 0500.0001 (classic HIEW.VMM style) */
+        0xCD, 0x20, 0x02, 0x80, 0x01, 0x05, /* 13: VxDjmp  0501.0002 (classic HIEW.VMM style) */
+    };
+    uint8_t *le = malloc(total);
+    ASSERT_NE(le, NULL);
+    build_test_le_vxd(le, total, datapage, vxd_code, sizeof(vxd_code));
+
+    setup_with_bytes(le, total);
+    free_disassembler_buffer();
+    global_cfg.screenrows = 16;
+    global_cfg.disassembler_buffer = calloc(global_cfg.screenrows, sizeof(disassemblerRow));
+    ASSERT_NE(global_cfg.disassembler_buffer, NULL);
+    architecture_detect_file();
+    disassembler_reset_vmm();
+
+    /* First load classic unindented-VxD + indented-service format, plus CRLF & comments. */
+    const char *classic_vmm =
+        "; Classic HIEW.VMM format\r\n"
+        "# Hash comment\r\n"
+        "\r\n"
+        "0500 ClassicDrv ; trailing comment\r\n"
+        "    0001 Classic_First\r\n"
+        "    0001 Classic_Final # later entry overrides earlier\r\n"
+        "0501 SecondDrv\r\n"
+        "\t0002h Second_Op\r\n";
+    ASSERT(disassembler_load_vmm_bytes(classic_vmm, strlen(classic_vmm)));
+    ASSERT_EQ(disassemble_block(datapage), EXIT_SUCCESS);
+    ASSERT_STR_EQ(global_cfg.disassembler_buffer[12].diss_str, "VxDcall ClassicDrv.Classic_Final");
+    ASSERT_STR_EQ(global_cfg.disassembler_buffer[13].diss_str, "VxDjmp SecondDrv.Second_Op");
+    /* Built-ins still work when not overridden. */
+    ASSERT_STR_EQ(global_cfg.disassembler_buffer[0].diss_str, "VMMcall Get_VMM_Version");
+    ASSERT_STR_EQ(global_cfg.disassembler_buffer[1].diss_str, "VMMcall _PageAllocate");
+
+    /* Load comprehensive file exercising section, explicit, dot/colon, name-ref, and 3-token forms. */
+    const char *full_vmm =
+        "; Mixed hiew.vmm syntax test\n"
+        "0500 ClassicDrv\n"
+        "  0001 Classic_FromFile\n"
+        "0501 SecondDrv\n"
+        "  0002 Second_FromFile\n"
+        "VxD 0459 ExplicitDrv\n"
+        "0x045A = EqDrv\n"
+        "045Bh: ColDrv\n"
+        "0459.0001 DotSvc\n"
+        "0x045A:0002h ColonSvc\n"
+        "045B 0003 ThreeTokSvc\n"
+        "[VMM]\n"
+        "0000 Custom_VMM_Version\n"
+        "vmm.0002 Custom_Test_Cur_VM\n"
+        "[0x0456 CustomDrv]\n"
+        "0001 First_Svc\n"
+        "customdrv.0002 ByName_Svc\n"
+        "[0457:ColonDrv]\n"
+        "0003 Colon_Sec_Svc\n"
+        "[0458]\n"
+        "0004 Unnamed_Vxd_Svc\n"
+        "[000A VDD]\n"
+        "0000 Custom_VDD_Ver\n";
+    TEST_PATH(vmm_path);
+    test_path(vmm_path, "custom.vmm");
+    FILE *fp = fopen(vmm_path, "wb");
+    ASSERT(fp != NULL);
+    ASSERT_EQ(fwrite(full_vmm, 1, strlen(full_vmm), fp), strlen(full_vmm));
+    ASSERT_EQ(fclose(fp), 0);
+
+    ASSERT(disassembler_load_vmm_file(vmm_path));
+    ASSERT_EQ(disassemble_block(datapage), EXIT_SUCCESS);
+    const char *expected[] = {
+        "VMMcall Custom_VMM_Version",
+        "VMMcall _PageAllocate",
+        "VMMjmp Custom_Test_Cur_VM",
+        "VxDcall CustomDrv.First_Svc",
+        "VxDjmp CustomDrv.ByName_Svc",
+        "VxDcall ColonDrv.Colon_Sec_Svc",
+        "VxDcall 0458h.Unnamed_Vxd_Svc",
+        "VxDcall ExplicitDrv.DotSvc",
+        "VxDcall EqDrv.ColonSvc",
+        "VxDcall ColDrv.ThreeTokSvc",
+        "VxDcall VDD.Custom_VDD_Ver",
+        "VxDcall VDD.Hide_Cursor",
+        "VxDcall ClassicDrv.Classic_FromFile",
+        "VxDjmp SecondDrv.Second_FromFile",
+    };
+    for (size_t i = 0; i < sizeof(expected) / sizeof(expected[0]); ++i)
+        ASSERT_STR_EQ(global_cfg.disassembler_buffer[i].diss_str, expected[i]);
+
+    /* Reject malformed inputs, NUL bytes, and oversized files while keeping prior names intact. */
+    static const char *const bad_inputs[] = {
+        "[0001 VMM\n",                     /* unclosed bracket */
+        "[]\n",                            /* empty bracket */
+        "[NoSuchVxD]\n0001 Svc\n",         /* unknown section name */
+        "[0000 ZeroVxD]\n",                /* vxd_id == 0 */
+        "0000 ZeroVxD\n",                  /* unindented vxd_id == 0 */
+        "VxD 0000 ZeroVxD\n",              /* explicit vxd_id == 0 */
+        "0001.8000 HighBitSvc\n",          /* service_id > 0x7FFF */
+        "[0001]\n8000 HighBitSvc\n",       /* section service_id > 0x7FFF */
+        "  0001 OrphanSvc\n",              /* indented service without current VxD */
+        "0001 0002 Svc ExtraToken\n",      /* too many tokens */
+        "garbage\n",                       /* unrecognized single token */
+        "0001.0001 \x01""BadCtrl\n",       /* control char in name */
+        "0001.0001 "
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n", /* 64-char name */
+    };
+    for (size_t i = 0; i < sizeof(bad_inputs) / sizeof(bad_inputs[0]); ++i)
+        ASSERT(!disassembler_load_vmm_bytes(bad_inputs[i], strlen(bad_inputs[i])));
+
+    ASSERT(!disassembler_load_vmm_bytes(NULL, 0));
+    const char with_nul[] = "0001.0000 Good\0\n";
+    ASSERT(!disassembler_load_vmm_bytes(with_nul, sizeof(with_nul) - 1));
+    ASSERT(!disassembler_load_vmm_file("/tmp/lhiew-nonexistent-vmm-file-999999.vmm"));
+
+    /* Oversized file (> 2 MiB) is rejected cleanly. */
+    TEST_PATH(big_path);
+    test_path(big_path, "oversized.vmm");
+    const size_t over_size = 2u * 1024u * 1024u + 1u;
+    char *big_buf = malloc(over_size);
+    ASSERT_NE(big_buf, NULL);
+    memset(big_buf, '\n', over_size);
+    ASSERT(!disassembler_load_vmm_bytes(big_buf, over_size));
+    fp = fopen(big_path, "wb");
+    ASSERT(fp != NULL);
+    ASSERT_EQ(fwrite(big_buf, 1, over_size, fp), over_size);
+    ASSERT_EQ(fclose(fp), 0);
+    free(big_buf);
+    ASSERT(!disassembler_load_vmm_file(big_path));
+    unlink(big_path);
+
+    /* Previous valid custom VMM table remained completely untouched after all failures. */
+    ASSERT_EQ(disassemble_block(datapage), EXIT_SUCCESS);
+    ASSERT_STR_EQ(global_cfg.disassembler_buffer[0].diss_str, "VMMcall Custom_VMM_Version");
+    ASSERT_STR_EQ(global_cfg.disassembler_buffer[3].diss_str, "VxDcall CustomDrv.First_Svc");
+
+    /* 63-char name (exact max) is accepted. */
+    const char *max_name_vmm =
+        "0001.0000 AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n";
+    ASSERT(disassembler_load_vmm_bytes(max_name_vmm, strlen(max_name_vmm)));
+    ASSERT_EQ(disassemble_block(datapage), EXIT_SUCCESS);
+    ASSERT_STR_EQ(global_cfg.disassembler_buffer[0].diss_str,
+                  "VMMcall AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
+
+    /* Reset restores built-in names and forgets custom VxDs. */
+    disassembler_reset_vmm();
+    ASSERT_EQ(disassemble_block(datapage), EXIT_SUCCESS);
+    ASSERT_STR_EQ(global_cfg.disassembler_buffer[0].diss_str, "VMMcall Get_VMM_Version");
+    ASSERT_STR_EQ(global_cfg.disassembler_buffer[3].diss_str, "VxDcall 0456h.0001h");
+    ASSERT_STR_EQ(global_cfg.disassembler_buffer[10].diss_str, "VxDcall VDD.Get_Version");
+
+    unlink(vmm_path);
+    teardown();
+    free(le);
+}
+
 int main(void) {
     printf("test_disassembler:\n");
     RUN_TEST(test_disassemble_nops);
@@ -1845,6 +2043,7 @@ int main(void) {
     RUN_TEST(test_jump_table_sets_the_keys);
     RUN_TEST(test_disassemble_direct_branch_arm_aarch64_riscv);
     RUN_TEST(test_le_vxdcall_and_vmmcall_decoding);
+    RUN_TEST(test_le_vmm_file_formats_overrides_and_errors);
     RUN_TEST(test_ne_16bit_branch_target_uses_segment_address);
     RUN_TEST(test_16bit_branches_beyond_64k_keep_their_segment);
     RUN_TEST(test_object_file_branches_stay_in_their_section);

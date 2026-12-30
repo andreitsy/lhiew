@@ -5,6 +5,7 @@
 #include "lhiew/architecture.h"
 #include "lhiew/bookmarks.h"
 #include "lhiew/config.h"
+#include "lhiew/disassembler.h"
 #include "lhiew/editor.h"
 #include "lhiew/file_buffer.h"
 #include "lhiew/hex_edit.h"
@@ -45,6 +46,7 @@ static void cleanup_paths(void) {
         unlink(tmp_sav);
         tmp_sav[0] = '\0';
     }
+    disassembler_reset_vmm();
     RESET_GLOBAL_CFG();
 }
 
@@ -550,6 +552,119 @@ static void test_ini_text_and_help_settings(void) {
     cleanup_paths();
 }
 
+static void put16_le_cfg(uint8_t *p, uint16_t v) {
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)(v >> 8);
+}
+
+static void put32_le_cfg(uint8_t *p, uint32_t v) {
+    for (size_t i = 0; i < 4; ++i)
+        p[i] = (uint8_t)(v >> (8 * i));
+}
+
+static void test_ini_vmm_file_and_autoload(void) {
+    setup_editor_clean();
+    char folder[] = "/tmp/lhiew-vmm-dir-XXXXXX";
+    ASSERT(mkdtemp(folder) != NULL);
+    char ini[96], custom_vmm[96], auto_vmm[96], bad_vmm[96], le_path[96];
+    snprintf(ini, sizeof(ini), "%s/lhiew.ini", folder);
+    snprintf(custom_vmm, sizeof(custom_vmm), "%s/custom.vmm", folder);
+    snprintf(auto_vmm, sizeof(auto_vmm), "%s/hiew.vmm", folder);
+    snprintf(bad_vmm, sizeof(bad_vmm), "%s/bad.vmm", folder);
+    snprintf(le_path, sizeof(le_path), "%s/sample.vxd", folder);
+
+    /* Minimal LE binary with one custom VxD call (0456h.0001h) at datapage 0x200. */
+    uint8_t le[0x300];
+    memset(le, 0, sizeof(le));
+    memcpy(le, "MZ", 2);
+    put16_le_cfg(le + 2, 0x80);
+    put16_le_cfg(le + 4, 1);
+    put16_le_cfg(le + 8, 4);
+    put32_le_cfg(le + 60, 0x80);
+    uint8_t *h = le + 0x80;
+    memcpy(h, "LE", 2);
+    put16_le_cfg(h + 8, 2);
+    put32_le_cfg(h + 0x14, 1);
+    put32_le_cfg(h + 0x18, 1);
+    put32_le_cfg(h + 0x28, 4096);
+    put32_le_cfg(h + 0x2c, 0x100);
+    put32_le_cfg(h + 0x40, 0xb0);
+    put32_le_cfg(h + 0x44, 1);
+    put32_le_cfg(h + 0x48, 0xc8);
+    put32_le_cfg(h + 0x80, 0x200);
+    put32_le_cfg(h + 0xb0, 0x100);
+    put32_le_cfg(h + 0xb4, 0x10000);
+    put32_le_cfg(h + 0xb8, 0x2005);
+    put32_le_cfg(h + 0xbc, 1);
+    put32_le_cfg(h + 0xc0, 1);
+    h[0xca] = 1;
+    const uint8_t call_bytes[] = {0xCD, 0x20, 0x01, 0x00, 0x56, 0x04};
+    memcpy(le + 0x200, call_bytes, sizeof(call_bytes));
+
+    FILE *fp = fopen(le_path, "wb");
+    ASSERT(fp && fwrite(le, 1, sizeof(le), fp) == sizeof(le) && !fclose(fp));
+
+    fp = fopen(custom_vmm, "w");
+    ASSERT(fp && fputs("[0456 CustomDrv]\n0001 Custom_Svc\n", fp) >= 0 && !fclose(fp));
+
+    fp = fopen(auto_vmm, "w");
+    ASSERT(fp && fputs("[0456 AutoDrv]\n0001 Auto_Svc\n", fp) >= 0 && !fclose(fp));
+
+    fp = fopen(bad_vmm, "w");
+    ASSERT(fp && fputs("[unclosed\n", fp) >= 0 && !fclose(fp));
+
+    /* Explicit VmmFile = custom.vmm resolves relative to INI dir and beats hiew.vmm. */
+    fp = fopen(ini, "w");
+    ASSERT(fp && fputs("VmmFile = custom.vmm\n", fp) >= 0 && !fclose(fp));
+
+    char prog[] = "lhiew", opt_ini[] = "--ini";
+    char *argv[] = {prog, opt_ini, ini, le_path};
+    viewerStartupOptions opts;
+    char error[128];
+    ASSERT(config_parse_viewer_args(4, argv, &opts, error, sizeof(error)));
+    ASSERT(config_apply_startup(&opts, error, sizeof(error)));
+    ASSERT_EQ(disassemble_block(0x200), EXIT_SUCCESS);
+    ASSERT_STR_EQ(global_cfg.disassembler_buffer[0].diss_str, "VxDcall CustomDrv.Custom_Svc");
+
+    /* Missing or malformed explicit VmmFile reports an error and keeps prior names intact. */
+    fp = fopen(ini, "w");
+    ASSERT(fp && fputs("VmmFile = missing.vmm\n", fp) >= 0 && !fclose(fp));
+    ASSERT(config_apply_startup(&opts, error, sizeof(error)));
+    ASSERT_STR_EQ(global_cfg.statusmsg, "Cannot load VxD service names from 'missing.vmm'");
+    ASSERT_EQ(disassemble_block(0x200), EXIT_SUCCESS);
+    ASSERT_STR_EQ(global_cfg.disassembler_buffer[0].diss_str, "VxDcall CustomDrv.Custom_Svc");
+
+    fp = fopen(ini, "w");
+    ASSERT(fp && fputs("VmmFile = bad.vmm\n", fp) >= 0 && !fclose(fp));
+    ASSERT(config_load_ini(ini));
+    ASSERT_STR_EQ(global_cfg.statusmsg, "Cannot load VxD service names from 'bad.vmm'");
+    ASSERT_EQ(disassemble_block(0x200), EXIT_SUCCESS);
+    ASSERT_STR_EQ(global_cfg.disassembler_buffer[0].diss_str, "VxDcall CustomDrv.Custom_Svc");
+
+    /* Omitting VmmFile auto-loads hiew.vmm beside lhiew.ini when present. */
+    fp = fopen(ini, "w");
+    ASSERT(fp && fputs("StartMode = Code\n", fp) >= 0 && !fclose(fp));
+    ASSERT(config_load_ini(ini));
+    ASSERT_EQ(disassemble_block(0x200), EXIT_SUCCESS);
+    ASSERT_STR_EQ(global_cfg.disassembler_buffer[0].diss_str, "VxDcall AutoDrv.Auto_Svc");
+
+    /* Malformed auto-loaded hiew.vmm reports error and keeps prior state. */
+    fp = fopen(auto_vmm, "w");
+    ASSERT(fp && fputs("0000 InvalidZero\n", fp) >= 0 && !fclose(fp));
+    ASSERT(config_load_ini(ini));
+    ASSERT_STR_EQ(global_cfg.statusmsg, "Cannot load VxD service names from 'hiew.vmm'");
+    ASSERT_EQ(disassemble_block(0x200), EXIT_SUCCESS);
+    ASSERT_STR_EQ(global_cfg.disassembler_buffer[0].diss_str, "VxDcall AutoDrv.Auto_Svc");
+
+    unlink(ini);
+    unlink(custom_vmm);
+    unlink(auto_vmm);
+    unlink(bad_vmm);
+    unlink(le_path);
+    ASSERT_EQ(rmdir(folder), 0);
+    cleanup_paths();
+}
+
 int main(void) {
     RUN_TEST(test_ini_parsing_valid_options);
     RUN_TEST(test_ini_comments_and_invalid_values);
@@ -560,5 +675,6 @@ int main(void) {
     RUN_TEST(test_undo_redo_save_edit_undo_policy);
     RUN_TEST(test_ini_jump_table);
     RUN_TEST(test_ini_text_and_help_settings);
+    RUN_TEST(test_ini_vmm_file_and_autoload);
     TEST_REPORT();
 }

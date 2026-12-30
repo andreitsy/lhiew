@@ -38,7 +38,6 @@ Marking, coloring, writing, reading, filling, copying, moving and deleting block
 - **Directory and flag editing** — LHiew edits the PE `ImageBase`, `TimeDateStamp` and section address, file pointer and flags. Other header fields, delay imports, exports and bound imports are read-only.
 - **Sorting** — Hiew sorts imports by name, ordinal or library, exports by name, ordinal or offset, and resources by type, offset or size. LHiew keeps the order of the file.
 - **Import table rebuilding** — LHiew edits existing names and ordinals at their current byte width; it never adds or removes entries, and regenerates no checksums or signatures.
-- **VxD/VMM service names from a file** *(6.03)* — `hiew.vmm` names the services behind LE `VMMcall` / `VxDcall`. LHiew names them from a built-in table of common drivers and shows numbers for the rest.
 
 ## Data tools
 
