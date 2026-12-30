@@ -34,9 +34,12 @@ create new files. The [feature comparison](../FEATURES.md) records other limits.
    instruction in Intel syntax, and press **F4** to choose between encodings.
 6. Press **F9** to save changed bytes and keep editing. The file stays the same
    length; LHiew does not rewrite the complete file.
-7. Press **Escape** or **F10** to leave editing and remain in hex view.
-   **Ctrl-Q** or **Ctrl-C** quits the application. With unsaved edits, these
-   actions offer **`s` save**, **`d` discard**, or **Escape continue editing**.
+7. Press **Escape** to leave editing and keep the file's original modification
+   time, or **F10** to leave editing and update the modification time. Both
+   return to hex view. **Ctrl-Q** or **Ctrl-C** quits the application. With
+   unsaved edits, these actions offer **`s` save**, **`d` discard**, or
+   **Escape continue editing**. Leaving without having saved any bytes in the
+   session leaves the timestamp untouched.
 
 Use arrows and Page Up/Down to edit anywhere in the file, including beyond the
 current screen. **Home/End** select the first/last byte of the current row;
@@ -199,7 +202,7 @@ article is now available.
 | Overwrite bytes or printable text | Hex nibbles or Tab-selected ASCII input; file length unchanged |
 | Save pending changes | F9 saves and continues editing |
 | Browse executable imports and edit existing names/ordinals | F8 browser, F3 field editing, F9 save; [format limits apply](executable-imports.md) |
-| Leave or quit with pending edits | Explicit save/discard/continue prompt; this is LHiew behavior, not a copied historical shortcut contract |
+| Leave or quit with pending edits | Explicit save/discard/continue prompt; `Esc` keeps the original modification time, `F10` updates it |
 | Edit beyond one visible screen | Supported; navigation is not limited to a screen-sized edit buffer |
 | Create a file using the navigator | Not implemented; the walkthrough creates its file externally |
 | Use relative/virtual goto or manual rebasing | F5 accepts `+`, `-` and `.address`; Ctrl-F5 rebases |
@@ -215,7 +218,7 @@ of the Hiew gaps, in [FEATURES.md](../FEATURES.md).
 ## Verification
 
 [`tests/test_hex_edit.c`](../tests/test_hex_edit.c) checks storage persistence,
-discard, backup protection, failures/conflicts,
+discard, timestamp control on leave, backup protection, failures/conflicts,
 boundary handling, invalid/overlapping patch groups, and overwrites in a sparse
 file beyond 4 GiB. [`tests/test_file_buffer.c`](../tests/test_file_buffer.c) checks
 transactional reloads, file growth/truncation, reopening an owned pathname, reads that

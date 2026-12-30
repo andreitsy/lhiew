@@ -478,7 +478,11 @@ static void draw_edit_prompt(append_buffer *ab) {
                            "Base at 0, *XX for cursor, Ctrl-F5 again for *0");
         return;
     }
-    const char *save = global_cfg.edit_exit_prompt == 2 ? "s Save and quit" : "s Save and leave edit mode";
+    const char *save = global_cfg.edit_exit_prompt == 2
+        ? "s Save and quit"
+        : global_cfg.edit_exit_prompt == 3
+            ? "s Save and leave (update timestamp)"
+            : "s Save and leave (keep timestamp)";
     for (size_t y = 0; y < global_cfg.screenrows; ++y) {
         const char *line = !y ? "Unsaved changes" : y == 1 ? save
             : y == 2 ? "d Discard unsaved changes" : "";
@@ -731,11 +735,15 @@ void editor_draw_message_bar(append_buffer *ab) {
     } else if (expired) {
         if (global_cfg.editing) {
             if (global_cfg.edit_from_disasm || global_cfg.mode == DISASSEMBLER_MODE) {
-                message = global_cfg.screencols < 40 ? "F9 save Tab asm Esc exit"
-                    : "F9 save | Tab assemble | F5 goto | F7 find | Esc/F10 exit | ^Q quit";
+                message = global_cfg.screencols < 40 ? "F9 save Tab asm Esc/F10"
+                    : global_cfg.screencols < 84
+                        ? "F9 save | Tab asm | Esc keep time | F10 new time | ^Q quit"
+                        : "F9 save | Tab assemble | F5 goto | F7 find | Esc keep time | F10 new time | ^Q quit";
             } else {
-                message = global_cfg.screencols < 40 ? "F9 save Tab Esc exit"
-                    : "F9 save | Tab HEX/ASCII | F5 goto | F7 find | Esc/F10 exit | ^Q quit";
+                message = global_cfg.screencols < 40 ? "F9 save Tab Esc/F10"
+                    : global_cfg.screencols < 84
+                        ? "F9 save | Tab HEX/ASCII | Esc keep time | F10 new time | ^Q quit"
+                        : "F9 save | Tab HEX/ASCII | F5 goto | F7 find | Esc keep time | F10 new time | ^Q quit";
             }
         } else if (global_cfg.screencols < 40) {
             message = "^Q quit m F3 edit g goto s find";

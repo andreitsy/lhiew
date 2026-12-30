@@ -193,7 +193,7 @@ add_library(hex_edit_test_backend OBJECT src/hex_edit.c)
 target_link_libraries(hex_edit_test_backend PRIVATE lhiew_core)
 target_compile_definitions(hex_edit_test_backend PRIVATE
     HEX_PWRITE=hex_test_pwrite HEX_FSYNC=hex_test_fsync HEX_REALLOC=hex_test_realloc
-    HEX_PREAD=hex_test_pread)
+    HEX_PREAD=hex_test_pread HEX_FUTIMENS=hex_test_futimens)
 target_sources(test_hex_edit PRIVATE $<TARGET_OBJECTS:hex_edit_test_backend>)
 add_library(file_buffer_test_backend OBJECT src/file_buffer.c)
 target_link_libraries(file_buffer_test_backend PRIVATE lhiew_core)

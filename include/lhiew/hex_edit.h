@@ -29,6 +29,11 @@ int hex_edit_patch(const hexPatch *patches, size_t count);
 void hex_edit_group_begin(void);
 int hex_edit_group_end(int keep);
 int hex_edit_save(void);
+/* Leave edit mode. When bytes were saved in this session on a regular file,
+   update_mtime == 0 restores the original modification time after validating
+   the file, and update_mtime != 0 sets it to the current time. Returns nonzero
+   when edit mode is closed. */
+int hex_edit_leave(int update_mtime);
 void hex_edit_cancel(void);
 size_t hex_edit_dirty_count(void);
 /* Path of the most recent block-device rollback journal written by hex_edit_save(),

@@ -22,10 +22,6 @@ Marking, coloring, writing, reading, filling, copying, moving and deleting block
 - **Blocks from other files** — with nothing marked, Hiew uses the last file in its history that has a marked block. LHiew's `Ctrl-F2` asks for a path, offset and length.
 - **Transcoding** *(6.03)* — the write-block dialog has a `Table` (As Is, Windows-1251, Koi-8) that converts the encoding on the way.
 
-## Editing
-
-- **Timestamp control** — `Esc` leaves without updating the file timestamp, `F10` updates it. LHiew does not manage timestamps.
-
 ## Search
 
 - **Replace, and multi-file scope** — Hiew searches and replaces across several files from the search dialog. LHiew replaces only with `lhiew replace`, in one file.
