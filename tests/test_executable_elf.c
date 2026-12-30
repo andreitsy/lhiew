@@ -395,7 +395,20 @@ static void test_macho64_and_macho32(void) {
             ASSERT(find_label(&info, EXE_HEADER, "LC_SYMTAB") != NULL);
             ASSERT(find_label(&info, EXE_REGION, "Segment __TEXT") != NULL);
             ASSERT(find_label(&info, EXE_REGION, "Section __TEXT,__text") != NULL);
-            ASSERT(find_label(&info, EXE_MODULE, "Dylib /usr/lib/libSystem.B.dylib") != NULL);
+            const executableRow *dylib = find_label(&info, EXE_MODULE, "Dylib /usr/lib/libSystem.B.dylib");
+            ASSERT(dylib != NULL && dylib->editable);
+
+            const executableRow *ft = find_label(&info, EXE_HEADER, "Field filetype=");
+            const executableRow *hflags = find_label(&info, EXE_HEADER, "Field flags=");
+            const executableRow *seg_vm = find_label(&info, EXE_HEADER, "Field Segment __TEXT vmaddr=");
+            const executableRow *seg_fsz = find_label(&info, EXE_HEADER, "Field Segment __TEXT filesize=");
+            const executableRow *sec_off = find_label(&info, EXE_HEADER, "Field Section __TEXT,__text offset=");
+            const executableRow *main_ep = find_label(&info, EXE_HEADER, "Field LC_MAIN entryoff=");
+            ASSERT(ft && hflags && seg_vm && seg_fsz && sec_off && main_ep);
+            ASSERT(ft->editable && ft->big_endian_field == be);
+            ASSERT(seg_vm->editable && seg_vm->big_endian_field == be);
+            ASSERT_EQ(seg_vm->ordinal_width, wide ? 8u : 4u);
+            ASSERT_EQ(main_ep->ordinal_width, 8u);
 
             const executableRow *smain = find_label(&info, EXE_IMPORT, "[symtab] _main");
             ASSERT(smain != NULL);
@@ -408,8 +421,38 @@ static void test_macho64_and_macho32(void) {
             /* Calls take the name in a program, and in an object file (MH_OBJECT) if no
                relocation says that they are placeholders. */
             ASSERT(smain->has_address);
-            put32(buf + 12, 1u, be);
+
+            /* Edit Mach-O header, segment, LC_MAIN and dylib in LE and BE byte order;
+               also confirm invalid segment/section spans are rejected. */
+            executableEdit edit;
+            ASSERT(executable_encode_edit(seg_fsz, "0x999999", 8, &edit));
+            ASSERT(!executable_validate_edit_source(memory_source(buf, sizeof(buf)), 0, 0, &edit));
+            ASSERT(executable_encode_edit(sec_off, "0x999999", 8, &edit));
+            ASSERT(!executable_validate_edit_source(memory_source(buf, sizeof(buf)), 0, 0, &edit));
+
+            ASSERT(executable_encode_edit(hflags, "0x00200085", 10, &edit));
+            ASSERT(executable_validate_edit_source(memory_source(buf, sizeof(buf)), 0, 0, &edit));
+            memcpy(buf + edit.patches[0].offset, edit.patches[0].bytes, edit.patches[0].length);
+
+            ASSERT(executable_encode_edit(main_ep, "0x20", 4, &edit));
+            ASSERT(executable_validate_edit_source(memory_source(buf, sizeof(buf)), 0, 0, &edit));
+            memcpy(buf + edit.patches[0].offset, edit.patches[0].bytes, edit.patches[0].length);
+
+            ASSERT(executable_encode_edit(dylib, "/usr/lib/libCustom.B.dylib", 26, &edit));
+            ASSERT(executable_validate_edit_source(memory_source(buf, sizeof(buf)), 0, 0, &edit));
+            memcpy(buf + edit.patches[0].offset, edit.patches[0].bytes, edit.patches[0].length);
+
+            ASSERT(executable_encode_edit(ft, "0x1", 3, &edit));
+            ASSERT(executable_validate_edit_source(memory_source(buf, sizeof(buf)), 0, 0, &edit));
+            memcpy(buf + edit.patches[0].offset, edit.patches[0].bytes, edit.patches[0].length);
+
             executable_parse(memory_source(buf, sizeof(buf)), &info);
+            ASSERT_EQ(info.status, EXE_OK);
+            hflags = find_label(&info, EXE_HEADER, "Field flags=");
+            main_ep = find_label(&info, EXE_HEADER, "Field LC_MAIN entryoff=");
+            ASSERT(hflags && hflags->field_value == UINT64_C(0x00200085));
+            ASSERT(main_ep && main_ep->field_value == UINT64_C(0x20));
+            ASSERT(find_label(&info, EXE_MODULE, "Dylib /usr/lib/libCustom.B.dylib") != NULL);
             smain = find_label(&info, EXE_IMPORT, "[symtab] _main");
             ASSERT(smain != NULL);
             ASSERT(smain->has_address);

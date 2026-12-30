@@ -112,7 +112,7 @@ static void pe_guard_edits(peGuards *guards, executableInfo *info) {
     pe_prepare_guards(guards);
     for (size_t i = 0; i < info->count; ++i) {
         executableRow *row = &info->rows[i];
-        if (!row->editable) continue;
+        if (!row->editable || row->is_hex_field) continue;
         int collision = row->name_offset != SIZE_MAX &&
             pe_guarded(guards, row->name_offset, row->name_length, PE_NAME);
         if (row->ordinal_offset != SIZE_MAX) {
@@ -125,6 +125,30 @@ static void pe_guard_edits(peGuards *guards, executableInfo *info) {
             snprintf(info->message, sizeof(info->message), "Overlapping metadata fields are read-only");
         }
     }
+}
+
+static int pe_overlaps_headers(const peView *pe, size_t off, size_t len) {
+    return (pe->header >= 64 && byte_overlap(0, 64, off, len)) ||
+           byte_overlap(pe->header, 24 + pe->optional_size, off, len) ||
+           byte_overlap(pe->sections, pe->section_count * 40, off, len);
+}
+
+static int pe_add_table_hex_field(const peView *pe, executableInfo *info,
+                                  size_t field_off, unsigned width,
+                                  uint64_t value, const char *label) {
+    int overlap = pe_overlaps_headers(pe, field_off, width);
+    executableRow *row = exe_add(info, EXE_HEADER, field_off, width, "%s%s",
+                                 label, overlap ? " [metadata overlap/read-only]" : "");
+    if (!row) return 0;
+    row->ordinal_offset = field_off;
+    row->ordinal_width = width;
+    row->field_value = value;
+    row->field_max = width == 8 ? UINT64_MAX
+                   : width == 4 ? UINT32_MAX
+                   : width == 2 ? UINT16_MAX : UINT8_MAX;
+    row->is_hex_field = 1;
+    row->editable = !overlap;
+    return 1;
 }
 
 /* A lookup or address table field, which is as wide as an address. */
@@ -300,6 +324,11 @@ static int pe_import_rows(const peView *pe, uint32_t rva, uint32_t length,
         row->name_length = name_length;
         row->editable = editable;
         size_t module_row = info->count - 1;
+        char ts_label[320];
+        snprintf(ts_label, sizeof(ts_label),
+                 "Field Import %s TimeDateStamp=0x%08" PRIx32, module, stamp);
+        if (!pe_add_table_hex_field(pe, info, descriptor + 4, 4, stamp, ts_label))
+            return 0;
         if (!pe_guard_both(guards, dir_guards, info, name_offset, name_length + 1,
                            PE_ORDINAL | (editable ? 0 : PE_NAME))) return 0;
         if (!lookup && !editable) {
@@ -413,6 +442,8 @@ static int pe_delay_import_rows(const peView *pe, size_t directory, size_t lengt
     for (size_t desc = directory; byte_span(end, desc, 32); desc += 32) {
         uint8_t record[32];
         if (!source_read(pe->file, desc, record, sizeof(record))) return 0;
+        if (!pe_guard_both(guards, dir_guards, info, desc, sizeof(record),
+                           PE_NAME | PE_ORDINAL)) return 0;
         int all_zero = 1;
         for (size_t i = 0; i < sizeof(record); ++i) {
             if (record[i]) { all_zero = 0; break; }
@@ -423,6 +454,7 @@ static int pe_delay_import_rows(const peView *pe, size_t directory, size_t lengt
         uint32_t name_raw = read_le32(record + 4);
         uint32_t iat_raw = read_le32(record + 12);
         uint32_t int_raw = read_le32(record + 16);
+        uint32_t bound_stamp = read_le32(record + 28);
         uint32_t name_rva = 0, iat_rva = 0, int_rva = 0;
         if (!pe_delay_addr_to_rva(pe, attrs, name_raw, &name_rva) || !name_rva ||
             !pe_delay_addr_to_rva(pe, attrs, iat_raw, &iat_rva) ||
@@ -432,26 +464,48 @@ static int pe_delay_import_rows(const peView *pe, size_t directory, size_t lengt
         size_t name_offset, name_length;
         if (!pe_string(pe, name_rva, 0, module, &name_offset, &name_length))
             return exe_error(info, EXE_MALFORMED, "Invalid PE delay imported module");
+        int editable = int_rva != 0 && bound_stamp == 0;
         if (!pe_guard_both(guards, dir_guards, info, name_offset, name_length + 1,
-                           PE_NAME | PE_ORDINAL)) return 0;
+                           PE_ORDINAL | (editable ? 0 : PE_NAME))) return 0;
+        char dlabel[320];
+        snprintf(dlabel, sizeof(dlabel),
+                 "Field DelayImport %s grAttrs=0x%08" PRIx32, module, attrs);
+        if (!pe_add_table_hex_field(pe, info, desc, 4, attrs, dlabel))
+            return 0;
+        snprintf(dlabel, sizeof(dlabel),
+                 "Field DelayImport %s TimeDateStamp=0x%08" PRIx32, module, bound_stamp);
+        if (!pe_add_table_hex_field(pe, info, desc + 28, 4, bound_stamp, dlabel))
+            return 0;
+
         executableRow *row = exe_add(info, EXE_MODULE, desc, 32,
                                      "Module %s [delay]", module);
         if (!row) return 0;
         row->name_offset = name_offset;
         row->name_length = name_length;
-        row->editable = 0;
+        row->editable = editable;
+        if (!editable)
+            pe_read_only(row, "bound");
 
         uint32_t table_rva = int_rva ? int_rva : iat_rva;
         if (!table_rva) continue;
         size_t table, table_end;
         if (!pe_rva(pe, table_rva, pe->width, &table, &table_end))
             return exe_error(info, EXE_MALFORMED, "Invalid PE delay import name table");
+        size_t iat_off = 0, iat_end = 0;
+        int have_iat_map = iat_rva && iat_rva != table_rva &&
+                           pe_rva(pe, iat_rva, pe->width, &iat_off, &iat_end);
         int terminated = 0;
         size_t delay_index = 0;
         for (size_t field = table; byte_span(table_end, field, pe->width);
              field += pe->width, ++delay_index) {
             if (!pe_guard_both(guards, dir_guards, info, field, pe->width,
-                               PE_NAME | PE_ORDINAL)) return 0;
+                               PE_NAME | (editable ? 0 : PE_ORDINAL))) return 0;
+            if (have_iat_map && byte_span(iat_end, iat_off + delay_index * pe->width, pe->width)) {
+                if (!pe_guard_both(guards, dir_guards, info,
+                                   iat_off + delay_index * pe->width, pe->width,
+                                   PE_NAME | PE_ORDINAL))
+                    return 0;
+            }
             uint64_t value = pe_field(pe, field);
             if (!value) {
                 terminated = 1;
@@ -464,9 +518,13 @@ static int pe_delay_import_rows(const peView *pe, size_t directory, size_t lengt
                 row = exe_add(info, EXE_IMPORT, field, pe->width,
                               "%s!#%u [delay]", module, (unsigned)(value & 0xffff));
                 if (!row) return 0;
+                row->ordinal_offset = field;
+                row->ordinal_width = pe->width;
                 row->ordinal = (uint32_t)(value & 0xffff);
+                row->ordinal_max = 0xffff;
+                row->ordinal_flags = flag;
                 row->has_ordinal = 1;
-                row->editable = 0;
+                row->editable = editable;
             } else {
                 uint32_t fn_rva = 0;
                 if (!pe_delay_addr_to_rva(pe, attrs, value, &fn_rva) || fn_rva > 0x7fffffffu)
@@ -475,20 +533,112 @@ static int pe_delay_import_rows(const peView *pe, size_t directory, size_t lengt
                 size_t fn_off, fn_len;
                 if (!pe_string(pe, fn_rva, 2, function, &fn_off, &fn_len))
                     return exe_error(info, EXE_MALFORMED, "Invalid PE delay imported function name");
-                if (!pe_guard_both(guards, dir_guards, info, fn_off - 2, fn_len + 3,
-                                   PE_NAME | PE_ORDINAL)) return 0;
+                if (!pe_guard_both(guards, dir_guards, info, fn_off - 2, 2,
+                                   PE_NAME | PE_ORDINAL) ||
+                    !pe_guard_both(guards, dir_guards, info, fn_off, fn_len + 1,
+                                   PE_ORDINAL | (editable ? 0 : PE_NAME))) return 0;
                 row = exe_add(info, EXE_IMPORT, field, pe->width,
                               "%s!%s [delay]", module, function);
                 if (!row) return 0;
                 row->name_offset = fn_off;
                 row->name_length = fn_len;
-                row->editable = 0;
+                row->editable = editable;
             }
+            if (!editable)
+                pe_read_only(row, "bound");
             if (iat_rva)
                 pe_set_address(pe, row, (uint64_t)iat_rva + (uint64_t)delay_index * pe->width);
         }
         if (!terminated)
             return exe_error(info, EXE_MALFORMED, "Unterminated PE delay import name table");
+    }
+    return 1;
+}
+
+/* --- Directory 11: Bound Import Directory (IMAGE_BOUND_IMPORT_DESCRIPTOR) --- */
+
+static int pe_bound_import_rows(const peView *pe, size_t bound_off, size_t bound_len,
+                                executableInfo *info, peGuards *guards,
+                                peGuards *dir_guards) {
+    if (!pe_guard(dir_guards, info, bound_off, bound_len, PE_NAME | PE_ORDINAL))
+        return 0;
+    if (!exe_add(info, EXE_HEADER, bound_off, bound_len, "Bound import directory"))
+        return 0;
+
+    size_t rel = 0, desc_end_rel = 0;
+    int terminated = 0;
+    while (byte_span(bound_len, rel, 8)) {
+        uint8_t rec[8];
+        if (!source_read(pe->file, bound_off + rel, rec, sizeof(rec)))
+            return 0;
+        int zero = 1;
+        for (size_t k = 0; k < sizeof(rec); ++k) {
+            if (rec[k]) { zero = 0; break; }
+        }
+        if (zero) {
+            terminated = 1;
+            desc_end_rel = rel + 8;
+            break;
+        }
+        uint16_t fwds = read_le16(rec + 6);
+        if (!byte_span(bound_len, rel + 8, (uint64_t)fwds * 8))
+            break;
+        rel += 8 + (size_t)fwds * 8;
+    }
+    if (!terminated)
+        return exe_error(info, EXE_MALFORMED, "Unterminated PE bound import directory");
+    if (!pe_guard(guards, info, bound_off, desc_end_rel, PE_NAME | PE_ORDINAL))
+        return 0;
+
+    size_t first_bound_row = info->count;
+    size_t cur = 0;
+    while (cur + 8 < desc_end_rel) {
+        uint8_t primary[8];
+        if (!source_read(pe->file, bound_off + cur, primary, sizeof(primary)))
+            return 0;
+        uint16_t fwds = read_le16(primary + 6);
+        for (size_t f = 0; f <= (size_t)fwds; ++f) {
+            size_t rec_off = bound_off + cur + f * 8;
+            uint8_t rec[8];
+            if (!source_read(pe->file, rec_off, rec, sizeof(rec)))
+                return 0;
+            uint32_t ts = read_le32(rec);
+            uint16_t name_rel = read_le16(rec + 4);
+            char mod_name[256];
+            size_t name_off = 0, name_len = 0;
+            if (name_rel < desc_end_rel || name_rel >= bound_len ||
+                !exe_name(pe->file, bound_off + name_rel, bound_off + bound_len, 0,
+                          mod_name, &name_off, &name_len) || !name_len)
+                return exe_error(info, EXE_MALFORMED, "Invalid PE bound import module name");
+            /* Suffix-overlapping strings inside the bound string pool stay read-only. */
+            for (size_t prev = first_bound_row; prev < info->count; ++prev) {
+                const executableRow *pr = &info->rows[prev];
+                if (pr->name_offset != SIZE_MAX && pr->name_offset != name_off &&
+                    byte_overlap(pr->name_offset, pr->name_length + 1, name_off, name_len + 1)) {
+                    if (!pe_guard(guards, info, pr->name_offset, pr->name_length + 1, PE_NAME) ||
+                        !pe_guard(guards, info, name_off, name_len + 1, PE_NAME))
+                        return 0;
+                }
+            }
+            if (!pe_guard(guards, info, name_off, name_len + 1, PE_ORDINAL))
+                return 0;
+            executableRow *nrow = exe_add(info, EXE_HEADER, rec_off, 8,
+                                          "Field BoundImport %s=%s",
+                                          f ? "Forwarder" : "Module", mod_name);
+            if (!nrow)
+                return 0;
+            nrow->name_offset = name_off;
+            nrow->name_length = name_len;
+            nrow->editable = 1;
+
+            char tlabel[320];
+            snprintf(tlabel, sizeof(tlabel),
+                     "Field BoundImport %s%s TimeDateStamp=0x%08" PRIx32,
+                     f ? "Forwarder " : "", mod_name, ts);
+            if (!pe_add_table_hex_field(pe, info, rec_off, 4, ts, tlabel))
+                return 0;
+        }
+        cur += 8 + (size_t)fwds * 8;
     }
     return 1;
 }
@@ -501,10 +651,13 @@ static int pe_exports(const peView *pe, uint32_t rva, uint32_t length,
     size_t dir_off, dir_end;
     if (!rva || length < 40 || !pe_rva(pe, rva, length, &dir_off, &dir_end))
         return exe_error(info, EXE_MALFORMED, "Invalid PE export directory span");
-    if (!pe_guard_both(guards, dir_guards, info, dir_off, length, PE_NAME | PE_ORDINAL)) return 0;
+    if (!pe_guard(dir_guards, info, dir_off, length, PE_NAME | PE_ORDINAL) ||
+        !pe_guard(guards, info, dir_off, 40, PE_NAME | PE_ORDINAL))
+        return 0;
 
     uint8_t hdr[40];
     if (!source_read(pe->file, dir_off, hdr, sizeof(hdr))) return 0;
+    uint32_t exp_stamp = read_le32(hdr + 4);
     uint32_t dll_rva = read_le32(hdr + 12);
     uint32_t ordinal_base = read_le32(hdr + 16);
     uint32_t num_funcs = read_le32(hdr + 20);
@@ -515,6 +668,14 @@ static int pe_exports(const peView *pe, uint32_t rva, uint32_t length,
 
     if (num_funcs > PE_EXPORT_LIMIT || num_names > PE_EXPORT_LIMIT)
         return exe_error(info, EXE_LIMIT, "PE export table exceeds browser limit (65536)");
+
+    char elabel[128];
+    snprintf(elabel, sizeof(elabel), "Field Export TimeDateStamp=0x%08" PRIx32, exp_stamp);
+    if (!pe_add_table_hex_field(pe, info, dir_off + 4, 4, exp_stamp, elabel))
+        return 0;
+    snprintf(elabel, sizeof(elabel), "Field Export OrdinalBase=0x%08" PRIx32, ordinal_base);
+    if (!pe_add_table_hex_field(pe, info, dir_off + 16, 4, ordinal_base, elabel))
+        return 0;
 
     char dll[256] = "";
     if (dll_rva) {
@@ -552,6 +713,7 @@ static int pe_exports(const peView *pe, uint32_t rva, uint32_t length,
     const char *prefix = dll[0] ? dll : "";
     const char *sep = dll[0] ? "!" : "";
     int ok = 1;
+    size_t first_export_row = info->count;
 
     for (uint32_t i = 0; ok && i < num_names; ++i) {
         uint16_t ord_idx = source_le16(pe->file, ords_off + (size_t)i * 2);
@@ -566,8 +728,19 @@ static int pe_exports(const peView *pe, uint32_t rva, uint32_t length,
             ok = exe_error(info, EXE_MALFORMED, "Invalid PE exported symbol name");
             break;
         }
-        if (!pe_guard_both(guards, dir_guards, info, sym_off, sym_len + 1,
-                           PE_NAME | PE_ORDINAL)) {
+        for (size_t prev = first_export_row; prev < info->count; ++prev) {
+            const executableRow *pr = &info->rows[prev];
+            if (pr->kind == EXE_EXPORT && pr->name_offset != SIZE_MAX &&
+                pr->name_offset != sym_off &&
+                byte_overlap(pr->name_offset, pr->name_length + 1, sym_off, sym_len + 1)) {
+                if (!pe_guard(guards, info, pr->name_offset, pr->name_length + 1, PE_NAME) ||
+                    !pe_guard(guards, info, sym_off, sym_len + 1, PE_NAME)) {
+                    ok = 0;
+                    break;
+                }
+            }
+        }
+        if (!ok || !pe_guard_both(guards, dir_guards, info, sym_off, sym_len + 1, PE_ORDINAL)) {
             ok = 0;
             break;
         }
@@ -589,6 +762,11 @@ static int pe_exports(const peView *pe, uint32_t rva, uint32_t length,
             size_t fwd_off, fwd_len;
             if (!pe_string(pe, func_rva, 0, fwd, &fwd_off, &fwd_len)) {
                 ok = exe_error(info, EXE_MALFORMED, "Invalid PE export forwarder string");
+                break;
+            }
+            if (!pe_guard_both(guards, dir_guards, info, fwd_off, fwd_len + 1,
+                               PE_NAME | PE_ORDINAL)) {
+                ok = 0;
                 break;
             }
             if (has_undec) {
@@ -625,7 +803,7 @@ static int pe_exports(const peView *pe, uint32_t rva, uint32_t length,
         row->has_ordinal = 1;
         row->name_offset = sym_off;
         row->name_length = sym_len;
-        row->editable = 0;
+        row->editable = 1;
     }
 
     for (uint32_t j = 0; ok && j < num_funcs; ++j) {
@@ -1132,6 +1310,19 @@ static int pe_load_config_hybrid(const peView *pe, uint32_t rva, uint32_t length
 
 /* --- Structured editable fixed-width PE header & section fields --- */
 
+static const char *pe_directory_name(uint32_t dir_idx, char buf[16]) {
+    static const char *const names[16] = {
+        "Export", "Import", "Resource", "Exception",
+        "Certificate", "BaseReloc", "Debug", "Architecture",
+        "GlobalPtr", "TLS", "LoadConfig", "BoundImport",
+        "IAT", "DelayImport", "CLR", "Reserved"
+    };
+    if (dir_idx < 16)
+        return names[dir_idx];
+    snprintf(buf, 16, "Dir%" PRIu32, dir_idx);
+    return buf;
+}
+
 static int pe_add_hex_field(executableInfo *info, const peGuards *dir_guards,
                             size_t field_off, unsigned width, uint64_t value,
                             const char *label) {
@@ -1142,15 +1333,28 @@ static int pe_add_hex_field(executableInfo *info, const peGuards *dir_guards,
     row->ordinal_offset = field_off;
     row->ordinal_width = width;
     row->field_value = value;
-    row->field_max = width == 8 ? UINT64_MAX : UINT32_MAX;
+    row->field_max = width == 8 ? UINT64_MAX
+                   : width == 4 ? UINT32_MAX
+                   : width == 2 ? UINT16_MAX : UINT8_MAX;
     row->is_hex_field = 1;
     row->editable = !overlap;
     return 1;
 }
 
-static int pe_editable_fields(const peView *pe, const peGuards *dir_guards,
-                              executableInfo *info) {
+static int pe_editable_fields(const peView *pe, size_t dir_table, uint32_t directories,
+                              const peGuards *dir_guards, executableInfo *info) {
     char label[128], utc[28];
+
+    uint16_t coff_chars = source_le16(pe->file, pe->header + 22);
+    snprintf(label, sizeof(label), "Field Characteristics=0x%04x", (unsigned)coff_chars);
+    if (!pe_add_hex_field(info, dir_guards, pe->header + 22, 2, coff_chars, label))
+        return 0;
+
+    uint32_t entry_rva = source_le32(pe->file, pe->optional + 16);
+    snprintf(label, sizeof(label), "Field AddressOfEntryPoint=0x%08" PRIx32, entry_rva);
+    if (!pe_add_hex_field(info, dir_guards, pe->optional + 16, 4, entry_rva, label))
+        return 0;
+
     size_t imgbase_off = pe->optional + (pe->width == 8 ? 24 : 28);
     if (pe->width == 8)
         snprintf(label, sizeof(label), "Field ImageBase=0x%016" PRIx64, pe->image_base);
@@ -1164,6 +1368,59 @@ static int pe_editable_fields(const peView *pe, const peGuards *dir_guards,
     if (!pe_add_hex_field(info, dir_guards, pe->header + 8, 4, pe->timestamp, label))
         return 0;
 
+    uint32_t sec_align = source_le32(pe->file, pe->optional + 32);
+    snprintf(label, sizeof(label), "Field SectionAlignment=0x%08" PRIx32, sec_align);
+    if (!pe_add_hex_field(info, dir_guards, pe->optional + 32, 4, sec_align, label))
+        return 0;
+
+    uint32_t file_align = source_le32(pe->file, pe->optional + 36);
+    snprintf(label, sizeof(label), "Field FileAlignment=0x%08" PRIx32, file_align);
+    if (!pe_add_hex_field(info, dir_guards, pe->optional + 36, 4, file_align, label))
+        return 0;
+
+    uint32_t size_of_image = source_le32(pe->file, pe->optional + 56);
+    snprintf(label, sizeof(label), "Field SizeOfImage=0x%08" PRIx32, size_of_image);
+    if (!pe_add_hex_field(info, dir_guards, pe->optional + 56, 4, size_of_image, label))
+        return 0;
+
+    uint32_t size_of_headers = source_le32(pe->file, pe->optional + 60);
+    snprintf(label, sizeof(label), "Field SizeOfHeaders=0x%08" PRIx32, size_of_headers);
+    if (!pe_add_hex_field(info, dir_guards, pe->optional + 60, 4, size_of_headers, label))
+        return 0;
+
+    uint32_t checksum = source_le32(pe->file, pe->optional + 64);
+    snprintf(label, sizeof(label), "Field CheckSum=0x%08" PRIx32, checksum);
+    if (!pe_add_hex_field(info, dir_guards, pe->optional + 64, 4, checksum, label))
+        return 0;
+
+    uint16_t subsystem = source_le16(pe->file, pe->optional + 68);
+    snprintf(label, sizeof(label), "Field Subsystem=0x%04x", (unsigned)subsystem);
+    if (!pe_add_hex_field(info, dir_guards, pe->optional + 68, 2, subsystem, label))
+        return 0;
+
+    uint16_t dll_chars = source_le16(pe->file, pe->optional + 70);
+    snprintf(label, sizeof(label), "Field DllCharacteristics=0x%04x", (unsigned)dll_chars);
+    if (!pe_add_hex_field(info, dir_guards, pe->optional + 70, 2, dll_chars, label))
+        return 0;
+
+    for (uint32_t i = 0; i < directories; ++i) {
+        size_t entry_off = dir_table + (size_t)i * 8;
+        uint32_t d_rva = source_le32(pe->file, entry_off);
+        uint32_t d_size = source_le32(pe->file, entry_off + 4);
+        if (!d_rva && !d_size)
+            continue;
+        char dbuf[16];
+        const char *dname = pe_directory_name(i, dbuf);
+        snprintf(label, sizeof(label), "Field Dir[%" PRIu32 "] %s RVA=0x%08" PRIx32,
+                 i, dname, d_rva);
+        if (!pe_add_hex_field(info, dir_guards, entry_off, 4, d_rva, label))
+            return 0;
+        snprintf(label, sizeof(label), "Field Dir[%" PRIu32 "] %s Size=0x%08" PRIx32,
+                 i, dname, d_size);
+        if (!pe_add_hex_field(info, dir_guards, entry_off + 4, 4, d_size, label))
+            return 0;
+    }
+
     for (size_t i = 0; i < pe->section_count; ++i) {
         size_t sec_off = pe->sections + i * 40;
         uint8_t sec[40];
@@ -1171,12 +1428,18 @@ static int pe_editable_fields(const peView *pe, const peGuards *dir_guards,
         char name[9];
         memcpy(name, sec, 8);
         name[8] = '\0';
+        uint32_t vsize = read_le32(sec + 8);
         uint32_t va = read_le32(sec + 12);
+        uint32_t raw_size = read_le32(sec + 16);
         uint32_t raw_ptr = read_le32(sec + 20);
         uint32_t flags = read_le32(sec + 36);
 
+        snprintf(label, sizeof(label), "Field %s VirtualSize=0x%08" PRIx32, name, vsize);
+        if (!pe_add_hex_field(info, dir_guards, sec_off + 8, 4, vsize, label)) return 0;
         snprintf(label, sizeof(label), "Field %s VirtualAddress=0x%08" PRIx32, name, va);
         if (!pe_add_hex_field(info, dir_guards, sec_off + 12, 4, va, label)) return 0;
+        snprintf(label, sizeof(label), "Field %s SizeOfRawData=0x%08" PRIx32, name, raw_size);
+        if (!pe_add_hex_field(info, dir_guards, sec_off + 16, 4, raw_size, label)) return 0;
         snprintf(label, sizeof(label), "Field %s PointerToRawData=0x%08" PRIx32, name, raw_ptr);
         if (!pe_add_hex_field(info, dir_guards, sec_off + 20, 4, raw_ptr, label)) return 0;
         snprintf(label, sizeof(label), "Field %s Characteristics=0x%08" PRIx32, name, flags);
@@ -1230,18 +1493,14 @@ static int pe_directories(peView *pe, size_t table,
         if (!source_read(pe->file, table + 11 * 8, bound, sizeof(bound))) {
             ok = 0;
         } else {
-            pe->bound = read_le32(bound) || read_le32(bound + 4);
+            uint32_t b_rva = read_le32(bound), b_len = read_le32(bound + 4);
+            pe->bound = b_rva || b_len;
             if (pe->bound) {
                 size_t offset, end;
-                if (!read_le32(bound) || read_le32(bound + 4) < 8 ||
-                    !pe_rva(pe, read_le32(bound), read_le32(bound + 4), &offset, &end)) {
+                if (!b_rva || b_len < 8 || !pe_rva(pe, b_rva, b_len, &offset, &end))
                     ok = exe_error(info, EXE_MALFORMED, "Invalid PE bound import directory");
-                } else {
-                    ok = pe_guard_both(&guards, &dir_guards, info, offset, read_le32(bound + 4),
-                                       PE_NAME | PE_ORDINAL) &&
-                         exe_add(info, EXE_HEADER, offset, read_le32(bound + 4),
-                                 "Bound import directory (raw)") != NULL;
-                }
+                else
+                    ok = pe_bound_import_rows(pe, offset, b_len, info, &guards, &dir_guards);
             }
         }
     }
@@ -1255,8 +1514,10 @@ static int pe_directories(peView *pe, size_t table,
             if (d_rva && d_len && pe_rva(pe, d_rva, d_len, &delay_off, &end)) {
                 has_delay = 1;
                 delay_len = d_len;
-                ok = pe_guard_both(&guards, &dir_guards, info, delay_off, delay_len,
-                                   PE_NAME | PE_ORDINAL) &&
+                ok = (delay_len >= 32
+                      ? pe_guard(&dir_guards, info, delay_off, delay_len, PE_NAME | PE_ORDINAL)
+                      : pe_guard_both(&guards, &dir_guards, info, delay_off, delay_len,
+                                      PE_NAME | PE_ORDINAL)) &&
                      exe_add(info, EXE_HEADER, delay_off, delay_len,
                              "Delay import directory") != NULL;
             } else {
@@ -1308,7 +1569,7 @@ static int pe_directories(peView *pe, size_t table,
     if (ok) {
         pe_guard_edits(&guards, info);
         pe_prepare_guards(&dir_guards);
-        ok = pe_editable_fields(pe, &dir_guards, info);
+        ok = pe_editable_fields(pe, table, directories, &dir_guards, info);
     }
 
     free(guards.spans);

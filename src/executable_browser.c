@@ -1,5 +1,6 @@
 #include "lhiew/types.h"
 #include "lhiew/executable_browser.h"
+#include "byte_reader.h"
 #include "lhiew/architecture.h"
 #include "lhiew/executable.h"
 #include "lhiew/editor.h"
@@ -263,7 +264,7 @@ void executable_browser_close(void) {
 /* Parsing leaves no editable row in an unsupported or malformed table. */
 static int can_edit(const executableRow *row) {
     if (row && row->editable) return 1;
-    editor_set_status_message("This record is not available for import editing");
+    editor_set_status_message("This record is not available for editing");
     return 0;
 }
 
@@ -323,6 +324,75 @@ static int parse_hex_u64(const char *input, size_t length, uint64_t max_val, uin
     return 1;
 }
 
+static byteSource *patched_base;
+static const executableEdit *patched_edit;
+
+static int patched_read(size_t offset, void *bytes, size_t length) {
+    if (!source_read(patched_base, offset, bytes, length))
+        return 0;
+    uint8_t *dst = bytes;
+    for (size_t k = 0; k < patched_edit->count; ++k) {
+        const hexPatch *p = &patched_edit->patches[k];
+        if (!byte_overlap(offset, length, p->offset, p->length))
+            continue;
+        size_t start = p->offset > offset ? p->offset : offset;
+        size_t end_a = offset + length;
+        size_t end_b = p->offset + p->length;
+        size_t end = end_a < end_b ? end_a : end_b;
+        memcpy(dst + (start - offset), p->bytes + (start - p->offset), end - start);
+    }
+    return 1;
+}
+
+int executable_validate_edit_source(byteSource *base, int slice_selected,
+                                    size_t slice_index, const executableEdit *edit) {
+    if (!base || !edit)
+        return 0;
+    for (size_t k = 0; k < edit->count; ++k) {
+        if (!byte_span(base->size, edit->patches[k].offset, edit->patches[k].length)) {
+            editor_set_status_message("Invalid edit: patch exceeds file size");
+            return 0;
+        }
+    }
+    executableInfo before = {0}, after = {0};
+    if (slice_selected)
+        executable_parse_slice(base, slice_index, &before);
+    else
+        executable_parse(base, &before);
+
+    patched_base = base;
+    patched_edit = edit;
+    byteSource patched = {.size = base->size, .read = patched_read, .failed = 0};
+    if (slice_selected)
+        executable_parse_slice(&patched, slice_index, &after);
+    else
+        executable_parse(&patched, &after);
+    patched_base = NULL;
+    patched_edit = NULL;
+
+    if (patched.failed || after.status != EXE_OK) {
+        editor_set_status_message("Invalid edit: %s",
+                                  after.message[0] ? after.message : "edited header is invalid");
+        executable_free(&before);
+        executable_free(&after);
+        return 0;
+    }
+    for (size_t k = 0; k < EXE_KIND_COUNT; ++k) {
+        if (after.problems[k].status != EXE_OK && before.problems[k].status == EXE_OK) {
+            editor_set_status_message("Invalid edit: %s",
+                                      after.problems[k].message[0]
+                                          ? after.problems[k].message
+                                          : "edited table is invalid");
+            executable_free(&before);
+            executable_free(&after);
+            return 0;
+        }
+    }
+    executable_free(&before);
+    executable_free(&after);
+    return 1;
+}
+
 int executable_encode_edit(const executableRow *row, const char *input, size_t length,
                            executableEdit *edit) {
     if (!can_edit(row))
@@ -333,59 +403,77 @@ int executable_encode_edit(const executableRow *row, const char *input, size_t l
             editor_set_status_message("Name must contain exactly %zu bytes", row->name_length);
             return 0;
         }
+        if (memchr(input, 0, length) != NULL) {
+            editor_set_status_message("Name cannot contain NUL bytes");
+            return 0;
+        }
         edit->patches[0] = (hexPatch){row->name_offset, (const uint8_t *)input, length};
-        return 1;
-    }
-    if (row->ordinal_offset == SIZE_MAX ||
-        (row->ordinal_width != 1 && row->ordinal_width != 2 &&
-         row->ordinal_width != 4 && row->ordinal_width != 8)) {
-        editor_set_status_message("This record is not available for import editing");
-        return 0;
-    }
-    uint64_t value = 0;
-    if (row->is_hex_field) {
-        if (!parse_hex_u64(input, length, row->field_max, &value)) {
-            editor_set_status_message("Field must be hex 0..0x%" PRIx64, row->field_max);
-            return 0;
-        }
     } else {
-        uint32_t ordinal = 0;
-        int valid = length != 0;
-        for (size_t i = 0; valid && i < length; ++i) {
-            unsigned digit = (unsigned char)input[i] - '0';
-            if (digit > 9 || digit > row->ordinal_max ||
-                ordinal > (row->ordinal_max - digit) / 10)
-                valid = 0;
-            else
-                ordinal = ordinal * 10 + digit;
-        }
-        if (!valid) {
-            editor_set_status_message("Ordinal must be decimal 0..%u", row->ordinal_max);
+        if (row->ordinal_offset == SIZE_MAX ||
+            (row->ordinal_width != 1 && row->ordinal_width != 2 &&
+             row->ordinal_width != 4 && row->ordinal_width != 8)) {
+            editor_set_status_message("This record is not available for editing");
             return 0;
         }
-        value = row->ordinal_flags | ordinal;
+        uint64_t value = 0;
+        if (row->is_hex_field) {
+            if (!parse_hex_u64(input, length, row->field_max, &value)) {
+                editor_set_status_message("Field must be hex 0..0x%" PRIx64, row->field_max);
+                return 0;
+            }
+        } else {
+            uint32_t ordinal = 0;
+            int valid = length != 0;
+            for (size_t i = 0; valid && i < length; ++i) {
+                unsigned digit = (unsigned char)input[i] - '0';
+                if (digit > 9 || digit > row->ordinal_max ||
+                    ordinal > (row->ordinal_max - digit) / 10)
+                    valid = 0;
+                else
+                    ordinal = ordinal * 10 + digit;
+            }
+            if (!valid) {
+                editor_set_status_message("Ordinal must be decimal 0..%u", row->ordinal_max);
+                return 0;
+            }
+            value = row->ordinal_flags | ordinal;
+        }
+        memset(edit->ordinal, 0, sizeof(edit->ordinal));
+        if (row->big_endian_field) {
+            for (unsigned i = 0; i < row->ordinal_width; ++i)
+                edit->ordinal[i] = (uint8_t)(value >> (8u * (row->ordinal_width - 1u - i)));
+        } else {
+            for (unsigned i = 0; i < row->ordinal_width; ++i)
+                edit->ordinal[i] = (uint8_t)(value >> (8u * i));
+        }
+        edit->patches[0] = (hexPatch){row->ordinal_offset, edit->ordinal, row->ordinal_width};
+        if (row->mirror_offset != SIZE_MAX && row->mirror_offset != row->ordinal_offset)
+            edit->patches[edit->count++] = (hexPatch){row->mirror_offset, edit->ordinal,
+                                                      row->ordinal_width};
     }
-    for (size_t i = 0; i < sizeof(edit->ordinal); ++i)
-        edit->ordinal[i] = (uint8_t)(value >> (8 * i));
-    edit->patches[0] = (hexPatch){row->ordinal_offset, edit->ordinal, row->ordinal_width};
-    if (row->mirror_offset != SIZE_MAX && row->mirror_offset != row->ordinal_offset)
-        edit->patches[edit->count++] = (hexPatch){row->mirror_offset, edit->ordinal,
-                                                  row->ordinal_width};
+    if (global_cfg.fp && global_cfg.num_bytes) {
+        byteSource src = file_source();
+        if (!executable_validate_edit_source(&src, global_cfg.macho_slice_selected && !browser_show_slices,
+                                             global_cfg.macho_slice, edit))
+            return 0;
+    }
     return 1;
 }
 
 static void apply_edit(void) {
     if (!file_ready()) return;
     const executableRow *row = selected();
-    int is_hex = row && row->is_hex_field;
+    const char *what = !row ? "Import"
+        : (row->kind == EXE_HEADER || row->kind == EXE_REGION) ? "Header"
+        : row->kind == EXE_EXPORT ? "Export" : "Import";
     executableEdit edit;
     if (!executable_encode_edit(row, global_cfg.executable_input,
                                 global_cfg.executable_input_length, &edit) ||
         !hex_edit_patch(edit.patches, edit.count)) return;
+    executable_symbols_clear();
     global_cfg.executable_prompt = 0;
     refresh();
-    editor_set_status_message("%s edit staged; F9 saves, Esc returns to hex",
-                              is_hex ? "Header" : "Import");
+    editor_set_status_message("%s edit staged; F9 saves, Esc returns to hex", what);
 }
 
 static void apply_extract(void) {

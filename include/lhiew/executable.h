@@ -47,6 +47,7 @@ typedef struct executableRow {
     uint8_t name_rank;           /* Which of several symbols at one address names it: the highest. */
     int has_ordinal;             /* Nonzero when ordinal metadata is populated. */
     int is_hex_field;            /* Nonzero when ordinal_offset holds a hex header field. */
+    int big_endian_field;        /* Nonzero when ordinal_offset is stored big-endian. */
     int is_slice;                /* Nonzero for a universal Mach-O slice row. */
     size_t slice_index;          /* 0-based slice index when is_slice is nonzero. */
     int editable;
