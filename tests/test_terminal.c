@@ -185,6 +185,41 @@ static void test_mouse_mode_is_disabled_on_exit_when_enabled(void) {
     global_cfg.mouse_enabled = 0;
 }
 
+static void test_alt_p_and_alt_b_key_decoding(void) {
+    struct {
+        const char *seq;
+        int expected;
+    } cases[] = {
+        {"\x1bp", ALT_P},
+        {"\x1bP", ALT_P},
+        {"\x1b[112;3u", ALT_P},
+        {"\x1b[27;3;112~", ALT_P},
+        {"\x1b[80;3u", ALT_P},
+        {"\x1b[27;3;80~", ALT_P},
+        {"\x1b" "b", ALT_B},
+        {"\x1b" "B", ALT_B},
+        {"\x1b[98;3u", ALT_B},
+        {"\x1b[27;3;98~", ALT_B},
+        {"\x1b[66;3u", ALT_B},
+        {"\x1b[27;3;66~", ALT_B},
+    };
+    int saved_stdin = dup(STDIN_FILENO);
+    ASSERT(saved_stdin >= 0);
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        int pipefd[2];
+        ASSERT_EQ(pipe(pipefd), 0);
+        size_t len = strlen(cases[i].seq);
+        ASSERT_EQ(write(pipefd[1], cases[i].seq, len), (ssize_t)len);
+        close(pipefd[1]);
+        ASSERT(dup2(pipefd[0], STDIN_FILENO) >= 0);
+        close(pipefd[0]);
+        int key = editor_read_key();
+        ASSERT_EQ(key, cases[i].expected);
+    }
+    ASSERT(dup2(saved_stdin, STDIN_FILENO) >= 0);
+    close(saved_stdin);
+}
+
 int main(void) {
     printf("test_terminal:\n");
     RUN_TEST(test_empty_write_accepts_null_without_a_syscall);
@@ -195,5 +230,6 @@ int main(void) {
     RUN_TEST(test_zero_write_fails_without_retrying);
     RUN_TEST(test_interrupted_mode_change_retries_until_it_applies);
     RUN_TEST(test_mouse_mode_is_disabled_on_exit_when_enabled);
+    RUN_TEST(test_alt_p_and_alt_b_key_decoding);
     TEST_REPORT();
 }

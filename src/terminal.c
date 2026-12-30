@@ -218,6 +218,10 @@ static int read_escape_key(void) {
         return SHIFT_ALT_N;
     if (introducer == 'i' || introducer == 'I')
         return ALT_I;
+    if (introducer == 'p' || introducer == 'P')
+        return ALT_P;
+    if (introducer == 'b' || introducer == 'B')
+        return ALT_B;
     if (introducer == '?')
         return ALT_QUESTION;
     if (introducer == 's')
@@ -322,6 +326,10 @@ static int read_escape_key(void) {
         if (!strcmp(seq, "27;4;78~") || !strcmp(seq, "27;4;110~") ||
             !strcmp(seq, "78;4u") || !strcmp(seq, "110;4u")) return SHIFT_ALT_N;
         if (!strcmp(seq, "27;3;105~") || !strcmp(seq, "105;3u")) return ALT_I;
+        if (!strcmp(seq, "27;3;112~") || !strcmp(seq, "112;3u") ||
+            !strcmp(seq, "27;3;80~") || !strcmp(seq, "80;3u")) return ALT_P;
+        if (!strcmp(seq, "27;3;98~") || !strcmp(seq, "98;3u") ||
+            !strcmp(seq, "27;3;66~") || !strcmp(seq, "66;3u")) return ALT_B;
         if (!strcmp(seq, "27;3;63~") || !strcmp(seq, "63;3u") ||
             !strcmp(seq, "27;4;63~") || !strcmp(seq, "63;4u")) return ALT_QUESTION;
         if (!strcmp(seq, "27;3;115~") || !strcmp(seq, "115;3u")) return ALT_S;
