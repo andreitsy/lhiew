@@ -23,6 +23,7 @@
 #include "lhiew/strings.h"
 #include "lhiew/terminal.h"
 #include "lhiew/text_layout.h"
+#include "lhiew/xlat.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -48,7 +49,7 @@ enum { CLI_OK = 0, CLI_NO_MATCH = 1, CLI_ERROR = 2 };
 
 typedef enum cliArgument {
     OPT_OFFSET = 0, OPT_AROUND, OPT_COUNT, OPT_ARCH, OPT_MZ, OPT_BASE, OPT_SYNTAX, OPT_SLICE, OPT_WIDTH,
-    OPT_WRAP, OPT_EOL, OPT_TABS, OPT_TAB_SIZE, OPT_HEX, OPT_TEXT,
+    OPT_WRAP, OPT_EOL, OPT_TABS, OPT_TAB_SIZE, OPT_HEX, OPT_TEXT, OPT_ENCODING,
     OPT_ASM, OPT_REPLACE_HEX, OPT_REPLACE_TEXT, OPT_IGNORE_CASE,
     OPT_BACKWARD, OPT_NAME, OPT_ORDINAL, OPT_EXPR, OPT_PROGRAM, OPT_SCRIPT, OPT_XOR,
     OPT_OUTPUT, OPT_DEST_OFFSET, OPT_EXTRACT_OFFSET, OPT_MODE, OPT_INSERT, OPT_NOP, OPT_RANDOM,
@@ -79,10 +80,11 @@ static const cliOption option_table[OPT_LIMIT] = {
     [OPT_TAB_SIZE] = {"--tab-size", "N", "Columns between tab stops, 1 to 64 (default 8)"},
     [OPT_HEX] = {"--hex", "BYTES", "Hex byte pairs (or ?? wildcard in search/replace)"},
     [OPT_TEXT] = {"--text", "TEXT", "The bytes of TEXT, without escape sequences"},
+    [OPT_ENCODING] = {"--encoding", "ENC", "Text encoding: utf-8, utf-16le, utf-16be, or xlat table"},
     [OPT_ASM] = {"--asm", "INSN", "Assemble an x86-16/32/64 or AVX instruction at offset"},
     [OPT_REPLACE_HEX] = {"--replace-hex", "BYTES", "Replacement hex byte pairs (equal length to pattern)"},
     [OPT_REPLACE_TEXT] = {"--replace-text", "TEXT", "Replacement literal text (equal length to pattern)"},
-    [OPT_IGNORE_CASE] = {"--ignore-case", NULL, "Match ASCII letters case-insensitively"},
+    [OPT_IGNORE_CASE] = {"--ignore-case", NULL, "Match letters case-insensitively (encoding-aware)"},
     [OPT_BACKWARD] = {"--backward", NULL, "Search toward offset 0, by default from the end"},
     [OPT_NAME] = {"--name", "NAME", "New import name, exactly as long as the old one"},
     [OPT_ORDINAL] = {"--ordinal", "N", "New import ordinal, in decimal"},
@@ -408,12 +410,47 @@ static int run_disasm(const cliOptions *options) {
     return finish_rows(options, global_cfg.cur_byte < global_cfg.num_bytes);
 }
 
+static int parse_search_encoding(const char *arg, searchEncoding *enc, size_t *xlat_index) {
+    *enc = SEARCH_ENC_XLAT;
+    *xlat_index = 0;
+    if (!arg)
+        return 1;
+    if (!strcasecmp(arg, "utf-8") || !strcasecmp(arg, "utf8")) {
+        *enc = SEARCH_ENC_UTF8;
+        return 1;
+    }
+    if (!strcasecmp(arg, "utf-16le") || !strcasecmp(arg, "utf16le") ||
+        !strcasecmp(arg, "utf-16") || !strcasecmp(arg, "utf16")) {
+        *enc = SEARCH_ENC_UTF16LE;
+        return 1;
+    }
+    if (!strcasecmp(arg, "utf-16be") || !strcasecmp(arg, "utf16be")) {
+        *enc = SEARCH_ENC_UTF16BE;
+        return 1;
+    }
+    if (xlat_find_by_name(arg, xlat_index)) {
+        *enc = SEARCH_ENC_XLAT;
+        return 1;
+    }
+    return 0;
+}
+
 static int run_search(const cliOptions *options) {
     const char *text = options->values[OPT_TEXT];
     const char *pattern = text ? text : options->values[OPT_HEX];
+    const char *enc_arg = options->values[OPT_ENCODING];
     int backward = options->values[OPT_BACKWARD] != NULL;
     if (!pattern || (text && options->values[OPT_HEX]))
         return report("search needs either --hex or --text");
+    if (enc_arg && !text)
+        return report("--encoding applies only to --text");
+    searchEncoding enc = SEARCH_ENC_XLAT;
+    size_t xlat_index = 0;
+    if (!parse_search_encoding(enc_arg, &enc, &xlat_index))
+        return report("unknown encoding '%s'; use utf-8, utf-16le, utf-16be, ascii, latin1, "
+                      "cp437, cp866, cp1251, koi8-r or ebcdic", enc_arg);
+    global_cfg.search_encoding = enc;
+    xlat_select(xlat_index);
     if (!search_set_pattern(pattern, strlen(pattern), text != NULL))
         return report_status();
     global_cfg.search_ignore_case = options->values[OPT_IGNORE_CASE] != NULL;
@@ -1282,27 +1319,41 @@ static int run_replace(const cliOptions *options) {
     const char *repl_hex = options->values[OPT_REPLACE_HEX];
     if ((!repl_text && !repl_hex) || (repl_text && repl_hex))
         return report("replace needs either --replace-hex or --replace-text");
+    const char *enc_arg = options->values[OPT_ENCODING];
+    if (enc_arg && !pat_text && !repl_text)
+        return report("--encoding applies only to --text or --replace-text");
+    searchEncoding enc = SEARCH_ENC_XLAT;
+    size_t xlat_index = 0;
+    if (!parse_search_encoding(enc_arg, &enc, &xlat_index))
+        return report("unknown encoding '%s'; use utf-8, utf-16le, utf-16be, ascii, latin1, "
+                      "cp437, cp866, cp1251, koi8-r or ebcdic", enc_arg);
+    xlat_select(xlat_index);
 
     uint8_t pat[SEARCH_PATTERN_MAX];
     uint8_t mask[SEARCH_PATTERN_MAX];
     size_t pat_len = 0;
-    const char *pat_arg = pat_text ? pat_text : pat_hex;
-    if (!search_compile_masked(pat_arg, strlen(pat_arg), pat_text != NULL,
-                               pat, mask, &pat_len))
-        return report(pat_text ? "Text is longer than %d bytes"
-                               : "Enter complete hex byte pairs or ?? (max %d)",
-                      SEARCH_PATTERN_MAX);
+    char errbuf[160] = {0};
+    if (pat_text) {
+        if (!search_encode_text(pat_text, strlen(pat_text), enc, pat, &pat_len,
+                                errbuf, sizeof(errbuf)))
+            return report("%s", errbuf[0] ? errbuf : "Invalid search text");
+        memset(mask, 1, pat_len);
+    } else {
+        if (!search_compile_masked(pat_hex, strlen(pat_hex), 0, pat, mask, &pat_len))
+            return report("Enter complete hex byte pairs or ?? (max %d)", SEARCH_PATTERN_MAX);
+    }
     if (!pat_len)
         return report("Enter bytes to search for");
 
     uint8_t repl[SEARCH_PATTERN_MAX];
     size_t repl_len = 0;
-    const char *repl_arg = repl_text ? repl_text : repl_hex;
-    if (!search_compile(repl_arg, strlen(repl_arg), repl_text != NULL,
-                        repl, &repl_len)) {
-        if (repl_text)
-            return report("Replacement text is longer than %d bytes", SEARCH_PATTERN_MAX);
-        return report("--replace-hex '%s' is not complete byte pairs", repl_arg);
+    if (repl_text) {
+        if (!search_encode_text(repl_text, strlen(repl_text), enc, repl, &repl_len,
+                                errbuf, sizeof(errbuf)))
+            return report("%s", errbuf[0] ? errbuf : "Invalid replacement text");
+    } else {
+        if (!search_compile(repl_hex, strlen(repl_hex), 0, repl, &repl_len))
+            return report("--replace-hex '%s' is not complete byte pairs", repl_hex);
     }
     if (!repl_len)
         return report("Replacement bytes cannot be empty");
@@ -1314,6 +1365,8 @@ static int run_replace(const cliOptions *options) {
     size_t range_end = global_cfg.num_bytes;
     int ignore_case = options->values[OPT_IGNORE_CASE] != NULL;
     size_t max_replacements = options->values[OPT_COUNT] ? options->count : 0;
+    searchEncoding match_enc = pat_text ? enc : SEARCH_ENC_XLAT;
+    const uint8_t *pat_mask = pat_text ? NULL : mask;
 
     file_refresh();
     byteSource file = file_source();
@@ -1324,8 +1377,8 @@ static int run_replace(const cliOptions *options) {
     size_t found = 0;
     while (pos < range_end && range_end - pos >= pat_len &&
            (!max_replacements || match_count < max_replacements) &&
-           search_find_masked(&file, pat, mask, pat_len, pos, range_start, range_end,
-                              0, ignore_case, &found)) {
+           search_find_encoded(&file, pat, pat_mask, pat_len, pos, range_start, range_end,
+                               0, ignore_case, match_enc, &found)) {
         if (match_count == match_cap) {
             size_t next_cap = match_cap ? match_cap * 2 : 16;
             if (next_cap < match_cap || next_cap > SIZE_MAX / sizeof(*matches)) {
@@ -1366,8 +1419,9 @@ static int run_replace(const cliOptions *options) {
     put_patches(matches, match_count, '-');
 
     size_t replaced = 0;
-    if (!search_replace_range(range_start, range_end, pat, mask, pat_len,
-                              repl, repl_len, ignore_case, max_replacements, &replaced)) {
+    if (!search_replace_range_encoded(range_start, range_end, pat, pat_mask, pat_len,
+                                      repl, repl_len, ignore_case, match_enc,
+                                      max_replacements, &replaced)) {
         free(matches);
         return report_status();
     }
@@ -1719,10 +1773,11 @@ static const cliCommand commands[] = {
      LISTING | DECODING | BIT(OPT_AROUND) | BIT(OPT_SYNTAX), 32,
      "Show instructions, by default from the entry point"},
     {"search", run_search, HEX_MODE,
-     LISTING | BIT(OPT_HEX) | BIT(OPT_TEXT) | BIT(OPT_BACKWARD) | BIT(OPT_IGNORE_CASE), 100,
+     LISTING | BIT(OPT_HEX) | BIT(OPT_TEXT) | BIT(OPT_ENCODING) | BIT(OPT_BACKWARD) |
+     BIT(OPT_IGNORE_CASE), 100,
      "Find bytes or text; each row starts at a match"},
     {"replace", run_replace, HEX_MODE,
-     EDITING | BIT(OPT_COUNT) | BIT(OPT_HEX) | BIT(OPT_TEXT) |
+     EDITING | BIT(OPT_COUNT) | BIT(OPT_HEX) | BIT(OPT_TEXT) | BIT(OPT_ENCODING) |
      BIT(OPT_REPLACE_HEX) | BIT(OPT_REPLACE_TEXT) | BIT(OPT_IGNORE_CASE), 0,
      "Find and replace equal-length byte or text occurrences"},
     {"strings", run_strings, HEX_MODE,

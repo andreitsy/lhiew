@@ -4,7 +4,9 @@
 #include "lhiew/file_buffer.h"
 #include "lhiew/hex_edit.h"
 #include "lhiew/input.h"
+#include "lhiew/render.h"
 #include "lhiew/terminal.h"
+#include "lhiew/xlat.h"
 
 #include "test_harness.h"
 #include "test_bytes.h"
@@ -633,6 +635,346 @@ static void test_cancel_and_yank_leave_no_instruction_search(void) {
     RESET_GLOBAL_CFG();
 }
 
+static void test_xlat_reverse_and_name_lookup(void) {
+    RESET_GLOBAL_CFG();
+    xlat_reset();
+
+    size_t idx = 99;
+    ASSERT(xlat_find_by_name("As Is", &idx) && idx == XLAT_AS_IS);
+    ASSERT(xlat_find_by_name("as-is", &idx) && idx == XLAT_AS_IS);
+    ASSERT(xlat_find_by_name("ASCII", &idx) && idx == XLAT_AS_IS);
+    ASSERT(xlat_find_by_name("latin1", &idx) && idx == XLAT_LATIN1);
+    ASSERT(xlat_find_by_name("iso-8859-1", &idx) && idx == XLAT_LATIN1);
+    ASSERT(xlat_find_by_name("cp437", &idx) && idx == XLAT_CP437);
+    ASSERT(xlat_find_by_name("cp866", &idx) && idx == XLAT_CP866);
+    ASSERT(xlat_find_by_name("cp1251", &idx) && idx == XLAT_CP1251);
+    ASSERT(xlat_find_by_name("Windows-1251", &idx) && idx == XLAT_CP1251);
+    ASSERT(xlat_find_by_name("koi8r", &idx) && idx == XLAT_KOI8R);
+    ASSERT(xlat_find_by_name("KOI8-R", &idx) && idx == XLAT_KOI8R);
+    ASSERT(xlat_find_by_name("ebcdic", &idx) && idx == XLAT_EBCDIC);
+    ASSERT(xlat_find_by_name("cp037", &idx) && idx == XLAT_EBCDIC);
+    ASSERT(!xlat_find_by_name("unknown-table", &idx));
+
+    /* As Is only maps ASCII < 0x80. */
+    uint8_t byte = 0;
+    ASSERT(xlat_select(XLAT_AS_IS));
+    ASSERT(xlat_from_unicode('A', &byte) && byte == 0x41);
+    ASSERT(!xlat_from_unicode(0x041F, &byte));
+
+    /* Windows-1251 maps Cyrillic and rejects emoji. */
+    ASSERT(xlat_select(XLAT_CP1251));
+    ASSERT(xlat_from_unicode(0x041F, &byte) && byte == 0xCF); /* П */
+    ASSERT(xlat_from_unicode(0x043F, &byte) && byte == 0xEF); /* п */
+    ASSERT(!xlat_from_unicode(0x1F600, &byte));
+
+    /* KOI8-R maps Cyrillic. */
+    ASSERT(xlat_select(XLAT_KOI8R));
+    ASSERT(xlat_from_unicode(0x041F, &byte) && byte == 0xF0); /* П */
+    ASSERT(xlat_from_unicode(0x043F, &byte) && byte == 0xD0); /* п */
+
+    /* EBCDIC maps ASCII to CP037 bytes. */
+    ASSERT(xlat_select(XLAT_EBCDIC));
+    ASSERT(xlat_from_unicode('A', &byte) && byte == 0xC1);
+    ASSERT(xlat_from_unicode('a', &byte) && byte == 0x81);
+    ASSERT(!xlat_from_unicode(0x041F, &byte));
+
+    xlat_reset();
+    RESET_GLOBAL_CFG();
+}
+
+static void test_encode_and_find_utf8_and_utf16(void) {
+    RESET_GLOBAL_CFG();
+    xlat_reset();
+
+    uint8_t pat[SEARCH_PATTERN_MAX];
+    size_t len = 0;
+    char err[160] = {0};
+
+    /* UTF-8 encoding validates UTF-8 and copies valid sequences. */
+    const char *cyr_lower = "\xD0\xBF\xD1\x80\xD0\xB8\xD0\xB2\xD0\xB5\xD1\x82"; /* привет */
+    const char *cyr_upper = "\xD0\x9F\xD0\xA0\xD0\x98\xD0\x92\xD0\x95\xD0\xA2"; /* ПРИВЕТ */
+    ASSERT(search_encode_text(cyr_lower, strlen(cyr_lower), SEARCH_ENC_UTF8,
+                              pat, &len, err, sizeof(err)));
+    ASSERT_EQ(len, strlen(cyr_lower));
+    ASSERT(!memcmp(pat, cyr_lower, len));
+    uint8_t bad_pat[SEARCH_PATTERN_MAX];
+    size_t bad_len = 7;
+    ASSERT(!search_encode_text("\xFF\xFE", 2, SEARCH_ENC_UTF8, bad_pat, &bad_len,
+                               err, sizeof(err)));
+    ASSERT_EQ(bad_len, (size_t)0);
+    ASSERT(strstr(err, "UTF-8") != NULL);
+
+    /* UTF-8 case-insensitive search (forward & backward). */
+    uint8_t u8_haystack[64];
+    size_t u8_pos = 0;
+    u8_haystack[u8_pos++] = '.';
+    memcpy(u8_haystack + u8_pos, cyr_upper, strlen(cyr_upper));
+    u8_pos += strlen(cyr_upper);
+    u8_haystack[u8_pos++] = '-';
+    memcpy(u8_haystack + u8_pos, cyr_lower, strlen(cyr_lower));
+    u8_pos += strlen(cyr_lower);
+
+    size_t found = SIZE_MAX;
+    ASSERT(!search_find_encoded(memory_source(u8_haystack, u8_pos), pat, NULL, len,
+                                0, 0, u8_pos, 0, 0, SEARCH_ENC_UTF8, &found) || found == 14);
+    ASSERT(search_find_encoded(memory_source(u8_haystack, u8_pos), pat, NULL, len,
+                               0, 0, u8_pos, 0, 1, SEARCH_ENC_UTF8, &found));
+    ASSERT_EQ(found, (size_t)1);
+    ASSERT(search_find_encoded(memory_source(u8_haystack, u8_pos), pat, NULL, len,
+                               2, 0, u8_pos, 0, 1, SEARCH_ENC_UTF8, &found));
+    ASSERT_EQ(found, (size_t)14);
+    ASSERT(search_find_encoded(memory_source(u8_haystack, u8_pos), pat, NULL, len,
+                               u8_pos, 0, u8_pos, 1, 1, SEARCH_ENC_UTF8, &found));
+    ASSERT_EQ(found, (size_t)14);
+    ASSERT(search_find_encoded(memory_source(u8_haystack, u8_pos), pat, NULL, len,
+                               13, 0, u8_pos, 1, 1, SEARCH_ENC_UTF8, &found));
+    ASSERT_EQ(found, (size_t)1);
+
+    /* UTF-16LE encoding: BMP Cyrillic + non-BMP surrogate pair U+1F600. */
+    const char *emoji = "\xF0\x9F\x98\x80"; /* U+1F600 -> D83D DE00 */
+    const uint8_t emoji_le[4] = {0x3D, 0xD8, 0x00, 0xDE};
+    const uint8_t emoji_be[4] = {0xD8, 0x3D, 0xDE, 0x00};
+    ASSERT(search_encode_text(emoji, 4, SEARCH_ENC_UTF16LE, pat, &len, err, sizeof(err)));
+    ASSERT_EQ(len, (size_t)4);
+    ASSERT(!memcmp(pat, emoji_le, 4));
+    ASSERT(search_encode_text(emoji, 4, SEARCH_ENC_UTF16BE, pat, &len, err, sizeof(err)));
+    ASSERT_EQ(len, (size_t)4);
+    ASSERT(!memcmp(pat, emoji_be, 4));
+
+    /* UTF-16LE even and odd offsets + Cyrillic nocase. */
+    uint8_t pat_le[SEARCH_PATTERN_MAX];
+    size_t len_le = 0;
+    ASSERT(search_encode_text(cyr_lower, strlen(cyr_lower), SEARCH_ENC_UTF16LE,
+                              pat_le, &len_le, err, sizeof(err)));
+    ASSERT_EQ(len_le, (size_t)12);
+
+    uint8_t upper_le[SEARCH_PATTERN_MAX];
+    size_t upper_le_len = 0;
+    ASSERT(search_encode_text(cyr_upper, strlen(cyr_upper), SEARCH_ENC_UTF16LE,
+                              upper_le, &upper_le_len, err, sizeof(err)));
+    ASSERT_EQ(upper_le_len, (size_t)12);
+
+    uint8_t u16_data[64];
+    memset(u16_data, 0xAA, sizeof(u16_data));
+    /* Place uppercase Cyrillic UTF-16LE at odd offset 3, lowercase at even offset 20, emoji at 40. */
+    memcpy(u16_data + 3, upper_le, upper_le_len);
+    memcpy(u16_data + 20, pat_le, len_le);
+    memcpy(u16_data + 40, emoji_le, 4);
+
+    ASSERT(search_find_encoded(memory_source(u16_data, sizeof(u16_data)), pat_le, NULL, len_le,
+                               0, 0, sizeof(u16_data), 0, 0, SEARCH_ENC_UTF16LE, &found));
+    ASSERT_EQ(found, (size_t)20);
+    ASSERT(search_find_encoded(memory_source(u16_data, sizeof(u16_data)), pat_le, NULL, len_le,
+                               0, 0, sizeof(u16_data), 0, 1, SEARCH_ENC_UTF16LE, &found));
+    ASSERT_EQ(found, (size_t)3);
+    ASSERT(search_find_encoded(memory_source(u16_data, sizeof(u16_data)), pat_le, NULL, len_le,
+                               4, 0, sizeof(u16_data), 0, 1, SEARCH_ENC_UTF16LE, &found));
+    ASSERT_EQ(found, (size_t)20);
+    ASSERT(search_find_encoded(memory_source(u16_data, sizeof(u16_data)), pat_le, NULL, len_le,
+                               sizeof(u16_data), 0, sizeof(u16_data), 1, 1,
+                               SEARCH_ENC_UTF16LE, &found));
+    ASSERT_EQ(found, (size_t)20);
+    ASSERT(search_find_encoded(memory_source(u16_data, sizeof(u16_data)), pat_le, NULL, len_le,
+                               19, 0, sizeof(u16_data), 1, 1, SEARCH_ENC_UTF16LE, &found));
+    ASSERT_EQ(found, (size_t)3);
+    ASSERT(search_find_encoded(memory_source(u16_data, sizeof(u16_data)), emoji_le, NULL, 4,
+                               0, 0, sizeof(u16_data), 0, 1, SEARCH_ENC_UTF16LE, &found));
+    ASSERT_EQ(found, (size_t)40);
+
+    /* UTF-16BE odd offset + Cyrillic nocase. */
+    uint8_t pat_be[SEARCH_PATTERN_MAX];
+    size_t len_be = 0;
+    uint8_t upper_be[SEARCH_PATTERN_MAX];
+    size_t upper_be_len = 0;
+    ASSERT(search_encode_text(cyr_lower, strlen(cyr_lower), SEARCH_ENC_UTF16BE,
+                              pat_be, &len_be, err, sizeof(err)));
+    ASSERT(search_encode_text(cyr_upper, strlen(cyr_upper), SEARCH_ENC_UTF16BE,
+                              upper_be, &upper_be_len, err, sizeof(err)));
+    ASSERT_EQ(len_be, (size_t)12);
+    uint8_t u16be_data[32];
+    memset(u16be_data, 0x55, sizeof(u16be_data));
+    memcpy(u16be_data + 5, upper_be, upper_be_len);
+    ASSERT(search_find_encoded(memory_source(u16be_data, sizeof(u16be_data)), pat_be, NULL, len_be,
+                               0, 0, sizeof(u16be_data), 0, 1, SEARCH_ENC_UTF16BE, &found));
+    ASSERT_EQ(found, (size_t)5);
+    ASSERT(search_find_encoded(memory_source(u16be_data, sizeof(u16be_data)), pat_be, NULL, len_be,
+                               sizeof(u16be_data), 0, sizeof(u16be_data), 1, 1,
+                               SEARCH_ENC_UTF16BE, &found));
+    ASSERT_EQ(found, (size_t)5);
+
+    xlat_reset();
+    RESET_GLOBAL_CFG();
+}
+
+static void test_xlat_table_encoding_nocase_and_replace(void) {
+    char tmpl[] = "/tmp/lhiew_test_enc_XXXXXX";
+    int fd = mkstemp(tmpl);
+    ASSERT(fd >= 0);
+
+    /* "ПРИВЕТ" in CP1251 (CF D0 C8 C2 C5 D2), space, "привет" in CP1251 (EF F0 E8 E2 E5 F2),
+       then "HELLO" in EBCDIC (C8 C5 D3 D3 D6), then "ПРИВЕТ" in KOI8-R (F0 F2 E9 F7 E5 F4). */
+    const uint8_t initial[] = {
+        0xCF, 0xD0, 0xC8, 0xC2, 0xC5, 0xD2, ' ',
+        0xEF, 0xF0, 0xE8, 0xE2, 0xE5, 0xF2, ' ',
+        0xC8, 0xC5, 0xD3, 0xD3, 0xD6, ' ',
+        0xF0, 0xF2, 0xE9, 0xF7, 0xE5, 0xF4,
+    };
+    ASSERT_EQ((ssize_t)sizeof(initial), write(fd, initial, sizeof(initial)));
+    close(fd);
+
+    char backup_path[sizeof(tmpl) + 8];
+    snprintf(backup_path, sizeof(backup_path), "%s.backup", tmpl);
+
+    RESET_GLOBAL_CFG();
+    xlat_reset();
+    ASSERT(open_file(tmpl));
+
+    const char *cyr_lower = "\xD0\xBF\xD1\x80\xD0\xB8\xD0\xB2\xD0\xB5\xD1\x82"; /* привет */
+    const char *cyr_repl  = "\xD0\xBF\xD0\xBE\xD0\xBA\xD0\xB0!!";             /* пока!! */
+    uint8_t pat[SEARCH_PATTERN_MAX];
+    uint8_t repl[SEARCH_PATTERN_MAX];
+    size_t pat_len = 0, repl_len = 0;
+    char err[160] = {0};
+
+    /* Unrepresentable character in Latin-1 fails cleanly. */
+    ASSERT(xlat_select(XLAT_LATIN1));
+    ASSERT(!search_encode_text(cyr_lower, strlen(cyr_lower), SEARCH_ENC_XLAT,
+                               pat, &pat_len, err, sizeof(err)));
+    ASSERT(strstr(err, "Character is not in the Latin-1 table") != NULL);
+
+    /* EBCDIC nocase search finds "HELLO" at offset 14 when searching "hello". */
+    ASSERT(xlat_select(XLAT_EBCDIC));
+    ASSERT(search_encode_text("hello", 5, SEARCH_ENC_XLAT, pat, &pat_len, err, sizeof(err)));
+    ASSERT_EQ(pat_len, (size_t)5);
+    ASSERT_EQ(pat[0], 0x88); /* EBCDIC 'h' */
+    byteSource src = file_source();
+    size_t found = SIZE_MAX;
+    ASSERT(search_find_encoded(&src, pat, NULL, pat_len, 0, 0, src.size, 0, 1,
+                               SEARCH_ENC_XLAT, &found));
+    ASSERT_EQ(found, (size_t)14);
+
+    /* KOI8-R nocase search finds "ПРИВЕТ" at offset 20 when searching "привет". */
+    ASSERT(xlat_select(XLAT_KOI8R));
+    ASSERT(search_encode_text(cyr_lower, strlen(cyr_lower), SEARCH_ENC_XLAT,
+                              pat, &pat_len, err, sizeof(err)));
+    ASSERT_EQ(pat_len, (size_t)6);
+    ASSERT(search_find_encoded(&src, pat, NULL, pat_len, 0, 0, src.size, 0, 1,
+                               SEARCH_ENC_XLAT, &found));
+    ASSERT_EQ(found, (size_t)20);
+
+    /* Windows-1251 nocase search and replace replaces both offset 0 and offset 7. */
+    ASSERT(xlat_select(XLAT_CP1251));
+    ASSERT(search_encode_text(cyr_lower, strlen(cyr_lower), SEARCH_ENC_XLAT,
+                              pat, &pat_len, err, sizeof(err)));
+    ASSERT(search_encode_text(cyr_repl, strlen(cyr_repl), SEARCH_ENC_XLAT,
+                              repl, &repl_len, err, sizeof(err)));
+    ASSERT_EQ(pat_len, (size_t)6);
+    ASSERT_EQ(repl_len, (size_t)6);
+    size_t replaced = 0;
+    ASSERT(search_replace_range_encoded(0, sizeof(initial), pat, NULL, pat_len,
+                                        repl, repl_len, 1, SEARCH_ENC_XLAT, 0, &replaced));
+    ASSERT_EQ(replaced, (size_t)2);
+    ASSERT(hex_edit_save());
+
+    uint8_t after[sizeof(initial)] = {0};
+    ASSERT(file_read(0, after, sizeof(after)));
+    ASSERT(!memcmp(after + 0, repl, 6));
+    ASSERT(!memcmp(after + 7, repl, 6));
+    /* EBCDIC and KOI8-R spans untouched. */
+    ASSERT(!memcmp(after + 14, initial + 14, sizeof(initial) - 14));
+
+    hex_edit_cancel();
+    if (global_cfg.fp) {
+        fclose(global_cfg.fp);
+        global_cfg.fp = NULL;
+    }
+    free(global_cfg.filename);
+    global_cfg.filename = NULL;
+    unlink(tmpl);
+    unlink(backup_path);
+    xlat_reset();
+    RESET_GLOBAL_CFG();
+}
+
+static void test_prompt_encoding_cycle_escape_and_utf8_backspace(void) {
+    RESET_GLOBAL_CFG();
+    xlat_reset();
+    const uint8_t data[] = {0x00, 0x41, 0x00, 0x42};
+    view_bytes(data, sizeof(data));
+    global_cfg.screencols = 80;
+    global_cfg.screenrows = 10;
+
+    /* editor_prompt_key_utf8 deletes whole multi-byte UTF-8 characters. */
+    char buf[64] = {0};
+    size_t len = 0;
+    const char *sample_u8 = "A\xD0\x9F\xE2\x82\xAC\xF0\x9F\x98\x80"; /* A + П(2) + €(3) + 😀(4) */
+    for (size_t i = 0; sample_u8[i]; ++i)
+        ASSERT_EQ(editor_prompt_key_utf8(buf, &len, sizeof(buf), (unsigned char)sample_u8[i]), 1);
+    ASSERT_EQ(len, (size_t)10);
+    ASSERT_EQ(editor_prompt_key_utf8(buf, &len, sizeof(buf), 127), 1);
+    ASSERT_EQ(len, (size_t)6); /* deleted 4-byte emoji */
+    ASSERT_EQ(editor_prompt_key_utf8(buf, &len, sizeof(buf), 127), 1);
+    ASSERT_EQ(len, (size_t)3); /* deleted 3-byte € */
+    ASSERT_EQ(editor_prompt_key_utf8(buf, &len, sizeof(buf), CTRL_KEY('h')), 1);
+    ASSERT_EQ(len, (size_t)1); /* deleted 2-byte П */
+    ASSERT_EQ(editor_prompt_key_utf8(buf, &len, sizeof(buf), 127), 1);
+    ASSERT_EQ(len, (size_t)0); /* deleted 'A' */
+    /* Stray continuation byte without lead deletes 1 byte only. */
+    ASSERT_EQ(editor_prompt_key_utf8(buf, &len, sizeof(buf), 'x'), 1);
+    ASSERT_EQ(editor_prompt_key_utf8(buf, &len, sizeof(buf), 0x80), 1);
+    ASSERT_EQ(len, (size_t)2);
+    ASSERT_EQ(editor_prompt_key_utf8(buf, &len, sizeof(buf), 127), 1);
+    ASSERT_EQ(len, (size_t)1);
+    ASSERT_STR_EQ(buf, "x");
+
+    /* F8/Alt-F8 cycles through all xlat tables -> UTF-8 -> UTF-16LE -> UTF-16BE -> As Is. */
+    size_t tables = xlat_count();
+    search_open_prompt();
+    ASSERT_EQ(global_cfg.search_ascii, 0);
+    ASSERT_EQ(global_cfg.search_encoding, SEARCH_ENC_XLAT);
+    ASSERT_EQ(global_cfg.xlat_table, (size_t)0);
+
+    for (size_t t = 1; t < tables; ++t) {
+        search_keypress(t & 1 ? F8_KEY : ALT_F8);
+        ASSERT_EQ(global_cfg.search_ascii, 1);
+        ASSERT_EQ(global_cfg.search_encoding, SEARCH_ENC_XLAT);
+        ASSERT_EQ(global_cfg.xlat_table, t);
+    }
+    search_keypress(ALT_F8);
+    ASSERT_EQ(global_cfg.search_encoding, SEARCH_ENC_UTF8);
+    search_keypress(F8_KEY);
+    ASSERT_EQ(global_cfg.search_encoding, SEARCH_ENC_UTF16LE);
+
+    /* Prompt draws active encoding name and valid UTF-8 input. */
+    const char *cyr = "\xD0\x9F\xD1\x80"; /* Пр */
+    for (size_t i = 0; cyr[i]; ++i)
+        search_keypress((unsigned char)cyr[i]);
+    append_buffer ab = ABUF_INIT;
+    search_draw_prompt(&ab);
+    append_to_buffer(&ab, "", 1);
+    ASSERT(strstr(ab.buffer, "Search text [UTF-16LE]") != NULL);
+    ASSERT(strstr(ab.buffer, cyr) != NULL);
+    free_append_buffer(&ab);
+
+    search_keypress(ALT_F8);
+    ASSERT_EQ(global_cfg.search_encoding, SEARCH_ENC_UTF16BE);
+    search_keypress(F8_KEY);
+    ASSERT_EQ(global_cfg.search_encoding, SEARCH_ENC_XLAT);
+    ASSERT_EQ(global_cfg.xlat_table, (size_t)0);
+
+    /* Move to UTF-16LE, then press Esc -> restores original XLAT/As Is and hex mode. */
+    search_keypress(F8_KEY); /* Latin-1 */
+    ASSERT_EQ(global_cfg.xlat_table, (size_t)XLAT_LATIN1);
+    search_keypress('\x1b');
+    ASSERT_EQ(global_cfg.search_prompt, 0);
+    ASSERT_EQ(global_cfg.search_ascii, 0);
+    ASSERT_EQ(global_cfg.search_encoding, SEARCH_ENC_XLAT);
+    ASSERT_EQ(global_cfg.xlat_table, (size_t)0);
+
+    xlat_reset();
+    RESET_GLOBAL_CFG();
+}
+
 int main(void) {
     RUN_TEST(test_compile_accepts_pairs_and_separators);
     RUN_TEST(test_compile_rejects_incomplete_bytes);
@@ -659,5 +1001,9 @@ int main(void) {
     RUN_TEST(test_yank_cursor_alt_s_and_shift_alt_s);
     RUN_TEST(test_search_replace_range);
     RUN_TEST(test_cancel_and_yank_leave_no_instruction_search);
+    RUN_TEST(test_xlat_reverse_and_name_lookup);
+    RUN_TEST(test_encode_and_find_utf8_and_utf16);
+    RUN_TEST(test_xlat_table_encoding_nocase_and_replace);
+    RUN_TEST(test_prompt_encoding_cycle_escape_and_utf8_backspace);
     TEST_REPORT();
 }

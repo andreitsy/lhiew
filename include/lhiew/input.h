@@ -13,6 +13,9 @@ int editor_parse_hex(const char *text, size_t length, uint8_t *bytes,
    limit after switching prompt modes; the buffer must still cover *length + 1.
    Return -1 for a full input, zero for ignored keys, one for edits. */
 int editor_prompt_key(char *text, size_t *length, size_t capacity, int key);
+/* Like editor_prompt_key, also accepting UTF-8 high bytes (0x80..0xff) and
+   deleting one whole UTF-8 character on Backspace. */
+int editor_prompt_key_utf8(char *text, size_t *length, size_t capacity, int key);
 size_t editor_menu_choice(size_t choice, size_t count, int key);
 void editor_move_cursor(int key);
 /* Show a view; disassembly opened at offset zero starts at the entry point. */

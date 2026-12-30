@@ -88,6 +88,36 @@ int editor_prompt_key(char *text, size_t *length, size_t capacity, int key) {
     return 1;
 }
 
+int editor_prompt_key_utf8(char *text, size_t *length, size_t capacity, int key) {
+    if (!text || !length || !capacity)
+        return 0;
+    if (key == CTRL_KEY('u')) {
+        *length = 0;
+    } else if (key == 127 || key == CTRL_KEY('h')) {
+        if (*length) {
+            size_t pos = *length - 1;
+            size_t cont = 0;
+            while (pos > 0 && cont < 3 && (((unsigned char)text[pos]) & 0xC0) == 0x80) {
+                pos--;
+                cont++;
+            }
+            if (cont > 0 && ((unsigned char)text[pos]) >= 0xC0)
+                *length = pos;
+            else
+                --*length;
+        }
+    } else if ((key >= 32 && key < 127) || (key >= 0x80 && key <= 0xff) ||
+               (key >= -128 && key < 0)) {
+        if (*length >= capacity - 1)
+            return -1;
+        text[(*length)++] = (char)(unsigned char)key;
+    } else {
+        return 0;
+    }
+    text[*length] = '\0';
+    return 1;
+}
+
 size_t editor_menu_choice(size_t choice, size_t count, int key) {
     if (!count)
         return 0;

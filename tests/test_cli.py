@@ -496,6 +496,120 @@ class SearchTests(CliTestCase):
         self.assertEqual(untouched.read_bytes(), b"abcdef")
         self.assertFalse(Path(f"{untouched}.backup").exists())
 
+    def test_search_and_replace_encodings(self):
+        # Build a file with UTF-16LE (at odd offset 1 and even offset 16), UTF-16BE,
+        # UTF-8, Windows-1251, KOI8-R, EBCDIC, and a UTF-16LE surrogate pair.
+        chunks = []
+        offsets = {}
+        pos = 0
+
+        def add(name, blob):
+            nonlocal pos
+            offsets[name] = pos
+            chunks.append(blob)
+            pos += len(blob)
+
+        add("pad0", b"\x00")
+        add("u16le_upper_odd", "ПРИВЕТ".encode("utf-16-le"))
+        add("pad1", b"\x00\x00\x00")
+        add("u16le_lower_even", "привет".encode("utf-16-le"))
+        add("u16be_upper", "ПРИВЕТ".encode("utf-16-be"))
+        add("u8_upper", "ПРИВЕТ".encode("utf-8"))
+        add("u8_lower", "привет".encode("utf-8"))
+        add("cp1251_upper", "ПРИВЕТ".encode("cp1251"))
+        add("cp1251_lower", "привет".encode("cp1251"))
+        add("koi8r_upper", "ПРИВЕТ".encode("koi8-r"))
+        add("ebcdic_upper", "HELLO".encode("cp037"))
+        add("u16le_emoji", "\U0001F600".encode("utf-16-le"))
+
+        data = b"".join(chunks)
+        self.path = self.file(data, "encodings.bin")
+
+        # UTF-16LE: exact finds even lowercase; ignore-case finds both odd uppercase and even lowercase.
+        self.assertEqual(self.offsets("--text", "привет", "--encoding", "utf-16le"),
+                         [offsets["u16le_lower_even"]])
+        self.assertEqual(self.offsets("--text", "привет", "--encoding", "utf-16le", "--ignore-case"),
+                         [offsets["u16le_upper_odd"], offsets["u16le_lower_even"]])
+        self.assertEqual(self.offsets("--text", "привет", "--encoding", "utf-16le",
+                                      "--ignore-case", "--backward"),
+                         [offsets["u16le_lower_even"], offsets["u16le_upper_odd"]])
+        self.assertEqual(self.offsets("--text", "\U0001F600", "--encoding", "utf-16le"),
+                         [offsets["u16le_emoji"]])
+
+        # UTF-16BE ignore-case.
+        self.assertEqual(self.offsets("--text", "привет", "--encoding", "utf-16be", "--ignore-case"),
+                         [offsets["u16be_upper"]])
+
+        # UTF-8 exact and ignore-case.
+        self.assertEqual(self.offsets("--text", "привет", "--encoding", "utf-8"),
+                         [offsets["u8_lower"]])
+        self.assertEqual(self.offsets("--text", "привет", "--encoding", "utf-8", "--ignore-case"),
+                         [offsets["u8_upper"], offsets["u8_lower"]])
+
+        # CP1251, KOI8-R, EBCDIC with xlat_upper case folding.
+        self.assertEqual(self.offsets("--text", "привет", "--encoding", "cp1251", "--ignore-case"),
+                         [offsets["cp1251_upper"], offsets["cp1251_lower"]])
+        self.assertEqual(self.offsets("--text", "привет", "--encoding", "koi8-r", "--ignore-case"),
+                         [offsets["koi8r_upper"]])
+        self.assertEqual(self.offsets("--text", "hello", "--encoding", "ebcdic", "--ignore-case"),
+                         [offsets["ebcdic_upper"]])
+
+        # Replace with --encoding and --ignore-case (UTF-16LE and CP1251).
+        r1 = self.json("replace", self.path, "--text", "привет", "--replace-text", "пока!!",
+                       "--encoding", "utf-16le", "--ignore-case")
+        self.assertEqual((r1["matches"], r1["saved"]), (2, True))
+        after1 = self.path.read_bytes()
+        repl_u16 = "пока!!".encode("utf-16-le")
+        self.assertEqual(after1[offsets["u16le_upper_odd"]:offsets["u16le_upper_odd"] + 12], repl_u16)
+        self.assertEqual(after1[offsets["u16le_lower_even"]:offsets["u16le_lower_even"] + 12], repl_u16)
+
+        r2 = self.json("replace", self.path, "--text", "привет", "--replace-text", "пока!!",
+                       "--encoding", "cp1251", "--ignore-case")
+        self.assertEqual((r2["matches"], r2["saved"]), (2, True))
+        after2 = self.path.read_bytes()
+        repl_1251 = "пока!!".encode("cp1251")
+        self.assertEqual(after2[offsets["cp1251_upper"]:offsets["cp1251_upper"] + 6], repl_1251)
+        self.assertEqual(after2[offsets["cp1251_lower"]:offsets["cp1251_lower"] + 6], repl_1251)
+
+        r3 = self.json("replace", self.path, "--text", "hello", "--replace-text", "WORLD",
+                       "--encoding", "ebcdic", "--ignore-case")
+        self.assertEqual((r3["matches"], r3["saved"]), (1, True))
+        after3 = self.path.read_bytes()
+        self.assertEqual(after3[offsets["ebcdic_upper"]:offsets["ebcdic_upper"] + 5],
+                         "WORLD".encode("cp037"))
+
+        # Validation errors.
+        self.assertIn("unknown encoding",
+                      self.error("search", self.path, "--text", "abc", "--encoding", "bogus"))
+        self.assertIn("--encoding applies only to --text",
+                      self.error("search", self.path, "--hex", "41", "--encoding", "utf-8"))
+        self.assertIn("--encoding applies only to --text",
+                      self.error("replace", self.path, "--hex", "41", "--replace-hex", "42",
+                                 "--encoding", "utf-8"))
+        self.assertIn("not in the Latin-1 table",
+                      self.error("search", self.path, "--text", "привет", "--encoding", "latin1"))
+
+    def test_interactive_search_utf16_encoding_pty(self):
+        # Interactive PTY test: cycle with F8 to [UTF-16LE], toggle F6 nocase, type UTF-8 Cyrillic.
+        data = b"\x00" + "ПРИВЕТ".encode("utf-16-le") + b"\x00\x00\x00" + "привет".encode("utf-16-le")
+        path = self.file(data, "pty_enc.bin")
+        f6 = b"\x1b[17~"
+        f8 = b"\x1b[19~"
+        with Viewer(self.binary, path, 80, 24) as viewer:
+            viewer.expect_mode("text", 0, len(data))
+            viewer.press(b"ms")
+            viewer.expect(lambda frame: "Search hex bytes" in frame.lines[0], "hex prompt")
+            # Cycle 8 times: Latin-1(1), CP437(2), CP866(3), Windows-1251(4), KOI8-R(5),
+            # EBCDIC(6), UTF-8(7), UTF-16LE(8).
+            viewer.press(f8 * 8 + f6)
+            viewer.expect(lambda frame: "Search text [UTF-16LE]" in frame.lines[0]
+                          and "nocase" in frame.lines[0], "UTF-16LE nocase prompt")
+            viewer.press("привет".encode("utf-8") + b"\r")
+            viewer.expect_mode("hex", 1, len(data))
+            viewer.press(b"n")
+            viewer.expect_mode("hex", 16, len(data))
+            viewer.quit()
+
 
 class LargeFileTests(CliTestCase):
     """Files are read through small windows, whatever their size."""
