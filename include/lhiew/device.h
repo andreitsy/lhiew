@@ -1,16 +1,27 @@
 #pragma once
 
 #include "lhiew/append_buffer.h"
+#include "lhiew/byte_source.h"
 
 #include <stddef.h>
 #include <stdint.h>
 
-#define DEVICE_NAME_MAX        64
-#define DEVICE_PATH_MAX        80
-#define DEVICE_SIZE_STR_MAX    32
+#define DEVICE_NAME_MAX         64
+#define DEVICE_PATH_MAX         80
+#define DEVICE_SIZE_STR_MAX     32
 #define DEVICE_JOURNAL_PATH_MAX 512
-#define DEVICE_JOURNAL_MAGIC   "LHIEWDEVJRN"
-#define DEVICE_JOURNAL_VERSION 2u
+#define DEVICE_JOURNAL_MAGIC    "LHIEWDEVJRN"
+#define DEVICE_JOURNAL_VERSION  2u
+
+#define DEVICE_MAX_PARTITIONS   256u
+#define DEVICE_MAX_EBR_LOGICAL  128u
+#define DEVICE_MAX_DIR_ENTRIES  4096u
+#define DEVICE_MAX_CHAIN_STEPS  4096u
+#define DEVICE_MAX_DIR_BLOCKS   1024u
+#define DEVICE_DIR_STACK_MAX    32u
+#define DEVICE_PART_NAME_MAX    80
+#define DEVICE_PART_TYPE_MAX    48
+#define DEVICE_FS_NAME_MAX      128
 
 typedef struct deviceEntry {
     unsigned int dev_major;
@@ -44,6 +55,62 @@ typedef struct deviceRollbackJournal {
     size_t                record_count;
 } deviceRollbackJournal;
 
+typedef enum devicePartScheme {
+    DEVICE_SCHEME_NONE = 0,
+    DEVICE_SCHEME_MBR,
+    DEVICE_SCHEME_GPT,
+} devicePartScheme;
+
+typedef enum deviceFsKind {
+    DEVICE_FS_NONE = 0,
+    DEVICE_FS_FAT12,
+    DEVICE_FS_FAT16,
+    DEVICE_FS_FAT32,
+    DEVICE_FS_EXT2,
+    DEVICE_FS_EXT3,
+    DEVICE_FS_EXT4,
+    DEVICE_FS_NTFS,
+    DEVICE_FS_EXFAT,
+    DEVICE_FS_SWAP,
+} deviceFsKind;
+
+typedef struct devicePartition {
+    unsigned int index;       /* 1-based partition number (#1, #2, ...). */
+    uint64_t     offset;      /* Byte offset of partition start on disk. */
+    uint64_t     size;        /* Byte length of partition. */
+    uint64_t     meta_offset; /* Byte offset of raw MBR/EBR/GPT entry. */
+    int          is_logical;  /* Nonzero for MBR/EBR logical partitions. */
+    int          bootable;    /* Nonzero if active/bootable flag is set. */
+    deviceFsKind fs_kind;     /* Detected filesystem in [offset, offset + size). */
+    char         type_str[DEVICE_PART_TYPE_MAX];
+    char         name[DEVICE_PART_NAME_MAX];
+} devicePartition;
+
+typedef struct devicePartitionList {
+    devicePartScheme scheme;
+    uint32_t         sector_size;
+    devicePartition *items;
+    size_t           count;
+    size_t           capacity;
+} devicePartitionList;
+
+typedef struct deviceFsEntry {
+    char     name[DEVICE_FS_NAME_MAX];
+    int      is_dir;
+    uint64_t size_bytes;
+    uint64_t data_offset; /* Byte offset of first data cluster/block, or meta_offset. */
+    uint64_t meta_offset; /* Byte offset of raw 32-byte FAT dir entry or ext inode. */
+    uint64_t dir_id;      /* Cluster number (FAT) or inode number (ext) for subdirs. */
+} deviceFsEntry;
+
+typedef struct deviceFsDirList {
+    deviceFsKind   fs_kind;
+    uint64_t       root_dir_id;
+    deviceFsEntry *items;
+    size_t         count;
+    size_t         capacity;
+} deviceFsDirList;
+
 /* Format a byte count as a human-readable binary size (B, KiB..EiB). */
 void device_format_size(uint64_t bytes, char *out, size_t out_size);
 
@@ -57,6 +124,17 @@ int  device_enumerate_from_file(const char *proc_path, deviceList *out);
 int  device_enumerate(deviceList *out);
 void device_list_free(deviceList *list);
 
+/* Bounded partition table (GPT / MBR + EBR) and filesystem (FAT12/16/32, ext2/3/4)
+   parsers over a byteSource. Pass dir_id == 0 (or root_dir_id) for the root directory. */
+const char  *device_fs_kind_name(deviceFsKind kind);
+int          device_fs_is_browsable(deviceFsKind kind);
+int          device_scan_partitions(byteSource *src, devicePartitionList *out);
+void         device_partition_list_free(devicePartitionList *list);
+deviceFsKind device_fs_detect(byteSource *src, uint64_t vol_offset, uint64_t vol_size);
+int          device_fs_list_dir(byteSource *src, uint64_t vol_offset, uint64_t vol_size,
+                                uint64_t dir_id, deviceFsDirList *out);
+void         device_fs_dir_free(deviceFsDirList *list);
+
 /* Compact journaled rollback file for block-device editing. */
 int  device_journal_default_path(const char *device_path, char *out, size_t out_size);
 int  device_journal_write(const char *path, const deviceRollbackJournal *journal);
@@ -68,7 +146,7 @@ int  device_journal_read(const char *path, deviceRollbackJournal *out);
 int  device_journal_matches_file(const deviceRollbackJournal *journal);
 void device_journal_free(deviceRollbackJournal *journal);
 
-/* Interactive Alt-F3 Device menu hooks. */
+/* Interactive Alt-F3 Device & Volume Browser menu hooks. */
 void        device_menu_open(void);
 void        device_menu_open_with(const deviceList *list);
 void        device_menu_close(void);
