@@ -35,10 +35,6 @@ Marking, coloring, writing, reading, filling, copying, moving and deleting block
 - **Direction toggle** — `Alt-F7` flips the next direction from the dialog. LHiew takes it from `n` / `N` / `Shift-F7`.
 - **Strings dialog** — Hiew changes the minimum length with `+` / `-`, saves the list with `F10`, and in code view finds references to a string. LHiew's `Alt-F6` takes the length from `MinStringLength` in `lhiew.ini`; `lhiew strings` takes `--min-len` and prints the list.
 
-## Code view
-
-- **Virtual-address display** — `Alt-F1` switches the offsets on screen between file and virtual addresses. LHiew's gutter and cursor stay on file offsets, also after `Ctrl-F5`; the calculator shows the cursor's address, and `lhiew disasm --json` shows each instruction's.
-
 ## Executables
 
 - **Directory and flag editing** — LHiew edits the PE `ImageBase`, `TimeDateStamp` and section address, file pointer and flags. Other header fields, delay imports, exports and bound imports are read-only.

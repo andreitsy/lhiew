@@ -100,7 +100,7 @@ static void append_hex_byte(append_buffer *ab, size_t position, size_t cursor) {
 static void append_offset(append_buffer *ab, size_t offset, int selected,
                           int blocked, uint8_t color) {
     char text[24];
-    size_t length = editor_format_offset(text, sizeof(text), offset, 0);
+    size_t length = editor_format_gutter(text, sizeof(text), offset);
     append_styled(ab, text, length, selected, blocked, color, 0);
     append_to_buffer(ab, "  ", 2);
 }
