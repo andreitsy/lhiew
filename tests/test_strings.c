@@ -1,9 +1,12 @@
 #include "lhiew/types.h"
 #include "lhiew/strings.h"
+#include "lhiew/analysis.h"
 #include "lhiew/append_buffer.h"
+#include "lhiew/architecture.h"
 #include "lhiew/block.h"
 #include "lhiew/editor.h"
 #include "lhiew/file_buffer.h"
+#include "lhiew/input.h"
 #include "lhiew/terminal.h"
 #include "test_harness.h"
 
@@ -269,6 +272,18 @@ static void test_max_results_and_chunk_boundary(void) {
     free(buf);
 }
 
+static void cleanup_editor_state(void) {
+    if (global_cfg.fp) {
+        fclose(global_cfg.fp);
+        global_cfg.fp = NULL;
+    }
+    free(global_cfg.filename);
+    global_cfg.filename = NULL;
+    free(global_cfg.disassembler_buffer);
+    global_cfg.disassembler_buffer = NULL;
+    RESET_GLOBAL_CFG();
+}
+
 static void test_interactive_browser_and_block_scope(void) {
     char path[] = "/tmp/lhiew-strings-XXXXXX";
     int fd = mkstemp(path);
@@ -342,10 +357,257 @@ static void test_interactive_browser_and_block_scope(void) {
     strings_browser_keypress('\x1b');
     ASSERT_EQ(global_cfg.strings_browser, 0);
 
-    if (global_cfg.fp) {
-        fclose(global_cfg.fp);
-        global_cfg.fp = NULL;
-    }
+    cleanup_editor_state();
+    unlink(path);
+}
+
+static void type_keys(const char *s) {
+    for (size_t i = 0; s[i]; ++i)
+        strings_browser_keypress((unsigned char)s[i]);
+}
+
+static void read_file_text(const char *path, char *buf, size_t buf_size) {
+    FILE *fp = fopen(path, "r");
+    ASSERT(fp != NULL);
+    size_t n = fread(buf, 1, buf_size - 1, fp);
+    buf[n] = '\0';
+    fclose(fp);
+}
+
+static void test_dialog_min_length_plus_minus(void) {
+    char path[] = "/tmp/lhiew-strings-minlen-XXXXXX";
+    int fd = mkstemp(path);
+    ASSERT(fd >= 0);
+    const char payload[] = "FOUR\0FIVE5\0SIXXX6\0SEVEN77\0";
+    ASSERT_EQ(write(fd, payload, sizeof(payload) - 1), (ssize_t)(sizeof(payload) - 1));
+    close(fd);
+
+    RESET_GLOBAL_CFG();
+    init_editor(24, 80);
+    ASSERT(open_file(path));
+
+    strings_browser_open();
+    append_buffer ab = ABUF_INIT;
+    strings_browser_draw(&ab);
+    append_to_buffer(&ab, "", 1);
+    ASSERT(strstr(ab.buffer, "min 4") != NULL);
+    ASSERT(strstr(ab.buffer, "FOUR") != NULL);
+    ASSERT(strstr(ab.buffer, "SEVEN77") != NULL);
+    free_append_buffer(&ab);
+
+    /* '-' at minimum 4 clamps and reports limit. */
+    strings_browser_keypress('-');
+    ASSERT_EQ(global_cfg.strings_min_length, (size_t)STRINGS_MIN_LENGTH_DEFAULT);
+    ASSERT_STR_EQ(global_cfg.statusmsg, "Minimum string length is 4");
+
+    /* '+' increases minimum length and rescans live. */
+    strings_browser_keypress('+');
+    ASSERT_EQ(global_cfg.strings_min_length, 5u);
+    ASSERT_STR_EQ(global_cfg.statusmsg, "Minimum string length: 5");
+    strings_browser_draw(&ab);
+    append_to_buffer(&ab, "", 1);
+    ASSERT(strstr(ab.buffer, "min 5") != NULL);
+    ASSERT(strstr(ab.buffer, "FOUR") == NULL);
+    ASSERT(strstr(ab.buffer, "FIVE5") != NULL);
+    ASSERT(strstr(ab.buffer, "SEVEN77") != NULL);
+    free_append_buffer(&ab);
+
+    strings_browser_keypress('+');
+    strings_browser_keypress('+');
+    ASSERT_EQ(global_cfg.strings_min_length, 7u);
+    strings_browser_draw(&ab);
+    append_to_buffer(&ab, "", 1);
+    ASSERT(strstr(ab.buffer, "min 7") != NULL);
+    ASSERT(strstr(ab.buffer, "SIXXX6") == NULL);
+    ASSERT(strstr(ab.buffer, "SEVEN77") != NULL);
+    free_append_buffer(&ab);
+
+    /* '-' decreases back to 6 and restores SIXXX6. */
+    strings_browser_keypress('-');
+    ASSERT_EQ(global_cfg.strings_min_length, 6u);
+    strings_browser_draw(&ab);
+    append_to_buffer(&ab, "", 1);
+    ASSERT(strstr(ab.buffer, "min 6") != NULL);
+    ASSERT(strstr(ab.buffer, "FIVE5") == NULL);
+    ASSERT(strstr(ab.buffer, "SIXXX6") != NULL);
+    ASSERT(strstr(ab.buffer, "SEVEN77") != NULL);
+    free_append_buffer(&ab);
+
+    /* '+' clamps at STRINGS_MAX_MATCH_CHARS. */
+    global_cfg.strings_min_length = STRINGS_MAX_MATCH_CHARS;
+    strings_browser_keypress('+');
+    ASSERT_EQ(global_cfg.strings_min_length, (size_t)STRINGS_MAX_MATCH_CHARS);
+
+    strings_browser_close();
+    cleanup_editor_state();
+    unlink(path);
+}
+
+static void test_dialog_save_list_f10_and_f2(void) {
+    char path[] = "/tmp/lhiew-strings-src-XXXXXX";
+    int fd = mkstemp(path);
+    ASSERT(fd >= 0);
+    const char payload[] = "ALPHA_ONE\0BETA_TWO\0ALPHA_THREE\0";
+    ASSERT_EQ(write(fd, payload, sizeof(payload) - 1), (ssize_t)(sizeof(payload) - 1));
+    close(fd);
+
+    char out1[] = "/tmp/lhiew-strings-out1-XXXXXX";
+    int fd1 = mkstemp(out1);
+    ASSERT(fd1 >= 0);
+    close(fd1);
+
+    char out2[] = "/tmp/lhiew-strings-out2-XXXXXX";
+    int fd2 = mkstemp(out2);
+    ASSERT(fd2 >= 0);
+    close(fd2);
+
+    RESET_GLOBAL_CFG();
+    init_editor(24, 80);
+    ASSERT(open_file(path));
+
+    /* Open browser and apply filter "ALPHA*". */
+    strings_browser_open();
+    strings_browser_keypress('f');
+    type_keys("ALPHA*");
+    strings_browser_keypress('\r');
+    ASSERT_STR_EQ(global_cfg.strings_filter, "ALPHA*");
+
+    /* Press F10: enters save prompt, clears input, shows save title and message. */
+    strings_browser_keypress(F10_KEY);
+    ASSERT_EQ(global_cfg.strings_prompt, 2);
+    ASSERT_EQ(global_cfg.strings_filter_length, 0u);
+    ASSERT_STR_EQ(strings_browser_message(), "Enter save | ^U clear | Esc cancel");
+    append_buffer ab = ABUF_INIT;
+    strings_browser_draw(&ab);
+    append_to_buffer(&ab, "", 1);
+    ASSERT(strstr(ab.buffer, "Save strings list to file") != NULL);
+    free_append_buffer(&ab);
+
+    /* Empty path stays in prompt with message. */
+    strings_browser_keypress('\r');
+    ASSERT_EQ(global_cfg.strings_prompt, 2);
+    ASSERT_STR_EQ(global_cfg.statusmsg, "Enter output file path");
+
+    /* Path aliasing the open file must be refused. */
+    type_keys(path);
+    strings_browser_keypress('\r');
+    ASSERT_EQ(global_cfg.strings_prompt, 2);
+    ASSERT(strstr(global_cfg.statusmsg, "is the open file") != NULL);
+
+    /* Esc cancels and restores the active filter. */
+    strings_browser_keypress('\x1b');
+    ASSERT_EQ(global_cfg.strings_prompt, 0);
+    ASSERT_STR_EQ(global_cfg.strings_filter, "ALPHA*");
+    ASSERT_EQ(global_cfg.strings_filter_length, 6u);
+
+    /* F10 again with whitespace-padded output path saves filtered strings and restores filter. */
+    strings_browser_keypress(F10_KEY);
+    type_keys("  ");
+    type_keys(out1);
+    type_keys(" ");
+    strings_browser_keypress('\r');
+    ASSERT_EQ(global_cfg.strings_prompt, 0);
+    ASSERT_STR_EQ(global_cfg.strings_filter, "ALPHA*");
+    ASSERT(strstr(global_cfg.statusmsg, "Saved 2 strings to ") != NULL);
+
+    char saved[512];
+    read_file_text(out1, saved, sizeof(saved));
+    ASSERT_STR_EQ(saved, "00000000  ASC  ALPHA_ONE\n00000013  ASC  ALPHA_THREE\n");
+
+    /* Closing while save prompt is active also restores the filter. */
+    strings_browser_keypress(F10_KEY);
+    ASSERT_EQ(global_cfg.strings_prompt, 2);
+    strings_browser_close();
+    ASSERT_STR_EQ(global_cfg.strings_filter, "ALPHA*");
+    ASSERT_EQ(global_cfg.strings_filter_length, 6u);
+
+    /* Clear filter, mark block covering only BETA_TWO [10, 17], and save with F2. */
+    global_cfg.strings_filter[0] = '\0';
+    global_cfg.strings_filter_length = 0;
+    global_cfg.cur_byte = 10;
+    block_toggle_mark();
+    global_cfg.cur_byte = 17;
+    block_toggle_mark();
+
+    strings_browser_open();
+    strings_browser_keypress(F2_KEY);
+    ASSERT_EQ(global_cfg.strings_prompt, 2);
+    type_keys(out2);
+    strings_browser_keypress('\r');
+    ASSERT_EQ(global_cfg.strings_prompt, 0);
+    ASSERT(strstr(global_cfg.statusmsg, "Saved 1 string to ") != NULL);
+
+    read_file_text(out2, saved, sizeof(saved));
+    ASSERT_STR_EQ(saved, "0000000a  ASC  BETA_TWO\n");
+
+    strings_browser_close();
+    cleanup_editor_state();
+    unlink(path);
+    unlink(out1);
+    unlink(out2);
+}
+
+static void test_dialog_find_references_f6(void) {
+    char path[] = "/tmp/lhiew-strings-xref-XXXXXX";
+    int fd = mkstemp(path);
+    ASSERT(fd >= 0);
+
+    /* Raw x86-64:
+       0x00: lea 0x19(%rip), %rax -> 48 8d 05 19 00 00 00 (next = 0x07, target = 0x20)
+       0x07: ret (0xc3)
+       0x20: "TARGET_STR" */
+    uint8_t payload[48];
+    memset(payload, 0, sizeof(payload));
+    const uint8_t lea_rip[] = {0x48, 0x8d, 0x05, 0x19, 0x00, 0x00, 0x00, 0xc3};
+    memcpy(payload, lea_rip, sizeof(lea_rip));
+    memcpy(payload + 0x20, "TARGET_STR", 10);
+
+    ASSERT_EQ(write(fd, payload, sizeof(payload)), (ssize_t)sizeof(payload));
+    close(fd);
+
+    RESET_GLOBAL_CFG();
+    init_editor(24, 80);
+    ASSERT(open_file(path));
+    size_t arch_idx = 0;
+    ASSERT(architecture_find("x86-64", &arch_idx));
+    architecture_select(arch_idx);
+    ASSERT_EQ(global_cfg.mode, TEXT_MODE);
+
+    /* F6 when filter yields no strings reports "No string selected". */
+    strings_browser_open();
+    strings_browser_keypress('f');
+    type_keys("NOMATCH*");
+    strings_browser_keypress('\r');
+    strings_browser_keypress(F6_KEY);
+    ASSERT_EQ(global_cfg.strings_browser, 1);
+    ASSERT_EQ(global_cfg.refer_browser, 0);
+    ASSERT_STR_EQ(global_cfg.statusmsg, "No string selected");
+
+    /* Clear filter, select TARGET_STR at 0x20, and press F6. */
+    strings_browser_keypress('f');
+    strings_browser_keypress(CTRL_KEY('u'));
+    strings_browser_keypress('\r');
+    strings_browser_keypress(F6_KEY);
+
+    ASSERT_EQ(global_cfg.strings_browser, 0);
+    ASSERT_EQ(global_cfg.mode, DISASSEMBLER_MODE);
+    ASSERT_EQ(global_cfg.refer_browser, 1);
+
+    append_buffer ab = ABUF_INIT;
+    analysis_refer_draw(&ab);
+    append_to_buffer(&ab, "", 1);
+    ASSERT(strstr(ab.buffer, "References to 0x20 (20)") != NULL);
+    ASSERT(strstr(ab.buffer, "PTR") != NULL);
+    ASSERT(strstr(ab.buffer, "lea") != NULL);
+    free_append_buffer(&ab);
+
+    /* Pressing Enter in Refer jumps to the lea instruction at offset 0. */
+    analysis_refer_keypress('\r');
+    ASSERT_EQ(global_cfg.refer_browser, 0);
+    ASSERT_EQ(global_cfg.cur_byte, 0u);
+
+    analysis_reset_file_state();
+    cleanup_editor_state();
     unlink(path);
 }
 
@@ -360,5 +622,8 @@ int main(void) {
     RUN_TEST(test_empty_and_binary_files);
     RUN_TEST(test_max_results_and_chunk_boundary);
     RUN_TEST(test_interactive_browser_and_block_scope);
+    RUN_TEST(test_dialog_min_length_plus_minus);
+    RUN_TEST(test_dialog_save_list_f10_and_f2);
+    RUN_TEST(test_dialog_find_references_f6);
     TEST_REPORT();
 }

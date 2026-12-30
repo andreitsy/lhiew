@@ -1379,6 +1379,55 @@ class StringsTests(CliTestCase):
             viewer.expect_mode("text", 13, 24)
             viewer.quit()
 
+    def test_strings_dialog_min_length_and_save(self):
+        data = b"\x00ABCD\x00LONG_STRING\x00"
+        path = self.file(data)
+        out_path = self.directory / "strings.txt"
+        with Viewer(self.binary, path, 80, 24) as viewer:
+            viewer.expect_mode("text", 0, len(data))
+            # Open Strings dialog with Alt-F6 and check default min length 4.
+            viewer.press(b"\x1b[17;3~")
+            viewer.expect(
+                lambda frame: "min 4" in frame.lines[0]
+                and any("ABCD" in line for line in frame.lines)
+                and any("LONG_STRING" in line for line in frame.lines),
+                "strings browser with min 4",
+            )
+            # '+' increases min length to 5, excluding "ABCD".
+            viewer.press(b"+")
+            viewer.expect(
+                lambda frame: "min 5" in frame.lines[0]
+                and any("LONG_STRING" in line for line in frame.lines)
+                and not any("ABCD" in line for line in frame.lines[:-2]),
+                "strings browser with min 5",
+            )
+            # '-' restores min length to 4, then '+' returns to 5.
+            viewer.press(b"-")
+            viewer.expect(
+                lambda frame: "min 4" in frame.lines[0]
+                and any("ABCD" in line for line in frame.lines),
+                "strings browser restored to min 4",
+            )
+            viewer.press(b"+")
+            viewer.expect(
+                lambda frame: "min 5" in frame.lines[0],
+                "strings browser back to min 5",
+            )
+            # F10 opens the save prompt and writes the matching strings list.
+            viewer.press(b"\x1b[21~")
+            viewer.expect(
+                lambda frame: "Save strings list to file" in frame.lines[0],
+                "strings save prompt",
+            )
+            viewer.press(str(out_path).encode("ascii") + b"\r")
+            viewer.expect(
+                lambda frame: any("Saved 1 string" in line for line in frame.lines),
+                "strings saved status",
+            )
+            viewer.quit()
+        self.assertEqual(out_path.read_text(encoding="ascii"),
+                         "00000006  ASC  LONG_STRING\n")
+
     def test_xrefs_cli_json_and_text(self):
         # Raw x86-32: 0x00 call 0x20, 0x08 jmp 0x20, 0x20 ret, 0x30 ptr32(0x20)
         data = bytearray(b"\x90" * 64)
