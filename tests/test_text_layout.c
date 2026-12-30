@@ -537,8 +537,8 @@ int main(void) {
     RUN_TEST(test_endings_that_a_cut_leaves);
     RUN_TEST(test_text_view_keys);
     RUN_TEST(test_wrap_settings_shape_the_rows);
-    RUN_TEST(test_utf8_rows_show_each_character_once);
-    RUN_TEST(test_wide_and_unsafe_characters_keep_their_cells);
+    RUN_WIDTH_TEST(test_utf8_rows_show_each_character_once);
+    RUN_WIDTH_TEST(test_wide_and_unsafe_characters_keep_their_cells);
     RUN_TEST(test_cursor_moves_by_character_and_row);
     RUN_TEST(test_screen_follows_the_cursor);
     RUN_TEST(test_printing_keeps_whole_rows);

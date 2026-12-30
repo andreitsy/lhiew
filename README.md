@@ -326,7 +326,7 @@ Supported x86 decoding modes are:
 
 ### Requirements
 1. CMake 3.21 or higher
-2. GCC or Clang with C17 support
+2. GCC or Clang with C17 support ([FTLC](docs/development.md#experimental-ftlc-build) is experimental)
 3. Git submodules initialized for Zydis and Capstone
 4. Python 3 (optional; enables fixture checks and terminal integration tests)
 

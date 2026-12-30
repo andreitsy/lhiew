@@ -17,6 +17,7 @@ from pathlib import Path
 import re
 import struct
 import subprocess
+import sys
 import tarfile
 import tempfile
 import time
@@ -33,6 +34,7 @@ ELF = FIXTURES / "minimal_exit_x86_64.elf"
 F3 = b"\x1bOR"
 F5 = b"\x1b[15~"
 F9 = b"\x1b[20~"
+FTLC = "LHIEW_TEST_FTLC" in os.environ      # Set by CMakeLists.txt if FTLC made the binary.
 
 
 class CliTestCase(unittest.TestCase):
@@ -899,18 +901,19 @@ class EditingTests(CliTestCase):
         self.assertEqual((elf_hdr["format"], elf_hdr["status"]), ("ELF64", "ok"))
         self.assertTrue(any("PT_LOAD" in row["text"] for row in elf_hdr["rows"]))
 
-        # The lhiew binary itself is a real ELF with DT_NEEDED, .dynsym/.symtab, and PHDRs.
-        self_hdr = self.json("headers", self.binary)
+        # A real ELF with DT_NEEDED, .dynsym, and PHDRs. FTLC makes static programs.
+        program = sys.executable if FTLC else self.binary
+        self_hdr = self.json("headers", program)
         self.assertEqual(self_hdr["status"], "ok")
         self.assertTrue(self_hdr["format"].startswith("ELF"))
         self.assertTrue(any("Section .text" in row["text"] for row in self_hdr["rows"]))
-        self_imp = self.json("imports", self.binary)
+        self_imp = self.json("imports", program)
         self.assertEqual(self_imp["status"], "ok")
         self.assertTrue(any(row["kind"] == "module" for row in self_imp["rows"]))
         self.assertTrue(any(row["kind"] == "import" for row in self_imp["rows"]))
         self.assertTrue(all(not row["editable"] for row in self_imp["rows"]))
 
-        filtered = self.json("headers", self.binary, "--filter", ".text")
+        filtered = self.json("headers", program, "--filter", ".text")
         self.assertTrue(filtered["rows"])
         self.assertTrue(all(".text" in row["text"] for row in filtered["rows"]))
 
@@ -1562,6 +1565,8 @@ class PluginTests(CliTestCase):
         from_env = os.environ.get(env_name)
         if from_env:
             return Path(from_env)
+        if FTLC:
+            self.skipTest("FTLC cannot make or load shared libraries")
         return self.binary.parent / fallback_name
 
     def run_cli_env(self, env_updates, *arguments, status=0):
@@ -2156,6 +2161,7 @@ class DeviceTests(CliTestCase):
         self.assertIn("No such file", self.error("restore", image, "--journal", "missing.jrn"))
         self.assertEqual(image.read_bytes(), original)
 
+    @unittest.skipIf(FTLC, "its C library does not know how wide characters are")
     def test_viewer_text_settings(self):
         text = "Привет, мир!\tтаб\n" + "длинная строка " * 8 + "\nend\n"
         path = self.file(text.encode(), "text.txt")

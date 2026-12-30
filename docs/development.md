@@ -30,6 +30,7 @@ ctest --test-dir build/sanitize --output-on-failure
 Set `CMAKE_C_COMPILER=gcc` or `clang` in a fresh build directory to switch
 compilers. CI tests both compilers in Debug and Release; the Clang Debug job
 also enables AddressSanitizer and UndefinedBehaviorSanitizer.
+[FTLC](#experimental-ftlc-build) support is experimental.
 
 | CMake option | Default | Purpose |
 | --- | --- | --- |
@@ -65,6 +66,45 @@ but passing tests is not a guarantee for every input or compiler. Set
 equivalent flags avoid its `-Ofast` deprecation diagnostic. See the official
 [GCC optimization reference](https://gcc.gnu.org/onlinedocs/gcc/Optimize-Options.html)
 and [Clang optimization reference](https://clang.llvm.org/docs/CommandGuide/clang.html).
+
+## Experimental FTLC build
+
+[FTLC](https://rysana.com/ftlc) can build LHiew on x86-64 Linux. This is an
+experiment: CI does not cover it, and GCC and Clang remain the supported
+compilers. It is used only when selected, and configuration stops on any other
+platform. Install it in `~/.local/bin`, then select it in a fresh build directory:
+
+```sh
+curl -fsSL https://ftlc.sh | FTLC_INSTALL="$HOME/.local" bash
+cmake -S . -B build/ftlc -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=ftlc
+cmake --build build/ftlc --parallel
+ctest --test-dir build/ftlc --output-on-failure
+```
+
+FTLC defines `__GNUC__`, so CMake reports it as GNU; `CMakeLists.txt` recognizes
+it by `__FTLC__`. It differs from GCC and Clang in ways that matter here:
+
+- It accepts most of the strict warnings above but does not implement them.
+  Always check changes with GCC and Clang as well.
+- It has no AddressSanitizer, so `LHIEW_SANITIZERS` is rejected.
+- `-Ofast` means `-O3`, and `-flto` means nothing: it always optimizes the whole
+  program. So `LHIEW_FAST_RELEASE` and `LHIEW_LTO` do not change the program.
+- Programs are static, so they cannot load plugins. They need an AVX2 CPU (2013 or
+  later); configure with `-DCMAKE_C_FLAGS=-march=x86-64` to run on any x86-64 CPU.
+- Its C library does not know how wide characters are. With `Utf8` on, the text view
+  shows characters from U+0300 on as `?`.
+- It is not faster overall. With version 0.4.25, disassembling took 1.5 to 1.7 times
+  as long as with GCC. Showing text or bytes and searching for bytes took as long.
+- It generates machine code when linking. Clean builds are faster than with GCC,
+  but changing one file recompiles every program that contains it.
+- Object files hold source text and absolute paths, and only FTLC can link them.
+  Share the linked program, not the build directory.
+- Its C library lacks a few Linux calls and constants, and it skips an `#include`
+  that it does not know. Code that depends on such a constant would be left out
+  without an error: block devices could not be opened, and backing up a sparse file
+  would read all of its holes. `src/ftlc.h` supplies what is missing.
+
+CTest leaves out the tests that need plugins or character widths.
 
 ## Shared implementation
 
