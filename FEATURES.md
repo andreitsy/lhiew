@@ -26,7 +26,6 @@ Marking, coloring, writing, reading, filling, copying, moving and deleting block
 
 - **Replace, and multi-file scope** — Hiew searches and replaces across several files from the search dialog. LHiew replaces only with `lhiew replace`, in one file.
 - **Search for an assembled instruction** — `Ctrl-Enter` in the instruction dialog assembles the line and searches for its bytes. LHiew matches the text of instructions only.
-- **Search step** — `Alt-F9` makes instruction search and cross-references advance by one byte instead of one instruction. LHiew always advances by instructions.
 - **Direction toggle** — `Alt-F7` flips the next direction from the dialog. LHiew takes it from `n` / `N` / `Shift-F7`.
 
 ## Code view

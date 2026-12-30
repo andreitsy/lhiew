@@ -131,6 +131,12 @@ int analysis_search_instructions(size_t from, const char *pattern,
                                  analysisProgressFn progress, void *ctx);
 void analysis_insn_match_list_free(insnMatchList *list);
 
+/* Data step (Alt-F9): toggle 1-byte vs 1-instruction stepping for
+   instruction search and cross-reference scans. */
+int  analysis_get_byte_step(void);
+void analysis_set_byte_step(int enabled);
+void analysis_toggle_byte_step(void);
+
 /* Progress / last break address helpers. */
 void analysis_record_break(size_t offset);
 int  analysis_goto_last_break(void);

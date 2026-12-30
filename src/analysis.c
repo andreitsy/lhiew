@@ -34,6 +34,7 @@ static uint64_t refer_target_addr;
 static size_t   refer_target_offset;
 static size_t   refer_next_index;
 static int      atexit_registered;
+static int      byte_step;
 
 static void register_cleanup(void) {
     if (!atexit_registered) {
@@ -155,11 +156,27 @@ void analysis_reset_file_state(void) {
     refer_target_addr = 0;
     refer_target_offset = 0;
     refer_next_index = 0;
+    byte_step = 0;
     global_cfg.refer_browser = 0;
     global_cfg.refer_choice = 0;
     global_cfg.has_last_break = 0;
     global_cfg.last_break_offset = 0;
     global_cfg.search_disasm = 0;
+}
+
+int analysis_get_byte_step(void) {
+    return byte_step;
+}
+
+void analysis_set_byte_step(int enabled) {
+    byte_step = enabled != 0;
+}
+
+void analysis_toggle_byte_step(void) {
+    byte_step = !byte_step;
+    editor_set_status_message(byte_step
+                              ? "Search step: 1 byte (data step)"
+                              : "Search step: 1 instruction");
 }
 
 /* --- 1. Go to pointer under cursor (GoCurs) --- */
@@ -406,17 +423,7 @@ typedef struct xrefScanCtx {
     int                oom;
 } xrefScanCtx;
 
-static int xref_visit_row(const disassemblerRow *row, void *ctx) {
-    xrefScanCtx *s = ctx;
-    if (row->start_byte >= s->region_end)
-        return 0;
-    if (s->progress && !s->progress(row->start_byte, s->total_bytes, s->progress_ctx)) {
-        s->out->aborted = 1;
-        s->out->break_offset = row->start_byte;
-        analysis_record_break(row->start_byte);
-        return 0;
-    }
-
+static int xref_check_row(const disassemblerRow *row, xrefScanCtx *s) {
     int matched = 0;
     xrefKind kind = XREF_JMP;
 
@@ -454,9 +461,33 @@ static int xref_visit_row(const disassemblerRow *row, void *ctx) {
         }
     }
 
+    return 1;
+}
+
+static int xref_visit_row(const disassemblerRow *row, void *ctx) {
+    xrefScanCtx *s = ctx;
+    if (row->start_byte >= s->region_end)
+        return 0;
+    if (s->progress && !s->progress(row->start_byte, s->total_bytes, s->progress_ctx)) {
+        s->out->aborted = 1;
+        s->out->break_offset = row->start_byte;
+        analysis_record_break(row->start_byte);
+        return 0;
+    }
+
+    if (!xref_check_row(row, s))
+        return 0;
+
     if (row->end_byte >= s->region_end)
         return 0;
     return 1;
+}
+
+static int xref_one_insn_visit(const disassemblerRow *row, void *ctx) {
+    xrefScanCtx *s = ctx;
+    if (row->start_byte < s->region_end && row->end_byte <= s->region_end)
+        (void)xref_check_row(row, s);
+    return 0;
 }
 
 static void encode_ptr(uint64_t value, size_t width, int be, uint8_t out[8]) {
@@ -528,8 +559,24 @@ int analysis_find_xrefs(uint64_t target_addr, size_t target_offset,
         };
 
         for (size_t i = 0; i < exec_count; ++i) {
-            sctx.region_end = exec_regions[i].offset + exec_regions[i].size;
-            disassemble_scan(exec_regions[i].offset, xref_visit_row, &sctx);
+            size_t r_start = exec_regions[i].offset;
+            size_t r_end = r_start + exec_regions[i].size;
+            sctx.region_end = r_end;
+            if (byte_step) {
+                for (size_t pos = r_start; pos < r_end; ++pos) {
+                    if (progress && !progress(pos, global_cfg.num_bytes, ctx)) {
+                        out->aborted = 1;
+                        out->break_offset = pos;
+                        analysis_record_break(pos);
+                        break;
+                    }
+                    disassemble_scan(pos, xref_one_insn_visit, &sctx);
+                    if (sctx.oom || out->aborted || out->truncated)
+                        break;
+                }
+            } else {
+                disassemble_scan(r_start, xref_visit_row, &sctx);
+            }
             if (sctx.oom) {
                 ok = 0;
                 break;
@@ -1053,6 +1100,29 @@ static int insn_search_visit(const disassemblerRow *row, void *ctx) {
     return 1;
 }
 
+typedef struct insnByteStepCtx {
+    const patternPart *parts;
+    size_t             part_count;
+    size_t             region_end;
+    size_t             matched;
+    disassemblerRow    rows[ANALYSIS_SEQ_MAX_PARTS];
+} insnByteStepCtx;
+
+static int match_from_pos_visit(const disassemblerRow *row, void *ctx) {
+    insnByteStepCtx *m = ctx;
+    if (row->start_byte >= m->region_end || row->end_byte > m->region_end)
+        return 0;
+    char clean[DISASSEMBLED_BUFFER_SIZE];
+    size_t clen = analysis_strip_comment(row->diss_str, clean, sizeof(clean));
+    if (!wildcard_match_n(m->parts[m->matched].ptr, m->parts[m->matched].len,
+                          clean, clen, 1))
+        return 0;
+    m->rows[m->matched++] = *row;
+    if (m->matched >= m->part_count || row->end_byte >= m->region_end)
+        return 0;
+    return 1;
+}
+
 int analysis_search_instructions(size_t from, const char *pattern,
                                  size_t max_matches, insnMatchList *out,
                                  analysisProgressFn progress, void *ctx) {
@@ -1088,10 +1158,63 @@ int analysis_search_instructions(size_t from, const char *pattern,
         if (r_end <= from)
             continue;
         size_t start = from > r_start ? from : r_start;
-        sctx.ring_count = 0;
-        sctx.ring_next = 0;
-        sctx.region_end = r_end;
-        disassemble_scan(start, insn_search_visit, &sctx);
+        if (byte_step) {
+            for (size_t pos = start; pos < r_end; ++pos) {
+                if (progress && !progress(pos, global_cfg.num_bytes, ctx)) {
+                    out->aborted = 1;
+                    out->break_offset = pos;
+                    analysis_record_break(pos);
+                    break;
+                }
+                insnByteStepCtx mctx = {
+                    .parts = sctx.parts,
+                    .part_count = sctx.part_count,
+                    .region_end = r_end,
+                };
+                disassemble_scan(pos, match_from_pos_visit, &mctx);
+                if (mctx.matched == sctx.part_count) {
+                    insnMatch match = {
+                        .offset = pos,
+                        .end_offset = mctx.rows[sctx.part_count - 1].end_byte,
+                        .next_offset = pos + 1,
+                        .address = mctx.rows[0].address,
+                        .insn_count = sctx.part_count,
+                    };
+                    size_t tpos = 0;
+                    for (size_t k = 0; k < sctx.part_count && tpos < sizeof(match.text) - 1; ++k) {
+                        if (k) {
+                            const char sep[] = " / ";
+                            size_t avail = sizeof(match.text) - 1 - tpos;
+                            size_t n = sizeof(sep) - 1 < avail ? sizeof(sep) - 1 : avail;
+                            memcpy(match.text + tpos, sep, n);
+                            tpos += n;
+                        }
+                        char clean[DISASSEMBLED_BUFFER_SIZE];
+                        size_t clen = analysis_strip_comment(mctx.rows[k].diss_str, clean, sizeof(clean));
+                        size_t avail = sizeof(match.text) - 1 - tpos;
+                        size_t n = clen < avail ? clen : avail;
+                        if (n) {
+                            memcpy(match.text + tpos, clean, n);
+                            tpos += n;
+                        }
+                    }
+                    match.text[tpos] = '\0';
+                    if (!insn_match_append(out, &match)) {
+                        sctx.oom = 1;
+                        break;
+                    }
+                    if (max_matches && out->count >= max_matches) {
+                        out->truncated = 1;
+                        break;
+                    }
+                }
+            }
+        } else {
+            sctx.ring_count = 0;
+            sctx.ring_next = 0;
+            sctx.region_end = r_end;
+            disassemble_scan(start, insn_search_visit, &sctx);
+        }
         if (sctx.oom || out->aborted || out->truncated)
             break;
     }
@@ -1339,7 +1462,9 @@ int analysis_repeat_insn_search(void) {
         editor_set_status_message("No previous instruction search; F7-F7 enters a pattern");
         return 0;
     }
-    size_t next = instruction_end(global_cfg.cur_byte);
+    size_t next = byte_step
+        ? (global_cfg.cur_byte < global_cfg.num_bytes ? global_cfg.cur_byte + 1 : global_cfg.num_bytes)
+        : instruction_end(global_cfg.cur_byte);
     if (next >= global_cfg.num_bytes) {
         editor_set_status_message("Instruction sequence not found after %zx",
                                   global_cfg.cur_byte);

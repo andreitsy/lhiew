@@ -39,8 +39,6 @@ the user's side. For what LHiew already does, see [README.md](README.md),
   `search_replace_range`. Replacing in several files needs several open files.
 - [ ] **Search for an assembled instruction.** In the instruction prompt, `Ctrl-Enter`
   should assemble the line with `assembler_encode` and search for its bytes.
-- [ ] **Data step.** `Alt-F9` switches instruction search and cross-references between
-  steps of one instruction and one byte. The key is decoded but does nothing.
 - [ ] **Direction toggle.** `Alt-F7` flips `search_backward` in the dialog.
 - [ ] **Search history.** Remember earlier patterns, as the goto prompt does, and save them
   in the session file.
