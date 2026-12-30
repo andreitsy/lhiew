@@ -11,6 +11,7 @@
 #include "lhiew/clipboard.h"
 #include "lhiew/color_markers.h"
 #include "lhiew/config.h"
+#include "lhiew/crypt.h"
 #include "lhiew/device.h"
 #include "lhiew/disassembler.h"
 #include "lhiew/editor.h"
@@ -779,7 +780,10 @@ static void edit_keypress(int key) {
             search_repeat(global_cfg.search_backward);
             return;
         case CTRL_F7:
-            search_find_other_byte(global_cfg.search_backward);
+            crypt_viewer_open();
+            return;
+        case ALT_F3:
+            crypt_viewer_run_or_open();
             return;
         case ALT_S:
             search_yank_cursor(16);
@@ -1021,6 +1025,10 @@ static void dispatch_key_internal(int c, int from_macro) {
     }
     if (global_cfg.refer_browser) {
         analysis_refer_keypress(c);
+        return;
+    }
+    if (crypt_viewer_is_open()) {
+        crypt_viewer_keypress(c);
         return;
     }
     if (global_cfg.asm_prompt) {

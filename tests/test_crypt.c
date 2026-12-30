@@ -1,8 +1,13 @@
 #include "lhiew/types.h"
 #include "lhiew/crypt.h"
+#include "lhiew/append_buffer.h"
+#include "lhiew/block.h"
 #include "lhiew/editor.h"
 #include "lhiew/file_buffer.h"
 #include "lhiew/hex_edit.h"
+#include "lhiew/input.h"
+#include "lhiew/render.h"
+#include "lhiew/terminal.h"
 
 #include "test_harness.h"
 
@@ -408,6 +413,237 @@ static void test_apply_and_xor_range_staging(void) {
     RESET_GLOBAL_CFG();
 }
 
+static void dispatch_text(const char *s) {
+    for (size_t i = 0; s[i] != '\0'; ++i)
+        editor_dispatch_key((unsigned char)s[i]);
+}
+
+static void render_to_string(char *out, size_t out_size) {
+    append_buffer ab = ABUF_INIT;
+    editor_draw_screen(&ab);
+    size_t copy = ab.len < out_size - 1 ? ab.len : out_size - 1;
+    if (ab.buffer && copy > 0)
+        memcpy(out, ab.buffer, copy);
+    out[copy] = '\0';
+    free_append_buffer(&ab);
+}
+
+static void test_viewer_editor_trace_run_undo_and_alt_f3(void) {
+    RESET_GLOBAL_CFG();
+    init_editor(24, 80);
+
+    char path[] = "/tmp/lhiew_test_crypt_ui_XXXXXX";
+    int fd = mkstemp(path);
+    ASSERT(fd >= 0);
+    const uint8_t orig[8] = {0x10, 0x00, 0x10, 0x00, 0x10, 0x00, 0x10, 0x00};
+    ASSERT(write(fd, orig, sizeof(orig)) == (ssize_t)sizeof(orig));
+    close(fd);
+
+    char backup_path[128];
+    snprintf(backup_path, sizeof(backup_path), "%s.backup", path);
+
+    ASSERT(open_file(path));
+
+    /* Outside edit mode, Ctrl-F7 runs FindOtherByte and does not open Crypt editor. */
+    editor_dispatch_key(CTRL_F7);
+    ASSERT(!crypt_viewer_is_open());
+
+    /* Mark all 8 bytes in hex view, then enter F3 edit mode. */
+    editor_change_mode(HEX_MODE);
+    ASSERT(block_select_all());
+    editor_dispatch_key(F3_KEY);
+    ASSERT(global_cfg.editing);
+
+    /* Alt-F3 with empty program opens the Crypt editor instead of running. */
+    editor_dispatch_key(ALT_F3);
+    ASSERT(crypt_viewer_is_open());
+    editor_dispatch_key('\x1b');
+    ASSERT(!crypt_viewer_is_open());
+
+    /* Open Crypt editor with Ctrl-F7 and cycle Tab width: 1 -> 2 -> 4 -> 8 -> 1 -> 2 (Word). */
+    editor_dispatch_key(CTRL_F7);
+    ASSERT(crypt_viewer_is_open());
+    editor_dispatch_key('\t');
+    editor_dispatch_key('\t');
+    editor_dispatch_key('\t');
+    editor_dispatch_key('\t');
+    editor_dispatch_key('\t');
+
+    /* Type a multi-line rolling-XOR word program, exercising Backspace and line merge. */
+    dispatch_text("mov dx, 0x");
+    editor_dispatch_key(127); /* Delete 'x' -> "mov dx, 0" */
+    editor_dispatch_key('\r');
+    editor_dispatch_key('\r');
+    editor_dispatch_key(127); /* Merge extra empty line */
+    dispatch_text("xor ax, dx");
+    editor_dispatch_key('\r');
+    dispatch_text("add dx, 1");
+    editor_dispatch_key('\r');
+    dispatch_text("loop 2");
+
+    /* Reset trace with F5 and verify rendered frame shows Crypt Editor & initial RAX=0x10. */
+    char frame[8192];
+    editor_dispatch_key(F5_KEY);
+    render_to_string(frame, sizeof(frame));
+    ASSERT(strstr(frame, "Crypt Editor [width=2 Word") != NULL);
+    ASSERT(strstr(frame, "=> 1. mov dx, 0") != NULL);
+    ASSERT(strstr(frame, "RAX=0000000000000010") != NULL);
+    ASSERT(strstr(frame, "RDX=0000000000000000") != NULL);
+
+    /* Step through instructions 1..4 with F8 and verify live register trace updates. */
+    editor_dispatch_key(F8_KEY); /* 1. mov dx, 0 */
+    editor_dispatch_key(F8_KEY); /* 2. xor ax, dx */
+    editor_dispatch_key(F8_KEY); /* 3. add dx, 1 -> RDX becomes 1, next is => 4. loop 2 */
+    render_to_string(frame, sizeof(frame));
+    ASSERT(strstr(frame, "=> 4. loop 2") != NULL);
+    ASSERT(strstr(frame, "RDX=0000000000000001") != NULL);
+
+    editor_dispatch_key(F8_KEY); /* 4. loop 2 -> advances to word 1, jumps to => 2. xor ax, dx */
+    render_to_string(frame, sizeof(frame));
+    ASSERT(strstr(frame, "=> 2. xor ax, dx") != NULL);
+
+    /* Tracing never modifies staged bytes before F7 run. */
+    uint8_t cur[8] = {0};
+    ASSERT(file_read(0, cur, sizeof(cur)));
+    ASSERT(!memcmp(cur, orig, sizeof(orig)));
+
+    /* Run over marked block with F7: closes Crypt editor and stages transformed words. */
+    editor_dispatch_key(F7_KEY);
+    ASSERT(!crypt_viewer_is_open());
+    const uint8_t expected[8] = {0x10, 0x00, 0x11, 0x00, 0x12, 0x00, 0x13, 0x00};
+    ASSERT(file_read(0, cur, sizeof(cur)));
+    ASSERT(!memcmp(cur, expected, sizeof(expected)));
+    ASSERT_EQ((size_t)1, hex_edit_undo_count());
+
+    /* Single Ctrl-U undoes the entire block transformation atomically. */
+    editor_dispatch_key(CTRL_KEY('u'));
+    ASSERT(file_read(0, cur, sizeof(cur)));
+    ASSERT(!memcmp(cur, orig, sizeof(orig)));
+
+    /* Alt-F3 while editing immediately re-runs the retained program over the block. */
+    editor_dispatch_key(ALT_F3);
+    ASSERT(!crypt_viewer_is_open());
+    ASSERT(file_read(0, cur, sizeof(cur)));
+    ASSERT(!memcmp(cur, expected, sizeof(expected)));
+
+    /* Also verify minimum 24x5 window drawing does not crash or overflow. */
+    editor_resize(5, 24);
+    editor_dispatch_key(CTRL_F7);
+    ASSERT(crypt_viewer_is_open());
+    render_to_string(frame, sizeof(frame));
+    ASSERT(strstr(frame, "Crypt [2B]") != NULL);
+    editor_dispatch_key('\x1b');
+
+    hex_edit_cancel();
+    if (global_cfg.fp)
+        fclose(global_cfg.fp);
+    free(global_cfg.filename);
+    free(global_cfg.disassembler_buffer);
+    unlink(backup_path);
+    unlink(path);
+    RESET_GLOBAL_CFG();
+}
+
+static void test_viewer_save_load_cry_and_multichunk_undo(void) {
+    RESET_GLOBAL_CFG();
+    init_editor(24, 80);
+
+    char bin_path[] = "/tmp/lhiew_test_crypt_bin_XXXXXX";
+    int bin_fd = mkstemp(bin_path);
+    ASSERT(bin_fd >= 0);
+
+    /* 70000 bytes (> 64 KiB chunk size) to test multi-chunk atomic undo as well. */
+    const size_t total = 70000;
+    uint8_t *orig = malloc(total);
+    uint8_t *check = malloc(total);
+    ASSERT(orig != NULL && check != NULL);
+    for (size_t i = 0; i < total; ++i)
+        orig[i] = (uint8_t)(i & 0xFFu);
+    ASSERT(write(bin_fd, orig, total) == (ssize_t)total);
+    close(bin_fd);
+
+    char cry_path[] = "/tmp/lhiew_test_script_XXXXXX";
+    int cry_fd = mkstemp(cry_path);
+    ASSERT(cry_fd >= 0);
+    close(cry_fd);
+
+    char backup_path[128];
+    snprintf(backup_path, sizeof(backup_path), "%s.backup", bin_path);
+
+    ASSERT(open_file(bin_path));
+    editor_dispatch_key(F3_KEY);
+    ASSERT(global_cfg.editing);
+
+    /* Open Crypt editor, enter 2-line program: xor al, 5a / loop 1 */
+    editor_dispatch_key(CTRL_F7);
+    ASSERT(crypt_viewer_is_open());
+    dispatch_text("xor al, 5a");
+    editor_dispatch_key('\r');
+    dispatch_text("loop 1");
+
+    /* Press F2 (save .cry) and verify file_is_open_file refuses overwriting bin_path. */
+    editor_dispatch_key(F2_KEY);
+    dispatch_text(bin_path);
+    editor_dispatch_key('\r');
+    ASSERT(strstr(global_cfg.statusmsg, "overwrite") != NULL);
+
+    /* Clear with Ctrl-U and save to cry_path. */
+    editor_dispatch_key(CTRL_KEY('u'));
+    dispatch_text(cry_path);
+    editor_dispatch_key('\r');
+    ASSERT(strstr(global_cfg.statusmsg, "Saved Crypt program") != NULL);
+
+    cryptProgram disk_prog;
+    char err[128] = {0};
+    ASSERT(crypt_load_file(cry_path, &disk_prog, err, sizeof(err)));
+    ASSERT_EQ((size_t)2, disk_prog.count);
+
+    /* Reset Crypt viewer state, reopen Ctrl-F7, load cry_path via F3, and run at cursor. */
+    crypt_viewer_reset();
+    editor_dispatch_key(CTRL_F7);
+    ASSERT(crypt_viewer_is_open());
+    editor_dispatch_key(F3_KEY);
+    dispatch_text(cry_path);
+    editor_dispatch_key('\r');
+    ASSERT(strstr(global_cfg.statusmsg, "Loaded 2 Crypt instructions") != NULL);
+
+    /* Without a marked block, F7 transforms prog_width (1) byte at cur_byte (0). */
+    global_cfg.cur_byte = 0;
+    editor_dispatch_key(F7_KEY);
+    ASSERT(!crypt_viewer_is_open());
+    ASSERT_EQ((uint8_t)(orig[0] ^ 0x5Au), file_byte(0));
+    ASSERT_EQ(orig[1], file_byte(1));
+    ASSERT(hex_edit_undo());
+    ASSERT_EQ(orig[0], file_byte(0));
+
+    /* Select all 70000 bytes (> 64 KiB), run Alt-F3, and verify 1-step atomic undo! */
+    ASSERT(block_select_all());
+    editor_dispatch_key(ALT_F3);
+    ASSERT(file_read(0, check, total));
+    for (size_t i = 0; i < total; ++i) {
+        if (check[i] != (uint8_t)(orig[i] ^ 0x5Au)) {
+            ASSERT_EQ(check[i], (uint8_t)(orig[i] ^ 0x5Au));
+            break;
+        }
+    }
+    ASSERT_EQ((size_t)1, hex_edit_undo_count());
+    ASSERT(hex_edit_undo());
+    ASSERT(file_read(0, check, total));
+    ASSERT(!memcmp(check, orig, total));
+
+    free(orig);
+    free(check);
+    hex_edit_cancel();
+    if (global_cfg.fp)
+        fclose(global_cfg.fp);
+    free(global_cfg.filename);
+    free(global_cfg.disassembler_buffer);
+    unlink(cry_path);
+    unlink(backup_path);
+    unlink(bin_path);
+    RESET_GLOBAL_CFG();
+}
+
 int main(void) {
     printf("=== test_crypt ===\n");
     RUN_TEST(test_compile_cry_header_comments_and_numbers);
@@ -423,5 +659,7 @@ int main(void) {
     RUN_TEST(test_load_file);
     RUN_TEST(test_quick_xor_bytes);
     RUN_TEST(test_apply_and_xor_range_staging);
+    RUN_TEST(test_viewer_editor_trace_run_undo_and_alt_f3);
+    RUN_TEST(test_viewer_save_load_cry_and_multichunk_undo);
     TEST_REPORT();
 }

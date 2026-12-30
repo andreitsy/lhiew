@@ -17,6 +17,9 @@ from test_terminal_resize import Viewer
 
 F7 = b"\x1b[18~"
 SHIFT_F7 = b"\x1b[18;2~"
+CTRL_F7 = b"\x1b[18;5~"
+F8 = b"\x1b[19~"
+F9 = b"\x1b[20~"
 F3 = b"\x1bOR"
 ESC = b"\x1b"
 TAB = b"\t"
@@ -132,6 +135,40 @@ class SearchTests(unittest.TestCase):
                 lambda frame: re.search(rf"\b{self.payload.index(b'PK')}:", frame.lines[-2])
                 and "edit hex" in frame.lines[-2].lower(),
                 "match reached without leaving the editor")
+
+    def test_crypt_viewer_transforms_marked_block_and_saves(self):
+        with self.viewer() as viewer:
+            viewer.expect_mode("text", 0, len(self.payload))
+            viewer.press(b"m")
+            viewer.expect_mode("hex", 0, len(self.payload))
+            # Mark a 4-byte block [0..3] before entering F3 edit mode.
+            viewer.press(b"*lll*")
+            viewer.expect(lambda frame: "blk:4" in frame.lines[-2].lower(),
+                          "4-byte block marked")
+            viewer.press(F3)
+            viewer.expect(lambda frame: "edit hex" in frame.lines[-2].lower(),
+                          "hex editing session")
+            viewer.press(CTRL_F7)
+            viewer.expect(lambda frame: frame.lines[0].startswith("Crypt Editor"),
+                          "crypt editor opened")
+            viewer.press(b"xor al, 5a\rloop 1")
+            viewer.expect(lambda frame: "loop 1" in "\n".join(frame.lines),
+                          "crypt program typed")
+            viewer.press(F8)
+            viewer.expect(lambda frame: "=> 2. loop 1" in "\n".join(frame.lines),
+                          "single-stepped first instruction")
+            viewer.press(F7)
+            viewer.expect(
+                lambda frame: "crypt: transformed 4 bytes" in frame.lines[-1].lower(),
+                "crypt block transformed")
+            viewer.press(F9)
+            viewer.expect(
+                lambda frame: "edit hex " in frame.lines[-2].lower()
+                and "edit hex*" not in frame.lines[-2].lower(),
+                "transformed bytes saved")
+
+        expected = bytes(b ^ 0x5A for b in self.payload[:4]) + self.payload[4:]
+        self.assertEqual(self.fixture.read_bytes(), expected)
 
 
 def main():

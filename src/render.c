@@ -10,6 +10,7 @@
 #include "lhiew/calc.h"
 #include "lhiew/clipboard.h"
 #include "lhiew/color_markers.h"
+#include "lhiew/crypt.h"
 #include "lhiew/device.h"
 #include "lhiew/disassembler.h"
 #include "lhiew/editor.h"
@@ -874,6 +875,8 @@ void editor_draw_message_bar(append_buffer *ab) {
         message = macros_message();
     } else if (global_cfg.plugin_menu && expired) {
         message = plugin_menu_message();
+    } else if (crypt_viewer_is_open() && expired) {
+        message = crypt_viewer_message();
     } else if (global_cfg.device_write_prompt && expired) {
         message = device_write_prompt_message();
     } else if (global_cfg.device_menu && expired) {
@@ -1030,6 +1033,8 @@ void editor_draw_screen(append_buffer *ab) {
         macros_draw(ab);
     } else if (global_cfg.plugin_menu) {
         plugin_menu_draw(ab);
+    } else if (crypt_viewer_is_open()) {
+        crypt_viewer_draw(ab);
     } else if (global_cfg.device_write_prompt) {
         device_write_prompt_draw(ab);
     } else if (global_cfg.device_menu) {
@@ -1066,6 +1071,8 @@ void editor_draw_screen(append_buffer *ab) {
         screenshot_prompt_place_cursor(ab);
     } else if (info_panel_is_open() && !global_cfg.edit_exit_prompt) {
         append_position(ab, 1, 1);
+    } else if (crypt_viewer_is_open() && !global_cfg.edit_exit_prompt) {
+        crypt_viewer_place_cursor(ab);
     } else if (!global_cfg.edit_exit_prompt && (global_cfg.goto_prompt || global_cfg.rebase_prompt ||
         global_cfg.search_prompt || global_cfg.asm_prompt || global_cfg.calc_prompt ||
         global_cfg.block_ops_prompt ||
