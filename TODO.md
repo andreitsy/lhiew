@@ -43,11 +43,6 @@ the user's side. For what LHiew already does, see [README.md](README.md),
 - [ ] **Search history.** Remember earlier patterns, as the goto prompt does, and save them
   in the session file.
 
-## Code view
-
-- [ ] **Virtual-address display.** Let `Alt-F1` switch the gutter between file offsets and
-  `addressing_offset_to_local`. AGENTS.md now says that the gutter stays a file offset.
-
 ## Executables
 
 - [ ] **Sorting.** Sort imports by name or library, exports by name, and resources by type,

@@ -820,6 +820,9 @@ static void edit_keypress(int key) {
         case ALT_EQUALS:
             calc_open_prompt();
             return;
+        case ALT_F1:
+            editor_toggle_virtual_addresses();
+            return;
         case F3_KEY:
             if (global_cfg.architecture == ARCH_X86 &&
                 (global_cfg.edit_from_disasm || global_cfg.mode == DISASSEMBLER_MODE))
@@ -1239,6 +1242,9 @@ static void dispatch_key_internal(int c, int from_macro) {
         case 'a':
             global_cfg.architecture_menu = 1;
             global_cfg.architecture_choice = architecture_current_profile();
+            break;
+        case ALT_F1:
+            editor_toggle_virtual_addresses();
             break;
         case 'e':
             if (editor_goto_entry())

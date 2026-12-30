@@ -65,7 +65,8 @@ x86 modes via the same profile API. `e` jumps to the detected entry/first code
 region; entering assembly mode at offset zero also performs that jump. The menu
 uses the normal append buffer.
 
-The left gutter remains a file offset. Instruction formatting uses the mapped
+The left gutter defaults to file offsets; `Alt-F1` toggles it between file
+offsets and `addressing_offset_to_local`. Instruction formatting uses the mapped
 runtime address for supported containers; raw/unmapped bytes use file offsets.
 Native relative operand syntax, including RISC-V branch displacements, is
 retained. No relocations or mixed ARM mapping symbols are applied; a universal

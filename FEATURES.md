@@ -28,10 +28,6 @@ Marking, coloring, writing, reading, filling, copying, moving and deleting block
 - **Search for an assembled instruction** — `Ctrl-Enter` in the instruction dialog assembles the line and searches for its bytes. LHiew matches the text of instructions only.
 - **Direction toggle** — `Alt-F7` flips the next direction from the dialog. LHiew takes it from `n` / `N` / `Shift-F7`.
 
-## Code view
-
-- **Virtual-address display** — `Alt-F1` switches the offsets on screen between file and virtual addresses. LHiew's gutter and cursor stay on file offsets, also after `Ctrl-F5`; the calculator shows the cursor's address, and `lhiew disasm --json` shows each instruction's.
-
 ## Executables
 
 - **Sorting** — Hiew sorts imports by name, ordinal or library, exports by name, ordinal or offset, and resources by type, offset or size. LHiew keeps the order of the file.

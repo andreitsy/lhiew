@@ -109,7 +109,8 @@ rest; do not maintain `cx`/`cy` independently. Where text rows vary in length,
 `editorMode` (`TEXT_MODE`, `HEX_MODE`, `DISASSEMBLER_MODE`) selects which
 `draw_row_*` runs; `disassemblerMode` and `architecture`/`big_endian` select the
 decode profile. Changing a decode profile does not claim to translate file
-content, and the gutter stays a file offset in every mode.
+content. The gutter defaults to file offsets; `Alt-F1` toggles it between file
+offsets and `addressing_offset_to_local`.
 
 Keyboard and UI feature contracts — Ctrl-Q/Ctrl-C quitting and Ctrl-Z job
 control, paging, F3 hex editing, the mandatory `<filename>.backup` precondition,
