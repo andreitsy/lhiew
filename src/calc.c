@@ -14,14 +14,25 @@
 
 #define CALC_MAX_DEPTH 64
 
+typedef struct calcVal {
+    uint64_t v;
+    int      is_signed;
+} calcVal;
+
 typedef struct calcParser {
     const calcContext *ctx;
     const char        *pos;
     unsigned           depth;
+    unsigned           suppress_eval;
     int                failed;
     char              *error;
     size_t             error_size;
 } calcParser;
+
+static calcVal make_val(uint64_t v, int is_signed) {
+    calcVal out = { .v = v, .is_signed = is_signed };
+    return out;
+}
 
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((format(printf, 2, 3)))
@@ -60,267 +71,321 @@ static int digit_value(unsigned char c) {
     return -1;
 }
 
-static uint64_t parse_expr(calcParser *p);
+static calcVal parse_expr(calcParser *p);
 
-static uint64_t parse_digits(calcParser *p, const char *start, size_t len,
-                             unsigned base, const char *label) {
+static calcVal parse_digits(calcParser *p, const char *start, size_t len,
+                            unsigned base, const char *label) {
     if (!len) {
         set_error(p, "Empty %s literal", label);
-        return 0;
+        return make_val(0, 0);
     }
     uint64_t value = 0;
     for (size_t i = 0; i < len; ++i) {
         int d = digit_value((unsigned char)start[i]);
         if (d < 0 || (unsigned)d >= base) {
             set_error(p, "Invalid digit '%c' in %s literal", start[i], label);
-            return 0;
+            return make_val(0, 0);
         }
         if (value > (UINT64_MAX - (uint64_t)d) / base) {
             set_error(p, "Integer literal overflow");
-            return 0;
+            return make_val(0, 0);
         }
         value = value * base + (uint64_t)d;
     }
-    return value;
+    return make_val(value, 0);
 }
 
-static uint64_t parse_char_literal(calcParser *p) {
-    /* Current character is '\''. */
-    p->pos++;
-    if (!*p->pos || *p->pos == '\'') {
-        set_error(p, "Empty character literal");
-        return 0;
-    }
-    uint8_t ch;
-    if (*p->pos == '\\') {
-        p->pos++;
-        switch (*p->pos) {
-            case 'n':  ch = '\n'; break;
-            case 'r':  ch = '\r'; break;
-            case 't':  ch = '\t'; break;
-            case '0':  ch = '\0'; break;
-            case '\\': ch = '\\'; break;
-            case '\'': ch = '\''; break;
-            default:
-                set_error(p, "Invalid escape sequence in character literal");
-                return 0;
+static calcVal parse_string_literal(calcParser *p) {
+    char quote = *p->pos++;
+    uint64_t val = 0;
+    size_t count = 0;
+    int too_long = 0;
+    while (*p->pos && *p->pos != quote) {
+        uint8_t byte;
+        if (*p->pos == '\\') {
+            p->pos++;
+            switch (*p->pos) {
+                case 'n':  byte = '\n'; p->pos++; break;
+                case 'r':  byte = '\r'; p->pos++; break;
+                case 't':  byte = '\t'; p->pos++; break;
+                case '0':  byte = '\0'; p->pos++; break;
+                case '\\': byte = '\\'; p->pos++; break;
+                case '\'': byte = '\''; p->pos++; break;
+                case '"':  byte = '"';  p->pos++; break;
+                case 'x': {
+                    p->pos++;
+                    int hi = digit_value((unsigned char)p->pos[0]);
+                    int lo = hi >= 0 ? digit_value((unsigned char)p->pos[1]) : -1;
+                    if (hi < 0 || lo < 0) {
+                        set_error(p, "Invalid hex escape in string literal");
+                        return make_val(0, 0);
+                    }
+                    byte = (uint8_t)(((unsigned)hi << 4u) | (unsigned)lo);
+                    p->pos += 2;
+                    break;
+                }
+                default:
+                    set_error(p, "Invalid escape sequence in string literal");
+                    return make_val(0, 0);
+            }
+        } else {
+            byte = (uint8_t)*p->pos++;
         }
-        p->pos++;
-    } else {
-        ch = (uint8_t)*p->pos++;
+        if (count >= 8) {
+            too_long = 1;
+        } else {
+            val |= ((uint64_t)byte) << (count * 8u);
+            count++;
+        }
     }
-    if (*p->pos != '\'') {
-        set_error(p, "Unterminated character literal");
-        return 0;
+    if (*p->pos != quote) {
+        set_error(p, "Unterminated string literal");
+        return make_val(0, 0);
     }
     p->pos++;
-    return (uint64_t)ch;
+    if (count == 0) {
+        set_error(p, "Empty string literal");
+        return make_val(0, 0);
+    }
+    if (too_long) {
+        set_error(p, "String literal exceeds 8 bytes");
+        return make_val(0, 0);
+    }
+    return make_val(val, 0);
 }
 
-static uint64_t parse_variable(calcParser *p) {
+static calcVal parse_variable(calcParser *p) {
     char prefix = *p->pos++;
     char name = *p->pos;
     if (!name || is_alnum_ascii((unsigned char)p->pos[1])) {
         set_error(p, "Unknown variable");
-        return 0;
+        return make_val(0, 0);
     }
     p->pos++;
 
     if (prefix == '@' && name == 'O')
-        return p->ctx ? (uint64_t)p->ctx->offset : 0;
+        return make_val(p->ctx ? (uint64_t)p->ctx->offset : 0, 0);
     if (prefix == '@' && name == 'o')
-        return p->ctx ? p->ctx->local_addr : 0;
+        return make_val(p->ctx ? p->ctx->local_addr : 0, 0);
 
     size_t width = 0;
+    int is_signed = 0;
     switch (name) {
-        case 'b': width = 1; break;
-        case 'w': width = 2; break;
-        case 'd': width = 4; break;
-        case 'q': width = 8; break;
+        case 'b': width = 1; is_signed = 1; break;
+        case 'w': width = 2; is_signed = 1; break;
+        case 'd': width = 4; is_signed = 1; break;
+        case 'q': width = 8; is_signed = 1; break;
+        case 'B': width = 1; is_signed = 0; break;
+        case 'W': width = 2; is_signed = 0; break;
+        case 'D': width = 4; is_signed = 0; break;
+        case 'Q': width = 8; is_signed = 0; break;
         default:
             set_error(p, "Unknown variable '%c%c'", prefix, name);
-            return 0;
+            return make_val(0, 0);
     }
+
+    if (p->suppress_eval)
+        return make_val(0, is_signed);
 
     if (!p->ctx || !p->ctx->source) {
         set_error(p, "Variable '%c%c' requires an open file", prefix, name);
-        return 0;
+        return make_val(0, 0);
     }
     if (!byte_span(p->ctx->source->size, p->ctx->offset, width)) {
         set_error(p, "Variable '%c%c' reads past end of file", prefix, name);
-        return 0;
+        return make_val(0, 0);
     }
     uint8_t buf[8] = {0};
     if (!source_read(p->ctx->source, p->ctx->offset, buf, width)) {
         set_error(p, "Cannot read variable '%c%c' at offset 0x%zx",
                   prefix, name, p->ctx->offset);
-        return 0;
+        return make_val(0, 0);
     }
     int be = (prefix == '#');
-    switch (width) {
-        case 1: return (uint64_t)buf[0];
-        case 2: return (uint64_t)read_u16(buf, be);
-        case 4: return (uint64_t)read_u32(buf, be);
-        case 8: return read_u64(buf, be);
-        default: return 0;
+    uint64_t val = 0;
+    if (is_signed) {
+        switch (width) {
+            case 1: val = (uint64_t)(int64_t)(int8_t)buf[0]; break;
+            case 2: val = (uint64_t)(int64_t)(int16_t)read_u16(buf, be); break;
+            case 4: val = (uint64_t)(int64_t)(int32_t)read_u32(buf, be); break;
+            case 8: val = read_u64(buf, be); break;
+            default: break;
+        }
+    } else {
+        switch (width) {
+            case 1: val = (uint64_t)buf[0]; break;
+            case 2: val = (uint64_t)read_u16(buf, be); break;
+            case 4: val = (uint64_t)read_u32(buf, be); break;
+            case 8: val = read_u64(buf, be); break;
+            default: break;
+        }
     }
+    return make_val(val, is_signed);
 }
 
-static uint64_t parse_number(calcParser *p) {
+static calcVal parse_number(calcParser *p) {
     const char *start = p->pos;
     while (is_alnum_ascii((unsigned char)*p->pos))
         p->pos++;
     size_t len = (size_t)(p->pos - start);
     if (!len) {
         set_error(p, "Expected number");
-        return 0;
+        return make_val(0, 0);
     }
 
     if (len >= 2 && start[0] == '0' && (start[1] == 'x' || start[1] == 'X'))
         return parse_digits(p, start + 2, len - 2, 16, "hexadecimal");
-    if (len >= 2 && (start[len - 1] == 'h' || start[len - 1] == 'H'))
-        return parse_digits(p, start, len - 1, 16, "hexadecimal");
-    if (len >= 2 && start[0] == '0' && (start[1] == 'b' || start[1] == 'B'))
-        return parse_digits(p, start + 2, len - 2, 2, "binary");
     if (len >= 2 && start[0] == '0' && (start[1] == 'o' || start[1] == 'O'))
         return parse_digits(p, start + 2, len - 2, 8, "octal");
+    if (len >= 2 && (start[len - 1] == 'h' || start[len - 1] == 'H'))
+        return parse_digits(p, start, len - 1, 16, "hexadecimal");
     if (len >= 2 && (start[len - 1] == 't' || start[len - 1] == 'T'))
         return parse_digits(p, start, len - 1, 10, "decimal");
-    if (start[0] >= '0' && start[0] <= '9')
-        return parse_digits(p, start, len, 10, "decimal");
+    if (len >= 2 && (start[len - 1] == 'o' || start[len - 1] == 'O'))
+        return parse_digits(p, start, len - 1, 8, "octal");
+    if (len >= 2 && (start[len - 1] == 'i' || start[len - 1] == 'I'))
+        return parse_digits(p, start, len - 1, 2, "binary");
 
-    set_error(p, "Unexpected token '%.*s'", (int)(len < 16 ? len : 16), start);
-    return 0;
+    return parse_digits(p, start, len, 16, "hexadecimal");
 }
 
-static uint64_t parse_primary(calcParser *p) {
+static calcVal parse_primary(calcParser *p) {
     skip_spaces(p);
     if (p->failed)
-        return 0;
+        return make_val(0, 0);
     char c = *p->pos;
     if (!c) {
         set_error(p, "Unexpected end of expression");
-        return 0;
+        return make_val(0, 0);
     }
     if (c == '(') {
         if (p->depth >= CALC_MAX_DEPTH) {
             set_error(p, "Expression nested too deeply");
-            return 0;
+            return make_val(0, 0);
         }
         p->pos++;
         p->depth++;
-        uint64_t value = parse_expr(p);
+        calcVal value = parse_expr(p);
         p->depth--;
         if (p->failed)
-            return 0;
+            return make_val(0, 0);
         skip_spaces(p);
         if (*p->pos != ')') {
             set_error(p, "Expected ')'");
-            return 0;
+            return make_val(0, 0);
         }
         p->pos++;
         return value;
     }
-    if (c == '\'')
-        return parse_char_literal(p);
+    if (c == '\'' || c == '"')
+        return parse_string_literal(p);
     if (c == '@' || c == '#')
         return parse_variable(p);
     if (is_alnum_ascii((unsigned char)c))
         return parse_number(p);
 
     set_error(p, "Unexpected character '%c'", c);
-    return 0;
+    return make_val(0, 0);
 }
 
-static uint64_t parse_unary(calcParser *p) {
+static calcVal parse_unary(calcParser *p) {
     skip_spaces(p);
     if (p->failed)
-        return 0;
+        return make_val(0, 0);
     char c = *p->pos;
     if (c == '+' || c == '-' || c == '~' || c == '!') {
         if (p->depth >= CALC_MAX_DEPTH) {
             set_error(p, "Expression nested too deeply");
-            return 0;
+            return make_val(0, 0);
         }
         p->pos++;
         p->depth++;
-        uint64_t v = parse_unary(p);
+        calcVal v = parse_unary(p);
         p->depth--;
         if (p->failed)
-            return 0;
+            return make_val(0, 0);
         switch (c) {
             case '+': return v;
-            case '-': return (uint64_t)0 - v;
-            case '~': return ~v;
-            case '!': return v == 0 ? 1 : 0;
+            case '-': return make_val((uint64_t)0 - v.v, 1);
+            case '~': return make_val(~v.v, 0);
+            case '!': return make_val(v.v == 0 ? 1 : 0, 0);
             default:  return v;
         }
     }
     return parse_primary(p);
 }
 
-static uint64_t parse_multiplicative(calcParser *p) {
-    uint64_t lhs = parse_unary(p);
+static calcVal parse_multiplicative(calcParser *p) {
+    calcVal lhs = parse_unary(p);
     while (!p->failed) {
         skip_spaces(p);
         char op = *p->pos;
         if (op != '*' && op != '/' && op != '%')
             break;
         p->pos++;
-        uint64_t rhs = parse_unary(p);
+        calcVal rhs = parse_unary(p);
         if (p->failed)
-            return 0;
+            return make_val(0, 0);
         if (op == '*') {
-            lhs *= rhs;
+            lhs = make_val(lhs.v * rhs.v, lhs.is_signed || rhs.is_signed);
         } else if (op == '/') {
-            if (!rhs) {
+            if (!rhs.v) {
+                if (p->suppress_eval) {
+                    lhs = make_val(0, 0);
+                    continue;
+                }
                 set_error(p, "Division by zero");
-                return 0;
+                return make_val(0, 0);
             }
-            lhs /= rhs;
+            lhs = make_val(lhs.v / rhs.v, lhs.is_signed || rhs.is_signed);
         } else {
-            if (!rhs) {
+            if (!rhs.v) {
+                if (p->suppress_eval) {
+                    lhs = make_val(0, 0);
+                    continue;
+                }
                 set_error(p, "Modulo by zero");
-                return 0;
+                return make_val(0, 0);
             }
-            lhs %= rhs;
+            lhs = make_val(lhs.v % rhs.v, lhs.is_signed || rhs.is_signed);
         }
     }
     return lhs;
 }
 
-static uint64_t parse_additive(calcParser *p) {
-    uint64_t lhs = parse_multiplicative(p);
+static calcVal parse_additive(calcParser *p) {
+    calcVal lhs = parse_multiplicative(p);
     while (!p->failed) {
         skip_spaces(p);
         char op = *p->pos;
         if (op != '+' && op != '-')
             break;
         p->pos++;
-        uint64_t rhs = parse_multiplicative(p);
+        calcVal rhs = parse_multiplicative(p);
         if (p->failed)
-            return 0;
-        lhs = (op == '+') ? (lhs + rhs) : (lhs - rhs);
+            return make_val(0, 0);
+        lhs = make_val((op == '+') ? (lhs.v + rhs.v) : (lhs.v - rhs.v),
+                       lhs.is_signed || rhs.is_signed);
     }
     return lhs;
 }
 
-static uint64_t parse_shift(calcParser *p) {
-    uint64_t lhs = parse_additive(p);
+static calcVal parse_shift(calcParser *p) {
+    calcVal lhs = parse_additive(p);
     while (!p->failed) {
         skip_spaces(p);
         if (p->pos[0] == '<' && p->pos[1] == '<') {
             p->pos += 2;
-            uint64_t rhs = parse_additive(p);
+            calcVal rhs = parse_additive(p);
             if (p->failed)
-                return 0;
-            lhs = rhs >= 64 ? 0 : (lhs << rhs);
+                return make_val(0, 0);
+            lhs = make_val(rhs.v >= 64 ? 0 : (lhs.v << rhs.v), 0);
         } else if (p->pos[0] == '>' && p->pos[1] == '>') {
             p->pos += 2;
-            uint64_t rhs = parse_additive(p);
+            calcVal rhs = parse_additive(p);
             if (p->failed)
-                return 0;
-            lhs = rhs >= 64 ? 0 : (lhs >> rhs);
+                return make_val(0, 0);
+            lhs = make_val(rhs.v >= 64 ? 0 : (lhs.v >> rhs.v), 0);
         } else {
             break;
         }
@@ -328,53 +393,168 @@ static uint64_t parse_shift(calcParser *p) {
     return lhs;
 }
 
-static uint64_t parse_bit_and(calcParser *p) {
-    uint64_t lhs = parse_shift(p);
+static calcVal parse_relational(calcParser *p) {
+    calcVal lhs = parse_shift(p);
     while (!p->failed) {
         skip_spaces(p);
-        if (*p->pos != '&')
+        int op = 0; /* 1: <, 2: <=, 3: >, 4: >= */
+        if (p->pos[0] == '<' && p->pos[1] != '<') {
+            if (p->pos[1] == '=') {
+                op = 2;
+                p->pos += 2;
+            } else {
+                op = 1;
+                p->pos++;
+            }
+        } else if (p->pos[0] == '>' && p->pos[1] != '>') {
+            if (p->pos[1] == '=') {
+                op = 4;
+                p->pos += 2;
+            } else {
+                op = 3;
+                p->pos++;
+            }
+        } else {
             break;
-        p->pos++;
-        uint64_t rhs = parse_shift(p);
+        }
+        calcVal rhs = parse_shift(p);
         if (p->failed)
-            return 0;
-        lhs &= rhs;
+            return make_val(0, 0);
+        int res = 0;
+        if (lhs.is_signed || rhs.is_signed) {
+            int64_t a = (int64_t)lhs.v;
+            int64_t b = (int64_t)rhs.v;
+            switch (op) {
+                case 1: res = a < b; break;
+                case 2: res = a <= b; break;
+                case 3: res = a > b; break;
+                case 4: res = a >= b; break;
+                default: break;
+            }
+        } else {
+            switch (op) {
+                case 1: res = lhs.v < rhs.v; break;
+                case 2: res = lhs.v <= rhs.v; break;
+                case 3: res = lhs.v > rhs.v; break;
+                case 4: res = lhs.v >= rhs.v; break;
+                default: break;
+            }
+        }
+        lhs = make_val((uint64_t)(res ? 1 : 0), 0);
     }
     return lhs;
 }
 
-static uint64_t parse_bit_xor(calcParser *p) {
-    uint64_t lhs = parse_bit_and(p);
+static calcVal parse_equality(calcParser *p) {
+    calcVal lhs = parse_relational(p);
+    while (!p->failed) {
+        skip_spaces(p);
+        int eq;
+        if (p->pos[0] == '=' && p->pos[1] == '=') {
+            eq = 1;
+            p->pos += 2;
+        } else if (p->pos[0] == '!' && p->pos[1] == '=') {
+            eq = 0;
+            p->pos += 2;
+        } else {
+            break;
+        }
+        calcVal rhs = parse_relational(p);
+        if (p->failed)
+            return make_val(0, 0);
+        int res = eq ? (lhs.v == rhs.v) : (lhs.v != rhs.v);
+        lhs = make_val((uint64_t)(res ? 1 : 0), 0);
+    }
+    return lhs;
+}
+
+static calcVal parse_bit_and(calcParser *p) {
+    calcVal lhs = parse_equality(p);
+    while (!p->failed) {
+        skip_spaces(p);
+        if (p->pos[0] != '&' || p->pos[1] == '&')
+            break;
+        p->pos++;
+        calcVal rhs = parse_equality(p);
+        if (p->failed)
+            return make_val(0, 0);
+        lhs = make_val(lhs.v & rhs.v, 0);
+    }
+    return lhs;
+}
+
+static calcVal parse_bit_xor(calcParser *p) {
+    calcVal lhs = parse_bit_and(p);
     while (!p->failed) {
         skip_spaces(p);
         if (*p->pos != '^')
             break;
         p->pos++;
-        uint64_t rhs = parse_bit_and(p);
+        calcVal rhs = parse_bit_and(p);
         if (p->failed)
-            return 0;
-        lhs ^= rhs;
+            return make_val(0, 0);
+        lhs = make_val(lhs.v ^ rhs.v, 0);
     }
     return lhs;
 }
 
-static uint64_t parse_bit_or(calcParser *p) {
-    uint64_t lhs = parse_bit_xor(p);
+static calcVal parse_bit_or(calcParser *p) {
+    calcVal lhs = parse_bit_xor(p);
     while (!p->failed) {
         skip_spaces(p);
-        if (*p->pos != '|')
+        if (p->pos[0] != '|' || p->pos[1] == '|')
             break;
         p->pos++;
-        uint64_t rhs = parse_bit_xor(p);
+        calcVal rhs = parse_bit_xor(p);
         if (p->failed)
-            return 0;
-        lhs |= rhs;
+            return make_val(0, 0);
+        lhs = make_val(lhs.v | rhs.v, 0);
     }
     return lhs;
 }
 
-static uint64_t parse_expr(calcParser *p) {
-    return parse_bit_or(p);
+static calcVal parse_logical_and(calcParser *p) {
+    calcVal lhs = parse_bit_or(p);
+    while (!p->failed) {
+        skip_spaces(p);
+        if (p->pos[0] != '&' || p->pos[1] != '&')
+            break;
+        p->pos += 2;
+        int skip = (lhs.v == 0);
+        if (skip)
+            p->suppress_eval++;
+        calcVal rhs = parse_bit_or(p);
+        if (skip)
+            p->suppress_eval--;
+        if (p->failed)
+            return make_val(0, 0);
+        lhs = make_val((!skip && rhs.v != 0) ? 1 : 0, 0);
+    }
+    return lhs;
+}
+
+static calcVal parse_logical_or(calcParser *p) {
+    calcVal lhs = parse_logical_and(p);
+    while (!p->failed) {
+        skip_spaces(p);
+        if (p->pos[0] != '|' || p->pos[1] != '|')
+            break;
+        p->pos += 2;
+        int skip = (lhs.v != 0);
+        if (skip)
+            p->suppress_eval++;
+        calcVal rhs = parse_logical_and(p);
+        if (skip)
+            p->suppress_eval--;
+        if (p->failed)
+            return make_val(0, 0);
+        lhs = make_val((skip || rhs.v != 0) ? 1 : 0, 0);
+    }
+    return lhs;
+}
+
+static calcVal parse_expr(calcParser *p) {
+    return parse_logical_or(p);
 }
 
 int calc_eval(const calcContext *ctx, const char *expr, uint64_t *result,
@@ -390,6 +570,7 @@ int calc_eval(const calcContext *ctx, const char *expr, uint64_t *result,
         .ctx = ctx,
         .pos = expr,
         .depth = 0,
+        .suppress_eval = 0,
         .failed = 0,
         .error = error,
         .error_size = error_size,
@@ -399,7 +580,7 @@ int calc_eval(const calcContext *ctx, const char *expr, uint64_t *result,
         set_error(&parser, "Empty expression");
         return 0;
     }
-    uint64_t value = parse_expr(&parser);
+    calcVal value = parse_expr(&parser);
     if (parser.failed)
         return 0;
     skip_spaces(&parser);
@@ -407,7 +588,7 @@ int calc_eval(const calcContext *ctx, const char *expr, uint64_t *result,
         set_error(&parser, "Unexpected character '%c'", *parser.pos);
         return 0;
     }
-    *result = value;
+    *result = value.v;
     return 1;
 }
 
@@ -524,7 +705,7 @@ void calc_draw_prompt(append_buffer *ab) {
     char line4[128] = "";
     char line5[128] = "";
     const char *vars_help =
-        "Vars: @b/@w/@d/@q (LE) #b/#w/#d/#q (BE) @o (local) @O (offset)";
+        "Vars: @b..@q/#b..#q signed, @B..@Q/#B..#Q unsigned (LE/BE), @o/@O";
 
     if (length) {
         uint64_t value = 0;

@@ -44,7 +44,6 @@ Marking, coloring, writing, reading, filling, copying, moving and deleting block
 
 ## Data tools
 
-- **Calculator input** — Hiew reads plain numbers as hexadecimal, and has comparisons, `&&`, `||`, strings as numbers, the suffixes `i` and `o`, and signed reads of the data under the cursor. LHiew's `Alt-=` reads plain numbers as decimal, reads data unsigned and lacks the rest.
 - **Crypt in the viewer** — `Alt-F3` runs a crypt program over the block, and `Ctrl-F7` while editing opens an editor that can trace, load and save programs. LHiew runs the same programs, `.cry` files included, but only as `lhiew crypt`.
 
 ## Files, sessions and environment

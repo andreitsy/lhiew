@@ -68,8 +68,6 @@ the user's side. For what LHiew already does, see [README.md](README.md),
 
 ## Data tools
 
-- [ ] **Calculator input.** Hexadecimal as the default base, comparisons, `&&`, `||`,
-  strings as numbers, the suffixes `i` and `o`, and signed reads under the cursor.
 - [ ] **Crypt in the viewer.** A program editor on `Ctrl-F7` and a run over the block, on top
   of the functions behind `lhiew crypt`. Stage the result with `hex_edit_patch`.
 

@@ -1146,8 +1146,21 @@ class CalcTests(CliTestCase):
     def test_calc_without_file(self):
         self.assertEqual(
             self.json("calc", "--expr", "0x10 + 10 * 2"),
+            {"hex": "0x30", "unsigned": 48, "signed": 48,
+             "octal": "0o60", "binary": "0b110000"})
+        self.assertEqual(
+            self.json("calc", "--expr", "0x10 + 10t * 2"),
             {"hex": "0x24", "unsigned": 36, "signed": 36,
              "octal": "0o44", "binary": "0b100100"})
+        self.assertEqual(self.json("calc", "--expr", "ff")["unsigned"], 255)
+        self.assertEqual(self.json("calc", "--expr", "0b10")["hex"], "0xb10")
+        self.assertEqual(self.json("calc", "--expr", "101010i")["unsigned"], 42)
+        self.assertEqual(self.json("calc", "--expr", "755o")["unsigned"], 0o755)
+        self.assertEqual(self.json("calc", "--expr", "'ABCD'")["hex"], "0x44434241")
+        self.assertEqual(self.json("calc", "--expr", '"sign"')["hex"], "0x6e676973")
+        self.assertEqual(self.json("calc", "--expr", "-1 < 0")["unsigned"], 1)
+        self.assertEqual(self.json("calc", "--expr", "0 && (1 / 0)")["unsigned"], 0)
+        self.assertEqual(self.json("calc", "--expr", "1 || (1 / 0)")["unsigned"], 1)
         self.assertEqual(
             self.lines("calc", "--expr", "-1"),
             ["hex: 0xffffffffffffffff",
@@ -1165,6 +1178,13 @@ class CalcTests(CliTestCase):
             self.json("calc", ELF, "--offset", "entry", "--expr", "@o")["hex"], "0x400078")
         self.assertEqual(
             self.json("calc", ELF, "--offset", "entry", "--expr", "@O")["hex"], "0x78")
+        neg = self.file(b"\xff\x80\x00\x80")
+        self.assertEqual(self.json("calc", neg, "--expr", "@b")["signed"], -1)
+        self.assertEqual(self.json("calc", neg, "--expr", "@B")["unsigned"], 0xff)
+        self.assertEqual(self.json("calc", neg, "--expr", "@b < 0")["unsigned"], 1)
+        self.assertEqual(self.json("calc", neg, "--expr", "@B < 0")["unsigned"], 0)
+        self.assertEqual(self.json("calc", neg, "--expr", "#w")["signed"], -128)
+        self.assertEqual(self.json("calc", neg, "--expr", "#W")["hex"], "0xff80")
 
     def test_calc_errors(self):
         self.assertIn("needs --expr", self.error("calc"))
