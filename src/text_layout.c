@@ -431,6 +431,12 @@ size_t text_row_start(size_t offset) {
     return start;
 }
 
+size_t text_row_above(size_t start, size_t count) {
+    while (count-- && start)
+        start = text_row_start(start - 1);
+    return start;
+}
+
 size_t text_ending_at(size_t offset) {
     if (!breaks_at_line_endings())
         return 0;

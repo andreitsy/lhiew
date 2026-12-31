@@ -344,6 +344,87 @@ static void test_virtual_address_gutter_rebased_64bit_width(void) {
     free_disassembler_buffer();
 }
 
+/* The row of the screen that holds the cursor. */
+static size_t cursor_row(void) {
+    editor_scroll();
+    if (global_cfg.mode != DISASSEMBLER_MODE)
+        return global_cfg.cy - global_cfg.rowoff;
+    disassemble_block(global_cfg.cur_byte);
+    size_t start, end;
+    if (!disassembler_instruction_at(global_cfg.cur_byte, &start, &end))
+        return SIZE_MAX;
+    return (size_t)(row_at(start) - global_cfg.disassembler_buffer);
+}
+
+static void test_changing_the_view_centers_the_cursor(void) {
+    static uint8_t bytes[0x8000];
+    memset(bytes, 0x90, sizeof(bytes));
+    init_editor(42, 120);
+    view_bytes(bytes, sizeof(bytes));
+
+    /* Wherever the cursor was on screen, and also at the end of the file. */
+    const size_t offsets[] = {0x4000, 0x4321, sizeof(bytes) - 1};
+    const int keys[] = {'m', CTRL_KEY('m')};
+    for (size_t k = 0; k < 2; ++k) {
+        for (size_t i = 0; i < sizeof(offsets) / sizeof(offsets[0]); ++i) {
+            global_cfg.cur_byte = offsets[i];
+            switch_mode();
+            editor_scroll();
+            for (size_t change = 0; change < 6; ++change) {
+                editor_dispatch_key(keys[k]);
+                ASSERT_EQ(global_cfg.cur_byte, offsets[i]);
+                ASSERT_EQ(cursor_row(), (size_t)20);
+            }
+        }
+    }
+
+    /* Moving scrolls as little as before, and so does choosing the same view again. */
+    editor_change_mode(TEXT_MODE);
+    editor_change_mode(HEX_MODE);
+    global_cfg.cur_byte = 0x4000;
+    editor_change_mode(TEXT_MODE);
+    editor_change_mode(HEX_MODE);
+    for (size_t i = 0; i < 5; ++i)
+        editor_move_cursor(ARROW_DOWN);
+    ASSERT_EQ(cursor_row(), (size_t)25);
+    editor_dispatch_key(F4_KEY);
+    editor_dispatch_key('2');
+    ASSERT_EQ(global_cfg.mode, HEX_MODE);
+    ASSERT_EQ(cursor_row(), (size_t)25);
+    free_disassembler_buffer();
+}
+
+static void test_changing_the_view_keeps_the_start_of_the_file_on_top(void) {
+    static uint8_t bytes[0x8000];
+    memset(bytes, 0x90, sizeof(bytes));
+    init_editor(42, 120);
+    view_bytes(bytes, sizeof(bytes));
+    for (size_t change = 0; change < 6; ++change) {
+        editor_dispatch_key('m');
+        ASSERT_EQ(cursor_row(), (size_t)0);
+    }
+
+    /* The middle row is the last one that the cursor reaches without scrolling. */
+    const editorMode modes[] = {HEX_MODE, DISASSEMBLER_MODE, TEXT_MODE};
+    for (size_t i = 0; i < 3; ++i) {
+        global_cfg.cur_byte = 0;
+        editor_change_mode(modes[(i + 2) % 3]);
+        size_t width = modes[i] == HEX_MODE ? 24 : modes[i] == TEXT_MODE ? 120 : 1;
+        global_cfg.cur_byte = 7 * width;
+        editor_change_mode(modes[i]);
+        ASSERT_EQ(cursor_row(), (size_t)7);
+        if (modes[i] != DISASSEMBLER_MODE)
+            ASSERT_EQ(global_cfg.rowoff, (size_t)0);
+        editor_change_mode(modes[(i + 1) % 3]);
+        global_cfg.cur_byte = 21 * width;
+        editor_change_mode(modes[i]);
+        ASSERT_EQ(cursor_row(), (size_t)20);
+        if (modes[i] != DISASSEMBLER_MODE)
+            ASSERT_EQ(global_cfg.rowoff, (size_t)1);
+    }
+    free_disassembler_buffer();
+}
+
 int main(void) {
     printf("test_editor:\n");
     RUN_TEST(test_switch_mode_text);
@@ -354,6 +435,8 @@ int main(void) {
     RUN_TEST(test_resize_too_small_and_recovery);
     RUN_TEST(test_hex_width_fits_terminal);
     RUN_TEST(test_switch_mode_clamps_cursor_and_scroll_without_overflow);
+    RUN_TEST(test_changing_the_view_centers_the_cursor);
+    RUN_TEST(test_changing_the_view_keeps_the_start_of_the_file_on_top);
     RUN_TEST(test_virtual_addresses_toggle_and_reset);
     RUN_TEST(test_virtual_address_gutter_mapped_elf);
     RUN_TEST(test_virtual_address_gutter_rebased_64bit_width);

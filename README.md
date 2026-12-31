@@ -150,9 +150,11 @@ prioritize offsets and instructions, adding the raw instruction bytes when
 space permits. Long instructions are marked with `~` when truncated.
 The status and help bars also adapt to the available width.
 
-Disassembly keeps the selected instruction near the middle of the screen,
-with preceding instructions above it when available. `PgUp` and `PgDn` move
-by one screen of instructions; text and hex modes move by one screen of rows.
+Changing the view keeps the cursor on its byte and puts it in the middle row. Near the
+start of the file, where there are too few rows above it, the view shows the first row
+instead. Disassembly keeps the selected instruction in the middle row all the time.
+`PgUp` and `PgDn` move by one screen of instructions; text and hex modes move by one
+screen of rows.
 
 ![Centered disassembly with the selected instruction highlighted](pics/assembler-centered.png)
 

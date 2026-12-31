@@ -74,7 +74,8 @@ not fully describe CPU variants; the displayed profile makes that choice visible
 3. Route instruction decoding to Zydis or Capstone (`disassembler.c`). Share
    centered rows, cached boundaries, invalid-byte fallback and paging. Respect
    instruction alignment and mapped region limits. Decode each lookback/viewport
-   in order so Thumb IT state does not leak from a second pass.
+   in order so Thumb IT state does not leak from a second pass. Rows before a region
+   are decoded on their own, and end where it starts.
 4. Add the architecture menu (`Shift-F1`, with `a` as a terminal-friendly fallback).
    Arrow keys/jk and Page Up/Down select; Enter applies; Escape cancels. Preserve
    the selected byte when changing CPU, and invalidate cached instruction rows.

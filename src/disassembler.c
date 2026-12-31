@@ -1403,6 +1403,56 @@ static void reverse_rows(size_t start, size_t end) {
     }
 }
 
+/* Decode the rows from *offset through the one that holds last, and keep the final
+   capacity of them at the top of the buffer. Returns how many there are. */
+static size_t decode_history(instructionDecoder *decoder, size_t *offset, size_t last,
+                             size_t anchor, size_t capacity) {
+    size_t count = 0;
+    size_t next = 0;
+    /* Decode once in order: Thumb IT blocks carry decoder state between rows. */
+    while (*offset <= last) {
+        decode_row(decoder, offset, anchor, &global_cfg.disassembler_buffer[next]);
+        next = (next + 1) % capacity;
+        if (count < capacity)
+            count++;
+    }
+    if (count == capacity && next) {
+        reverse_rows(0, next);
+        reverse_rows(next, capacity);
+        reverse_rows(0, capacity);
+    }
+    return count;
+}
+
+/* Whether offset is inside a run of padding that PackNops or PackInt3 shows as one row. */
+static int inside_packed_run(size_t offset) {
+    uint8_t byte = file_byte(offset);
+    return global_cfg.architecture == ARCH_X86 && byte == file_byte(offset - 1) &&
+           ((global_cfg.pack_nops && byte == 0x90) || (global_cfg.pack_int3 && byte == 0xCC));
+}
+
+/* The top count rows start at a region, where decoding has to start afresh. Put the rows
+   that end there above them, up to capacity in all, so that the cursor stays centered. */
+static size_t decode_before_region(size_t start, size_t count, size_t capacity) {
+    disassemblerRow *rows = global_cfg.disassembler_buffer;
+    while (start && count < capacity && !inside_packed_run(start)) {
+        instructionDecoder decoder;
+        if (!decoder_init(&decoder))
+            die_safely("Failed to initialize disassembler");
+        decoder.follow_pointers = 1;
+        size_t missing = capacity - count;
+        size_t end = start;
+        start = lookback_offset(&decoder, end - 1, capacity);
+        size_t offset = start;
+        memmove(rows + missing, rows, count * sizeof(*rows));
+        size_t added = decode_history(&decoder, &offset, end - 1, end, missing);
+        memmove(rows + added, rows + missing, count * sizeof(*rows));
+        count += added;
+        decoder_free(&decoder);
+    }
+    return count;
+}
+
 int disassemble_block(size_t cur_byte) {
     if (!global_cfg.disassembler_buffer || !global_cfg.screenrows)
         return EXIT_SUCCESS;
@@ -1446,25 +1496,12 @@ int disassemble_block(size_t cur_byte) {
         }
     }
 
-    size_t history_rows = context_rows + 1;
-    size_t history_count = 0;
-    size_t history_next = 0;
-    memset(global_cfg.disassembler_buffer, 0,
-           global_cfg.screenrows * sizeof(disassemblerRow));
-    /* Decode once in order: Thumb IT blocks carry decoder state between rows. */
-    while (read_offset <= cur_byte) {
-        decode_row(&decoder, &read_offset, anchor, &global_cfg.disassembler_buffer[history_next]);
-        history_next = (history_next + 1) % history_rows;
-        if (history_count < history_rows)
-            history_count++;
-    }
-    if (history_count == history_rows && history_next) {
-        reverse_rows(0, history_next);
-        reverse_rows(history_next, history_rows);
-        reverse_rows(0, history_rows);
-    }
-
-    size_t output_row = history_count;
+    size_t first_offset = read_offset;
+    size_t output_row = decode_history(&decoder, &read_offset, cur_byte, anchor,
+                                       context_rows + 1);
+    output_row = decode_before_region(first_offset, output_row, context_rows + 1);
+    memset(global_cfg.disassembler_buffer + output_row, 0,
+           (global_cfg.screenrows - output_row) * sizeof(disassemblerRow));
     while (read_offset < global_cfg.num_bytes && output_row < global_cfg.screenrows)
         decode_row(&decoder, &read_offset, anchor, &global_cfg.disassembler_buffer[output_row++]);
     decoder_free(&decoder);

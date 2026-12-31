@@ -36,6 +36,9 @@ int text_rows_scroll(void);
 /* The start of the row that holds offset, which may be the end of the file. */
 size_t text_row_start(size_t offset);
 
+/* The start of the row that is count rows above the one from start, or the first row. */
+size_t text_row_above(size_t start, size_t count);
+
 /* Set *next to the end of the row that starts at start. Returns nonzero if another
    row, maybe an empty one, starts there. */
 int text_next_row(size_t start, size_t *next);

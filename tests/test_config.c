@@ -1,5 +1,6 @@
 #include "lhiew/types.h"
 #include "test_harness.h"
+#include "test_bytes.h"
 #include "lhiew/xlat.h"
 #include "lhiew/help.h"
 #include "lhiew/architecture.h"
@@ -624,7 +625,7 @@ static void test_ini_vmm_file_and_autoload(void) {
     ASSERT(config_parse_viewer_args(4, argv, &opts, error, sizeof(error)));
     ASSERT(config_apply_startup(&opts, error, sizeof(error)));
     ASSERT_EQ(disassemble_block(0x200), EXIT_SUCCESS);
-    ASSERT_STR_EQ(global_cfg.disassembler_buffer[0].diss_str, "VxDcall CustomDrv.Custom_Svc");
+    ASSERT_STR_EQ(row_at(0x200)->diss_str, "VxDcall CustomDrv.Custom_Svc");
 
     /* Missing or malformed explicit VmmFile reports an error and keeps prior names intact. */
     fp = fopen(ini, "w");
@@ -632,21 +633,21 @@ static void test_ini_vmm_file_and_autoload(void) {
     ASSERT(config_apply_startup(&opts, error, sizeof(error)));
     ASSERT_STR_EQ(global_cfg.statusmsg, "Cannot load VxD service names from 'missing.vmm'");
     ASSERT_EQ(disassemble_block(0x200), EXIT_SUCCESS);
-    ASSERT_STR_EQ(global_cfg.disassembler_buffer[0].diss_str, "VxDcall CustomDrv.Custom_Svc");
+    ASSERT_STR_EQ(row_at(0x200)->diss_str, "VxDcall CustomDrv.Custom_Svc");
 
     fp = fopen(ini, "w");
     ASSERT(fp && fputs("VmmFile = bad.vmm\n", fp) >= 0 && !fclose(fp));
     ASSERT(config_load_ini(ini));
     ASSERT_STR_EQ(global_cfg.statusmsg, "Cannot load VxD service names from 'bad.vmm'");
     ASSERT_EQ(disassemble_block(0x200), EXIT_SUCCESS);
-    ASSERT_STR_EQ(global_cfg.disassembler_buffer[0].diss_str, "VxDcall CustomDrv.Custom_Svc");
+    ASSERT_STR_EQ(row_at(0x200)->diss_str, "VxDcall CustomDrv.Custom_Svc");
 
     /* Omitting VmmFile auto-loads hiew.vmm beside lhiew.ini when present. */
     fp = fopen(ini, "w");
     ASSERT(fp && fputs("StartMode = Code\n", fp) >= 0 && !fclose(fp));
     ASSERT(config_load_ini(ini));
     ASSERT_EQ(disassemble_block(0x200), EXIT_SUCCESS);
-    ASSERT_STR_EQ(global_cfg.disassembler_buffer[0].diss_str, "VxDcall AutoDrv.Auto_Svc");
+    ASSERT_STR_EQ(row_at(0x200)->diss_str, "VxDcall AutoDrv.Auto_Svc");
 
     /* Malformed auto-loaded hiew.vmm reports error and keeps prior state. */
     fp = fopen(auto_vmm, "w");
@@ -654,7 +655,7 @@ static void test_ini_vmm_file_and_autoload(void) {
     ASSERT(config_load_ini(ini));
     ASSERT_STR_EQ(global_cfg.statusmsg, "Cannot load VxD service names from 'hiew.vmm'");
     ASSERT_EQ(disassemble_block(0x200), EXIT_SUCCESS);
-    ASSERT_STR_EQ(global_cfg.disassembler_buffer[0].diss_str, "VxDcall AutoDrv.Auto_Svc");
+    ASSERT_STR_EQ(row_at(0x200)->diss_str, "VxDcall AutoDrv.Auto_Svc");
 
     unlink(ini);
     unlink(custom_vmm);

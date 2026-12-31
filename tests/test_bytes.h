@@ -48,3 +48,14 @@ static inline int view_holds(const void *expected, size_t length) {
     free(bytes);
     return same;
 }
+
+/* The row on screen that starts at offset. The rows below it follow in the array. */
+static inline const disassemblerRow *row_at(size_t offset) {
+    for (size_t i = 0; i < global_cfg.screenrows; ++i) {
+        const disassemblerRow *row = &global_cfg.disassembler_buffer[i];
+        if (row->start_byte == offset && row->end_byte > offset)
+            return row;
+    }
+    fprintf(stderr, "  No row on screen starts at 0x%zx\n", offset);
+    exit(EXIT_FAILURE);
+}
