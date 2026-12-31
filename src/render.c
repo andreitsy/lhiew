@@ -931,9 +931,7 @@ static void scroll_varying_rows(void) {
     }
     if (row < cursor || cursor < top) {
         /* Far away: put the cursor in the last row going down, or the first going up. */
-        top = cursor;
-        for (size_t y = 1; row < cursor && y < rows && top; ++y)
-            top = text_row_start(top - 1);
+        top = row < cursor ? text_row_above(cursor, rows - 1) : cursor;
     } else {
         for (; distance >= rows; --distance)
             text_next_row(top, &top);

@@ -757,7 +757,7 @@ static void test_le_vxdcall_and_vmmcall_decoding(void) {
 
     setup_with_bytes(le, total);
     free_disassembler_buffer();
-    global_cfg.screenrows = 16;
+    global_cfg.screenrows = 32;
     global_cfg.disassembler_buffer = calloc(global_cfg.screenrows, sizeof(disassemblerRow));
     architecture_detect_file();
     ASSERT_EQ(global_cfg.architecture, ARCH_X86);
@@ -778,14 +778,14 @@ static void test_le_vxdcall_and_vmmcall_decoding(void) {
         "VMMcall 01FFh",
     };
     for (size_t i = 0; i < sizeof(expected) / sizeof(expected[0]); ++i) {
-        const disassemblerRow *row = &global_cfg.disassembler_buffer[i];
+        const disassemblerRow *row = &row_at(datapage)[i];
         ASSERT_EQ(row->start_byte, datapage + i * 6);
         ASSERT_EQ(row->end_byte, datapage + (i + 1) * 6);
         ASSERT_STR_EQ(row->diss_str, expected[i]);
     }
-    ASSERT_EQ(global_cfg.disassembler_buffer[11].start_byte, datapage + 66);
-    ASSERT_EQ(global_cfg.disassembler_buffer[11].end_byte, datapage + 67);
-    ASSERT_STR_EQ(global_cfg.disassembler_buffer[11].diss_str, "ret");
+    ASSERT_EQ(row_at(datapage)[11].start_byte, datapage + 66);
+    ASSERT_EQ(row_at(datapage)[11].end_byte, datapage + 67);
+    ASSERT_STR_EQ(row_at(datapage)[11].diss_str, "ret");
 
     /* Truncated <6 bytes at region end stays ordinary 2-byte int 0x20. */
     disassemblerRow trunc_row = {0};
@@ -844,11 +844,11 @@ static void test_ne_16bit_branch_target_uses_segment_address(void) {
     architecture_detect_file();
     ASSERT_EQ(global_cfg.disassembler_mode, MODE_LONG_COMPAT_16);
     ASSERT_EQ(disassemble_block(0x200), EXIT_SUCCESS);
-    ASSERT_EQ(global_cfg.disassembler_buffer[0].address, UINT64_C(0x00010000));
-    ASSERT_EQ(global_cfg.disassembler_buffer[0].has_branch_target, 1);
-    ASSERT_EQ(global_cfg.disassembler_buffer[0].branch_target, (size_t)0x206);
-    ASSERT_EQ(global_cfg.disassembler_buffer[0].branch_target_addr, UINT64_C(0x00010006));
-    ASSERT_EQ(global_cfg.disassembler_buffer[0].jump_key, '1');
+    ASSERT_EQ(row_at(0x200)[0].address, UINT64_C(0x00010000));
+    ASSERT_EQ(row_at(0x200)[0].has_branch_target, 1);
+    ASSERT_EQ(row_at(0x200)[0].branch_target, (size_t)0x206);
+    ASSERT_EQ(row_at(0x200)[0].branch_target_addr, UINT64_C(0x00010006));
+    ASSERT_EQ(row_at(0x200)[0].jump_key, '1');
     teardown();
 }
 
@@ -1054,13 +1054,13 @@ static void test_operand_names_pe32_import_export_and_user_override(void) {
     fclose(fp);
 
     RESET_GLOBAL_CFG();
-    init_editor(12, 120);
+    init_editor(24, 120);
     ASSERT(open_file(pe_path));
     global_cfg.mode = DISASSEMBLER_MODE;
     ASSERT_EQ(disassemble_block(0x200), EXIT_SUCCESS);
 
     /* Row 0: call dword ptr [0x00402000] -> KERNEL32.dll!ExitProcess */
-    const disassemblerRow *r0 = &global_cfg.disassembler_buffer[0];
+    const disassemblerRow *r0 = &row_at(0x200)[0];
     ASSERT_EQ(r0->start_byte, (size_t)0x200);
     ASSERT(r0->has_mem_target);
     ASSERT(r0->mem_is_call);
@@ -1068,7 +1068,7 @@ static void test_operand_names_pe32_import_export_and_user_override(void) {
     ASSERT_STR_EQ(disassembler_operand_name(r0), "KERNEL32.dll!ExitProcess");
 
     /* Row 1: call 0x00401010 -> app.dll!MyExport */
-    const disassemblerRow *r1 = &global_cfg.disassembler_buffer[1];
+    const disassemblerRow *r1 = &row_at(0x200)[1];
     ASSERT_EQ(r1->start_byte, (size_t)0x206);
     ASSERT(r1->has_branch_target);
     ASSERT_STR_EQ(disassembler_operand_name(r1), "app.dll!MyExport");
@@ -1109,7 +1109,7 @@ static int open_pe(const uint8_t *pe, size_t size, size_t columns) {
     if (!file || fwrite(pe, 1, size, file) != size || fclose(file) != 0)
         return 0;
     RESET_GLOBAL_CFG();
-    init_editor(12, columns);
+    init_editor(24, columns);
     if (!open_file(edited_path))
         return 0;
     global_cfg.mode = DISASSEMBLER_MODE;
@@ -1133,8 +1133,55 @@ static void close_pe(void) {
 /* The name on the call at the start of the code. */
 static const char *first_operand_name(void) {
     disassemble_block(0x200);
-    const char *name = disassembler_operand_name(&global_cfg.disassembler_buffer[0]);
+    const char *name = disassembler_operand_name(&row_at(0x200)[0]);
     return name ? name : "";
+}
+
+/* Decoding starts afresh at a region. The rows before it still fill the screen, so that
+   the cursor is in the middle row there as it is elsewhere. */
+static void test_rows_before_a_region_keep_the_cursor_centered(void) {
+    uint8_t pe[0x800];
+    build_test_pe32(pe, sizeof(pe));
+    pe[0x1fd] = 0x90;
+    pe[0x1fe] = 0x90;
+    pe[0x1ff] = 0xb8;           /* mov takes 4 more bytes, but not those of the section. */
+    memset(pe + 0x200, 0x90, 0x200);
+    put32_le_d(pe + 0x98 + 16, 0x1010);     /* Rows never cross the entry: move it away. */
+    ASSERT(open_pe(pe, sizeof(pe), 120));
+    binaryRegion region;
+    ASSERT(!architecture_region(0x1ff, &region));
+    ASSERT(architecture_region(0x200, &region) && region.offset == 0x200);
+    const size_t middle = global_cfg.screenrows / 2;
+    ASSERT_EQ(row_at(0x200), &global_cfg.disassembler_buffer[middle]);
+    ASSERT_STR_EQ(row_at(0x1ff)->diss_str, "db B8");
+    ASSERT_EQ(row_at(0x1ff)->end_byte, (size_t)0x200);
+    ASSERT_EQ(row_at(0x1fd), &global_cfg.disassembler_buffer[middle - 3]);
+
+    /* Walking over the boundary leaves no gap between rows. */
+    close_pe();
+    put32_le_d(pe + 0x98 + 16, 0x1000);
+    ASSERT(open_pe(pe, sizeof(pe), 120));
+    for (size_t offset = 0x1f0; offset <= 0x200 + middle; ++offset) {
+        disassembler_clear_cache();
+        ASSERT_EQ(disassemble_block(offset), EXIT_SUCCESS);
+        const disassemblerRow *rows = global_cfg.disassembler_buffer;
+        ASSERT(rows[middle].start_byte <= offset && offset < rows[middle].end_byte);
+        for (size_t i = 1; i < global_cfg.screenrows; ++i)
+            ASSERT_EQ(rows[i].start_byte, rows[i - 1].end_byte);
+        ASSERT_EQ(row_at(0x200)->end_byte, (size_t)0x201);
+    }
+
+    /* A long run of padding stays one row, though decoding starts in the middle of it. */
+    memset(pe + 0x200, 0xcc, 0x1fe);
+    close_pe();
+    ASSERT(open_pe(pe, sizeof(pe), 120));
+    editor_resize(12, 120);
+    global_cfg.pack_int3 = 1;
+    disassembler_clear_cache();
+    ASSERT_EQ(disassemble_block(0x3fe), EXIT_SUCCESS);
+    ASSERT_EQ(row_at(0x3fe), &global_cfg.disassembler_buffer[1]);
+    ASSERT(strstr(global_cfg.disassembler_buffer[0].diss_str, "int3 (x") != NULL);
+    close_pe();
 }
 
 static void test_operand_names_follow_edits(void) {
@@ -1184,7 +1231,7 @@ static void test_long_operand_name_leaves_room_for_the_jump_key(void) {
     append_buffer ab = ABUF_INIT;
     for (size_t columns = 24; columns <= 300; ++columns) {
         ASSERT(open_pe(pe, sizeof(pe), columns));
-        const disassemblerRow *call = &global_cfg.disassembler_buffer[1];
+        const disassemblerRow *call = &row_at(0x200)[1];
         ASSERT_EQ(call->start_byte, (size_t)0x206);
         ASSERT_EQ(call->jump_key, '1');
         draw_instruction(&ab, call, 0);
@@ -1195,7 +1242,7 @@ static void test_long_operand_name_leaves_room_for_the_jump_key(void) {
     }
 
     ASSERT(open_pe(pe, sizeof(pe), 120));
-    const disassemblerRow *call = &global_cfg.disassembler_buffer[1];
+    const disassemblerRow *call = &row_at(0x200)[1];
     ASSERT(names_set_comment(0x206, "frees it"));
     draw_instruction(&ab, call, 0);
     ASSERT_EQ(ab.len, (size_t)120);
@@ -1280,10 +1327,10 @@ static void test_operand_names_pe64_rip_relative_import(void) {
     fclose(fp);
 
     RESET_GLOBAL_CFG();
-    init_editor(12, 120);
+    init_editor(24, 120);
     ASSERT(open_file(pe_path));
     ASSERT_EQ(disassemble_block(0x200), EXIT_SUCCESS);
-    const disassemblerRow *r0 = &global_cfg.disassembler_buffer[0];
+    const disassemblerRow *r0 = &row_at(0x200)[0];
     ASSERT(r0->has_mem_target && r0->mem_is_call);
     ASSERT_EQ(r0->mem_target_addr, UINT64_C(0x140002000));
     ASSERT_STR_EQ(disassembler_operand_name(r0), "KERNEL32.dll!ExitProcess");
@@ -1302,7 +1349,7 @@ static void open_image(const char *path, const uint8_t *image, size_t size) {
     ASSERT_EQ(fwrite(image, 1, size, fp), size);
     fclose(fp);
     RESET_GLOBAL_CFG();
-    init_editor(12, 120);
+    init_editor(24, 120);
     ASSERT(open_file(path));
     global_cfg.mode = DISASSEMBLER_MODE;
     ASSERT_EQ(disassemble_block(0x200), EXIT_SUCCESS);
@@ -1336,7 +1383,7 @@ static void test_import_names_on_data_operands_and_stubs(void) {
     };
     memcpy(pe + 0x200, code_32, sizeof(code_32));
     open_image(path, pe, sizeof(pe));
-    rows = global_cfg.disassembler_buffer;
+    rows = row_at(0x200);
     ASSERT_STR_EQ(disassembler_operand_name(&rows[0]), import);
     ASSERT_STR_EQ(disassembler_operand_name(&rows[1]), import);
     ASSERT(!rows[0].has_mem_target);        /* A scan for pointers finds these references. */
@@ -1371,7 +1418,7 @@ static void test_import_names_on_data_operands_and_stubs(void) {
     memcpy(pe + 0x220, rex_stub, sizeof(rex_stub));
     memcpy(pe + 0x230, cet_stub, sizeof(cet_stub));
     open_image(path, pe, sizeof(pe));
-    rows = global_cfg.disassembler_buffer;
+    rows = row_at(0x200);
     for (size_t i = 0; i < 3; ++i)
         ASSERT_STR_EQ(disassembler_operand_name(&rows[i]), import);
     ASSERT(disassembler_operand_name(&rows[3]) == NULL);
@@ -1444,17 +1491,17 @@ static void test_operand_names_elf64_symtab_and_rebase(void) {
     fclose(fp);
 
     RESET_GLOBAL_CFG();
-    init_editor(12, 120);
+    init_editor(24, 120);
     ASSERT(open_file(elf_path));
     ASSERT_EQ(disassemble_block(0x100), EXIT_SUCCESS);
-    ASSERT_STR_EQ(disassembler_operand_name(&global_cfg.disassembler_buffer[0]), "helper");
+    ASSERT_STR_EQ(disassembler_operand_name(&row_at(0x100)[0]), "helper");
 
     /* Rebasing preserves operand symbol lookup. */
     global_cfg.has_rebase = 1;
     global_cfg.rebase_delta = 0x10000;
     disassembler_clear_cache();
     ASSERT_EQ(disassemble_block(0x100), EXIT_SUCCESS);
-    ASSERT_STR_EQ(disassembler_operand_name(&global_cfg.disassembler_buffer[0]), "helper");
+    ASSERT_STR_EQ(disassembler_operand_name(&row_at(0x100)[0]), "helper");
 
     fclose(global_cfg.fp);
     global_cfg.fp = NULL;
@@ -1544,13 +1591,13 @@ static void test_indirect_branch_rip_relative_x86_64(void) {
     fclose(fp);
 
     RESET_GLOBAL_CFG();
-    init_editor(12, 120);
+    init_editor(24, 120);
     ASSERT(open_file(elf_path));
     global_cfg.mode = DISASSEMBLER_MODE;
     global_cfg.cur_byte = 0x100;
     ASSERT_EQ(disassemble_block(0x100), EXIT_SUCCESS);
 
-    const disassemblerRow *r0 = &global_cfg.disassembler_buffer[0];
+    const disassemblerRow *r0 = &row_at(0x100)[0];
     ASSERT(r0->has_branch_target && r0->branch_is_indirect && r0->branch_is_call);
     ASSERT_EQ(r0->branch_target, (size_t)0x140);
     ASSERT_EQ(r0->branch_target_addr, UINT64_C(0x401040));
@@ -1564,7 +1611,7 @@ static void test_indirect_branch_rip_relative_x86_64(void) {
     ASSERT(strstr(ab.buffer, "[1]") != NULL);
     free_append_buffer(&ab);
 
-    const disassemblerRow *r1 = &global_cfg.disassembler_buffer[1];
+    const disassemblerRow *r1 = &row_at(0x100)[1];
     ASSERT(r1->has_branch_target && r1->branch_is_indirect && !r1->branch_is_call);
     ASSERT_EQ(r1->branch_target, (size_t)0x144);
     ASSERT_EQ(r1->branch_target_addr, UINT64_C(0x401044));
@@ -1577,12 +1624,12 @@ static void test_indirect_branch_rip_relative_x86_64(void) {
     free_append_buffer(&ab);
 
     /* NULL and unmapped slots must not get branch targets or jump keys. */
-    ASSERT(!global_cfg.disassembler_buffer[2].has_branch_target);
-    ASSERT(!global_cfg.disassembler_buffer[2].branch_is_indirect);
-    ASSERT_EQ(global_cfg.disassembler_buffer[2].jump_key, '\0');
-    ASSERT(!global_cfg.disassembler_buffer[3].has_branch_target);
-    ASSERT(!global_cfg.disassembler_buffer[3].branch_is_indirect);
-    ASSERT_EQ(global_cfg.disassembler_buffer[3].jump_key, '\0');
+    ASSERT(!row_at(0x100)[2].has_branch_target);
+    ASSERT(!row_at(0x100)[2].branch_is_indirect);
+    ASSERT_EQ(row_at(0x100)[2].jump_key, '\0');
+    ASSERT(!row_at(0x100)[3].has_branch_target);
+    ASSERT(!row_at(0x100)[3].branch_is_indirect);
+    ASSERT_EQ(row_at(0x100)[3].jump_key, '\0');
 
     /* Following jump key '1' jumps to 0x140 and jump back returns to 0x100. */
     ASSERT(disassembler_jump_follow('1'));
@@ -1642,31 +1689,31 @@ static void test_indirect_branch_x86_32_absolute_and_guards(void) {
     architecture_detect_file();
     ASSERT_EQ(disassemble_block(0x100), EXIT_SUCCESS);
 
-    ASSERT(global_cfg.disassembler_buffer[0].has_branch_target);
-    ASSERT(global_cfg.disassembler_buffer[0].branch_is_indirect);
-    ASSERT(global_cfg.disassembler_buffer[0].branch_is_call);
-    ASSERT_EQ(global_cfg.disassembler_buffer[0].branch_target, (size_t)0x140);
-    ASSERT_EQ(global_cfg.disassembler_buffer[0].jump_key, '1');
+    ASSERT(row_at(0x100)[0].has_branch_target);
+    ASSERT(row_at(0x100)[0].branch_is_indirect);
+    ASSERT(row_at(0x100)[0].branch_is_call);
+    ASSERT_EQ(row_at(0x100)[0].branch_target, (size_t)0x140);
+    ASSERT_EQ(row_at(0x100)[0].jump_key, '1');
 
-    ASSERT(global_cfg.disassembler_buffer[1].has_branch_target);
-    ASSERT(global_cfg.disassembler_buffer[1].branch_is_indirect);
-    ASSERT(!global_cfg.disassembler_buffer[1].branch_is_call);
-    ASSERT_EQ(global_cfg.disassembler_buffer[1].branch_target, (size_t)0x144);
-    ASSERT_EQ(global_cfg.disassembler_buffer[1].jump_key, '2');
+    ASSERT(row_at(0x100)[1].has_branch_target);
+    ASSERT(row_at(0x100)[1].branch_is_indirect);
+    ASSERT(!row_at(0x100)[1].branch_is_call);
+    ASSERT_EQ(row_at(0x100)[1].branch_target, (size_t)0x144);
+    ASSERT_EQ(row_at(0x100)[1].jump_key, '2');
 
     /* Far calls and FS-segmented calls must never be dereferenced. */
-    ASSERT(!global_cfg.disassembler_buffer[2].has_branch_target);
-    ASSERT(!global_cfg.disassembler_buffer[3].has_branch_target);
-    ASSERT(!global_cfg.disassembler_buffer[4].has_branch_target);
+    ASSERT(!row_at(0x100)[2].has_branch_target);
+    ASSERT(!row_at(0x100)[3].has_branch_target);
+    ASSERT(!row_at(0x100)[4].has_branch_target);
 
     /* Rebasing keeps indirect resolution working and shifts branch_target_addr. */
     global_cfg.has_rebase = 1;
     global_cfg.rebase_delta = 0x100000;
     disassembler_clear_cache();
     ASSERT_EQ(disassemble_block(0x100), EXIT_SUCCESS);
-    ASSERT(global_cfg.disassembler_buffer[0].has_branch_target);
-    ASSERT_EQ(global_cfg.disassembler_buffer[0].branch_target, (size_t)0x140);
-    ASSERT_EQ(global_cfg.disassembler_buffer[0].branch_target_addr, UINT64_C(0x00501040));
+    ASSERT(row_at(0x100)[0].has_branch_target);
+    ASSERT_EQ(row_at(0x100)[0].branch_target, (size_t)0x140);
+    ASSERT_EQ(row_at(0x100)[0].branch_target_addr, UINT64_C(0x00501040));
     teardown();
 }
 
@@ -1780,10 +1827,10 @@ static void test_indirect_branch_raw_file_and_pie_null_slot(void) {
     setup_with_bytes(macho, sizeof(macho));
     architecture_detect_file();
     ASSERT_EQ(disassemble_block(0x100), EXIT_SUCCESS);
-    ASSERT(!global_cfg.disassembler_buffer[0].has_branch_target);
-    ASSERT(!global_cfg.disassembler_buffer[0].branch_is_indirect);
-    ASSERT(global_cfg.disassembler_buffer[0].has_mem_target);
-    ASSERT_EQ(global_cfg.disassembler_buffer[0].mem_target_offset, (size_t)0x116);
+    ASSERT(!row_at(0x100)[0].has_branch_target);
+    ASSERT(!row_at(0x100)[0].branch_is_indirect);
+    ASSERT(row_at(0x100)[0].has_mem_target);
+    ASSERT_EQ(row_at(0x100)[0].mem_target_offset, (size_t)0x116);
     teardown();
 }
 
@@ -1807,7 +1854,7 @@ static void test_import_slots_give_no_branch_target(void) {
             disassembler_clear_cache();
             ASSERT_EQ(disassemble_block(0x200), EXIT_SUCCESS);
         }
-        const disassemblerRow *rows = global_cfg.disassembler_buffer;
+        const disassemblerRow *rows = row_at(0x200);
         ASSERT(!rebased || rows[0].address == 0x502000);
         ASSERT(!rows[0].has_branch_target && !rows[0].jump_key);
         ASSERT(disassembler_operand_name(&rows[0]) != NULL);
@@ -1960,7 +2007,7 @@ static void test_le_vmm_file_formats_overrides_and_errors(void) {
 
     setup_with_bytes(le, total);
     free_disassembler_buffer();
-    global_cfg.screenrows = 16;
+    global_cfg.screenrows = 32;
     global_cfg.disassembler_buffer = calloc(global_cfg.screenrows, sizeof(disassemblerRow));
     ASSERT_NE(global_cfg.disassembler_buffer, NULL);
     architecture_detect_file();
@@ -1978,11 +2025,11 @@ static void test_le_vmm_file_formats_overrides_and_errors(void) {
         "\t0002h Second_Op\r\n";
     ASSERT(disassembler_load_vmm_bytes(classic_vmm, strlen(classic_vmm)));
     ASSERT_EQ(disassemble_block(datapage), EXIT_SUCCESS);
-    ASSERT_STR_EQ(global_cfg.disassembler_buffer[12].diss_str, "VxDcall ClassicDrv.Classic_Final");
-    ASSERT_STR_EQ(global_cfg.disassembler_buffer[13].diss_str, "VxDjmp SecondDrv.Second_Op");
+    ASSERT_STR_EQ(row_at(datapage)[12].diss_str, "VxDcall ClassicDrv.Classic_Final");
+    ASSERT_STR_EQ(row_at(datapage)[13].diss_str, "VxDjmp SecondDrv.Second_Op");
     /* Built-ins still work when not overridden. */
-    ASSERT_STR_EQ(global_cfg.disassembler_buffer[0].diss_str, "VMMcall Get_VMM_Version");
-    ASSERT_STR_EQ(global_cfg.disassembler_buffer[1].diss_str, "VMMcall _PageAllocate");
+    ASSERT_STR_EQ(row_at(datapage)[0].diss_str, "VMMcall Get_VMM_Version");
+    ASSERT_STR_EQ(row_at(datapage)[1].diss_str, "VMMcall _PageAllocate");
 
     /* Load comprehensive file exercising section, explicit, dot/colon, name-ref, and 3-token forms. */
     const char *full_vmm =
@@ -2035,7 +2082,7 @@ static void test_le_vmm_file_formats_overrides_and_errors(void) {
         "VxDjmp SecondDrv.Second_FromFile",
     };
     for (size_t i = 0; i < sizeof(expected) / sizeof(expected[0]); ++i)
-        ASSERT_STR_EQ(global_cfg.disassembler_buffer[i].diss_str, expected[i]);
+        ASSERT_STR_EQ(row_at(datapage)[i].diss_str, expected[i]);
 
     /* Reject malformed inputs, NUL bytes, and oversized files while keeping prior names intact. */
     static const char *const bad_inputs[] = {
@@ -2080,23 +2127,23 @@ static void test_le_vmm_file_formats_overrides_and_errors(void) {
 
     /* Previous valid custom VMM table remained completely untouched after all failures. */
     ASSERT_EQ(disassemble_block(datapage), EXIT_SUCCESS);
-    ASSERT_STR_EQ(global_cfg.disassembler_buffer[0].diss_str, "VMMcall Custom_VMM_Version");
-    ASSERT_STR_EQ(global_cfg.disassembler_buffer[3].diss_str, "VxDcall CustomDrv.First_Svc");
+    ASSERT_STR_EQ(row_at(datapage)[0].diss_str, "VMMcall Custom_VMM_Version");
+    ASSERT_STR_EQ(row_at(datapage)[3].diss_str, "VxDcall CustomDrv.First_Svc");
 
     /* 63-char name (exact max) is accepted. */
     const char *max_name_vmm =
         "0001.0000 AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n";
     ASSERT(disassembler_load_vmm_bytes(max_name_vmm, strlen(max_name_vmm)));
     ASSERT_EQ(disassemble_block(datapage), EXIT_SUCCESS);
-    ASSERT_STR_EQ(global_cfg.disassembler_buffer[0].diss_str,
+    ASSERT_STR_EQ(row_at(datapage)[0].diss_str,
                   "VMMcall AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
 
     /* Reset restores built-in names and forgets custom VxDs. */
     disassembler_reset_vmm();
     ASSERT_EQ(disassemble_block(datapage), EXIT_SUCCESS);
-    ASSERT_STR_EQ(global_cfg.disassembler_buffer[0].diss_str, "VMMcall Get_VMM_Version");
-    ASSERT_STR_EQ(global_cfg.disassembler_buffer[3].diss_str, "VxDcall 0456h.0001h");
-    ASSERT_STR_EQ(global_cfg.disassembler_buffer[10].diss_str, "VxDcall VDD.Get_Version");
+    ASSERT_STR_EQ(row_at(datapage)[0].diss_str, "VMMcall Get_VMM_Version");
+    ASSERT_STR_EQ(row_at(datapage)[3].diss_str, "VxDcall 0456h.0001h");
+    ASSERT_STR_EQ(row_at(datapage)[10].diss_str, "VxDcall VDD.Get_Version");
 
     unlink(vmm_path);
     teardown();
@@ -2138,6 +2185,7 @@ int main(void) {
     RUN_TEST(test_object_file_branches_stay_in_their_section);
     RUN_TEST(test_executable_collect_symbols_priority_and_lookup);
     RUN_TEST(test_operand_names_pe32_import_export_and_user_override);
+    RUN_TEST(test_rows_before_a_region_keep_the_cursor_centered);
     RUN_TEST(test_operand_names_follow_edits);
     RUN_TEST(test_arm_exports_name_thumb_code);
     RUN_TEST(test_long_operand_name_leaves_room_for_the_jump_key);

@@ -164,6 +164,7 @@ typedef struct editorConfig {
     size_t            cx;
     size_t            cy;
     size_t            rowoff;
+    editorMode        rowoff_mode;      /* The view that rowoff was last centered for. */
     size_t            screenrows;
     size_t            screencols;
     size_t            terminal_rows;

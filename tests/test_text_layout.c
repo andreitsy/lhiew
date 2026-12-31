@@ -498,16 +498,29 @@ static void test_screen_follows_the_cursor(void) {
     editor_scroll();
     ASSERT_EQ(global_cfg.rowoff, (size_t)(289 * 9));
 
-    /* The same bytes stay on screen through a change of view and back. */
+    /* A change of view puts the cursor in the middle row. */
     global_cfg.mode = HEX_MODE;
     switch_mode();
     editor_scroll();
-    size_t first = global_cfg.rowoff * global_cfg.cur_screencols;
-    ASSERT(first <= 289 * 9 && 289 * 9 - first < global_cfg.cur_screencols);
+    ASSERT_EQ(global_cfg.cy - global_cfg.rowoff, (size_t)5);
     global_cfg.mode = TEXT_MODE;
     switch_mode();
     editor_scroll();
-    ASSERT_EQ(rows_above_cursor() < 10, 1);
+    ASSERT_EQ(rows_above_cursor(), (size_t)5);
+    ASSERT_EQ(global_cfg.rowoff, (size_t)(284 * 9));
+
+    /* Above the middle row there is only the start of the file to show. */
+    global_cfg.mode = HEX_MODE;
+    global_cfg.cur_byte = 3 * 9 + 2;
+    switch_mode();
+    global_cfg.mode = TEXT_MODE;
+    switch_mode();
+    editor_scroll();
+    ASSERT_EQ(rows_above_cursor(), (size_t)3);
+    ASSERT_EQ(global_cfg.rowoff, (size_t)0);
+    ASSERT_EQ(text_row_above(7 * 9, 0), (size_t)(7 * 9));
+    ASSERT_EQ(text_row_above(7 * 9, 7), (size_t)0);
+    ASSERT_EQ(text_row_above(7 * 9, SIZE_MAX), (size_t)0);
     close_text();
 }
 

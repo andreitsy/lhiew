@@ -36,7 +36,10 @@ the call fails once the job is continued, which must not be fatal.
 `editorMode` (`TEXT_MODE`, `HEX_MODE`, `DISASSEMBLER_MODE`) selects which
 `draw_row_*` runs. `m` and Ctrl-M step through the views; F4 opens `view_menu`, where
 `1` to `3` or Enter choose one and F4 takes the next. `switch_mode()` recomputes `cur_screencols`, `cy`, `cx`, and
-`numrows` from `cur_byte`. Text uses the actual terminal width; hex mode
+`numrows` from `cur_byte`. When the view changed, whatever changed it, the cursor goes
+to row `screenrows / 2`, or as far down as the start of the file allows; assembly always
+shows it there. Moves, jumps and choosing the same view again scroll only as far as
+needed. Text uses the actual terminal width; hex mode
 calculates how many bytes fit alongside offsets and ASCII. Disassembly drops the
 raw-byte column on narrow terminals and clips instruction text to fit.
 

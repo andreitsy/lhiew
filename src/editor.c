@@ -161,6 +161,16 @@ size_t editor_format_gutter(char *buf, size_t buf_size, size_t offset) {
     return (size_t)written < buf_size ? (size_t)written : buf_size - 1;
 }
 
+/* Put the cursor in the middle row, as disassemble_block() does. Near the start of the
+   file there are too few rows above it, and the screen shows the first one. */
+static void center_cursor_row(void) {
+    size_t above = global_cfg.screenrows / 2;
+    if (global_cfg.mode == TEXT_MODE && text_rows_vary())
+        global_cfg.rowoff = text_row_above(text_row_start(global_cfg.cur_byte), above);
+    else
+        global_cfg.rowoff = global_cfg.cy > above ? global_cfg.cy - above : 0;
+}
+
 void switch_mode(void) {
     size_t old_width = global_cfg.cur_screencols;
     size_t width = global_cfg.screencols;
@@ -185,6 +195,11 @@ void switch_mode(void) {
     global_cfg.cx = global_cfg.cur_byte % global_cfg.cur_screencols;
     size_t last_row = global_cfg.num_bytes / global_cfg.cur_screencols;
     global_cfg.numrows = global_cfg.num_bytes ? last_row + (last_row < SIZE_MAX) : 0;
+    /* Rows of another view hold other bytes, so its first row says nothing here. */
+    if (global_cfg.mode != global_cfg.rowoff_mode && global_cfg.screenrows) {
+        center_cursor_row();
+        global_cfg.rowoff_mode = global_cfg.mode;
+    }
 }
 
 void editor_resize(size_t rows, size_t cols) {

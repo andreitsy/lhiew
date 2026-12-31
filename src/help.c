@@ -44,6 +44,7 @@ static const char *const BUILTIN_HELP_PARTS[] = {
     "  m              Next view: Text -> Hex -> Disassembler\n"
     "  Enter / Ctrl-M Previous view\n"
     "  F4             Choose a view from a menu; F4 F4 is the next view\n"
+    "                 A new view shows the cursor in the middle of the screen\n"
     "  F1             Open context-sensitive help\n"
     "  F3             Enter in-place hex edit mode\n"
     "  F5 / g         Go to file offset, .VA, +/-rel, OEP, or END\n"

@@ -4,6 +4,7 @@
 #include "lhiew/disassembler.h"
 #include "lhiew/editor.h"
 #include "lhiew/file_buffer.h"
+#include "lhiew/hex_edit.h"
 #include "lhiew/input.h"
 #include "lhiew/terminal.h"
 
@@ -497,6 +498,19 @@ static void test_thumb_it_context_survives_centering_and_redraw(void) {
     assert_sequence(0x100, conditional, 4);
 }
 
+static void test_an_it_instruction_before_a_region_does_not_reach_into_it(void) {
+    open_fixture("pe_thumb.bin");
+    ASSERT(hex_edit_preview());
+    ASSERT(hex_edit_set_byte(0x1fe, 0x08));
+    ASSERT(hex_edit_set_byte(0x1ff, 0xbf));
+    disassembler_clear_cache();
+    ASSERT_EQ(disassemble_block(0x200), EXIT_SUCCESS);
+    const expectedInstruction before[] = {{2, "it eq"}};
+    assert_sequence(0x1fe, before, 1);
+    assert_sequence(0x200, thumb, sizeof(thumb) / sizeof(thumb[0]));
+    hex_edit_cancel();
+}
+
 static void test_profile_bounds_and_auto_label(void) {
     open_fixture("elf_aarch64.bin");
     ASSERT_EQ(architecture_current_profile(), (size_t)0);
@@ -651,6 +665,7 @@ int main(void) {
     RUN_TEST(test_unknown_and_malformed_headers_remain_inspectable);
     RUN_TEST(test_variable_width_navigation_and_resize);
     RUN_TEST(test_thumb_it_context_survives_centering_and_redraw);
+    RUN_TEST(test_an_it_instruction_before_a_region_does_not_reach_into_it);
     RUN_TEST(test_profile_bounds_and_auto_label);
     RUN_TEST(test_detection_cache_requires_same_file_and_size);
     RUN_TEST(test_profile_ids_find_their_profile);
