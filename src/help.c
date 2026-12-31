@@ -119,7 +119,7 @@ static const char *const BUILTIN_HELP_PARTS[] = {
     "  Shift-F2       Delete block and shorten the file (outside editing)\n"
     "  Shift-F3       Insert NUL bytes at cursor (outside editing)\n"
     "  Shift-F5       Copy block; Ins switches overwrite / insert\n"
-    "  Shift-F6       Move block without changing file size\n"
+    "  Shift-F6       Move block to cursor (overwrite, or insert after Ins)\n"
     "  Shift-F4       Export block as formatted hex or disassembly text to a file,\n"
     "                 or to the clipboard with * as the path (up to 64 KiB)\n"
     "  Alt-M          Assign color marker to block (or remove under cursor)\n"

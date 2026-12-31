@@ -1218,8 +1218,9 @@ static void test_long_operand_name_leaves_room_for_the_jump_key(void) {
     close_pe();
 }
 
-static void test_operand_names_pe64_rip_relative_import(void) {
-    uint8_t pe[0x800] = {0};
+/* A PE32+ of 0x800 bytes whose import slot for ExitProcess is at 0x140002000. */
+static void build_test_pe64(uint8_t *pe) {
+    memset(pe, 0, 0x800);
     pe[0] = 'M'; pe[1] = 'Z';
     put32_le_d(pe + 60, 0x80);
     memcpy(pe + 0x80, "PE\0\0", 4);
@@ -1265,6 +1266,11 @@ static void test_operand_names_pe64_rip_relative_import(void) {
     put32_le_d(pe + 0x440 + 16, 0x2000);
     strcpy((char *)(pe + 0x470), "KERNEL32.dll");
     strcpy((char *)(pe + 0x482), "ExitProcess");
+}
+
+static void test_operand_names_pe64_rip_relative_import(void) {
+    uint8_t pe[0x800];
+    build_test_pe64(pe);
 
     TEST_PATH(pe_path);
     test_path(pe_path, "opnames64.exe");
@@ -1288,6 +1294,89 @@ static void test_operand_names_pe64_rip_relative_import(void) {
     global_cfg.filename = NULL;
     teardown();
     unlink(pe_path);
+}
+
+static void open_image(const char *path, const uint8_t *image, size_t size) {
+    FILE *fp = fopen(path, "wb");
+    ASSERT(fp != NULL);
+    ASSERT_EQ(fwrite(image, 1, size, fp), size);
+    fclose(fp);
+    RESET_GLOBAL_CFG();
+    init_editor(12, 120);
+    ASSERT(open_file(path));
+    global_cfg.mode = DISASSEMBLER_MODE;
+    ASSERT_EQ(disassemble_block(0x200), EXIT_SUCCESS);
+}
+
+static void close_image(void) {
+    fclose(global_cfg.fp);
+    global_cfg.fp = NULL;
+    free(global_cfg.filename);
+    global_cfg.filename = NULL;
+    teardown();
+}
+
+static void test_import_names_on_data_operands_and_stubs(void) {
+    static const char import[] = "KERNEL32.dll!ExitProcess";
+    const disassemblerRow *rows;
+    uint8_t pe[0x800];
+    TEST_PATH(path);
+    test_path(path, "stubs.exe");
+
+    build_test_pe32(pe, sizeof(pe));
+    static const uint8_t code_32[] = {
+        0x8b, 0x1d, 0x00, 0x20, 0x40, 0x00,             /* mov ebx, [0x402000] */
+        0xa1, 0x00, 0x20, 0x40, 0x00,                   /* mov eax, [0x402000] */
+        0xa1, 0x04, 0x20, 0x40, 0x00,                   /* mov eax, [0x402004] */
+        0x64, 0xa1, 0x00, 0x20, 0x40, 0x00,             /* mov eax, fs:[0x402000] */
+        0xe8, 0x05, 0x00, 0x00, 0x00,                   /* call 0x401020 */
+        0xe8, 0x06, 0x00, 0x00, 0x00,                   /* call 0x401026 */
+        0xff, 0x25, 0x00, 0x20, 0x40, 0x00,             /* jmp [0x402000] */
+        0xff, 0x25, 0x04, 0x20, 0x40, 0x00,             /* jmp [0x402004] */
+    };
+    memcpy(pe + 0x200, code_32, sizeof(code_32));
+    open_image(path, pe, sizeof(pe));
+    rows = global_cfg.disassembler_buffer;
+    ASSERT_STR_EQ(disassembler_operand_name(&rows[0]), import);
+    ASSERT_STR_EQ(disassembler_operand_name(&rows[1]), import);
+    ASSERT(!rows[0].has_mem_target);        /* A scan for pointers finds these references. */
+    ASSERT(disassembler_operand_name(&rows[2]) == NULL);
+    ASSERT(disassembler_operand_name(&rows[3]) == NULL);
+    ASSERT_EQ(rows[4].branch_target_addr, UINT64_C(0x401020));
+    ASSERT_STR_EQ(disassembler_operand_name(&rows[4]), import);
+    ASSERT(disassembler_operand_name(&rows[5]) == NULL);
+
+    /* The names stay when the file is shown at another base, and a name of one's own wins. */
+    global_cfg.has_rebase = 1;
+    global_cfg.rebase_delta = 0x10000;
+    ASSERT_EQ(disassemble_block(0x200), EXIT_SUCCESS);
+    ASSERT_STR_EQ(disassembler_operand_name(&rows[0]), import);
+    ASSERT_STR_EQ(disassembler_operand_name(&rows[4]), import);
+    ASSERT(names_set_symbol(0x220, "exit_stub"));
+    ASSERT_STR_EQ(disassembler_operand_name(&rows[4]), "exit_stub");
+    close_image();
+
+    build_test_pe64(pe);
+    static const uint8_t code_64[] = {
+        0x48, 0x8b, 0x35, 0xf9, 0x0f, 0x00, 0x00,       /* mov rsi, [0x140002000] */
+        0xe8, 0x14, 0x00, 0x00, 0x00,                   /* call 0x140001020 */
+        0xe8, 0x1f, 0x00, 0x00, 0x00,                   /* call 0x140001030 */
+        0xe8, 0x2a, 0x00, 0x00, 0x00,                   /* call 0x140001040 */
+    };
+    static const uint8_t rex_stub[] = {0x48, 0xff, 0x25, 0xd9, 0x0f, 0x00, 0x00};
+    static const uint8_t cet_stub[] = {0xf3, 0x0f, 0x1e, 0xfa, 0xf2, 0xff, 0x25,
+                                       0xc5, 0x0f, 0x00, 0x00};
+    memset(pe + 0x200, 0x90, 0x200);
+    memcpy(pe + 0x200, code_64, sizeof(code_64));
+    memcpy(pe + 0x220, rex_stub, sizeof(rex_stub));
+    memcpy(pe + 0x230, cet_stub, sizeof(cet_stub));
+    open_image(path, pe, sizeof(pe));
+    rows = global_cfg.disassembler_buffer;
+    for (size_t i = 0; i < 3; ++i)
+        ASSERT_STR_EQ(disassembler_operand_name(&rows[i]), import);
+    ASSERT(disassembler_operand_name(&rows[3]) == NULL);
+    close_image();
+    unlink(path);
 }
 
 static void test_operand_names_elf64_symtab_and_rebase(void) {
@@ -2053,6 +2142,7 @@ int main(void) {
     RUN_TEST(test_arm_exports_name_thumb_code);
     RUN_TEST(test_long_operand_name_leaves_room_for_the_jump_key);
     RUN_TEST(test_operand_names_pe64_rip_relative_import);
+    RUN_TEST(test_import_names_on_data_operands_and_stubs);
     RUN_TEST(test_operand_names_elf64_symtab_and_rebase);
     RUN_TEST(test_indirect_branch_rip_relative_x86_64);
     RUN_TEST(test_indirect_branch_x86_32_absolute_and_guards);

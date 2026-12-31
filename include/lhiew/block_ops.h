@@ -125,11 +125,15 @@ int block_ops_insert_zeros(size_t offset, size_t count);
    Secures <filename>.backup first and refuses when unsaved hex edits exist. */
 int block_ops_copy_range(size_t start, size_t end, size_t dest, int insert);
 
-/* Move inclusive byte range [start, end] so it starts at dest
-   (dest + (end - start + 1) <= num_bytes), preserving total file length and
-   handling overlapping forward/backward moves safely via streamed temp file.
+/* Move inclusive byte range [start, end] to dest, an offset in the file as it is now.
+   When insert is nonzero, the block goes before the byte at dest and the file keeps its
+   length. When insert is zero, it covers the bytes from dest on
+   (dest + (end - start + 1) <= num_bytes), and the file shrinks by what is left of the
+   source. Handles overlaps safely via streamed temp file.
    Secures <filename>.backup first and refuses when unsaved hex edits exist. */
-int block_ops_move_range(size_t start, size_t end, size_t dest);
+int block_ops_move_range(size_t start, size_t end, size_t dest, int insert);
+/* Where that puts the block, in the new file. */
+size_t block_ops_move_landing(size_t start, size_t end, size_t dest);
 
 /* Interactive viewer prompts for F2 (PutBlk), Ctrl-F2 (GetBlk), Alt-F2 (Fill),
    Shift-F4 (Print), Shift-F2 (Delete), Shift-F3 (Insert), Shift-F5 (Copy),

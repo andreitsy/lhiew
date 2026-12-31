@@ -31,7 +31,8 @@ create new files. The [feature comparison](../FEATURES.md) records other limits.
    table selected (`Alt-F8`), LHiew writes the byte that stands for the character in
    it: `A` is `C1` in EBCDIC. If editing began
    in the assembly view of an x86 file, Tab opens the assembler instead: type an
-   instruction in Intel syntax, and press **F4** to choose between encodings.
+   instruction in [Intel syntax](cli.md#editing), and press **F4** to choose between
+   encodings.
 6. Press **F9** to save changed bytes and keep editing. The file stays the same
    length; LHiew does not rewrite the complete file.
 7. Press **Escape** to leave editing and keep the file's original modification
@@ -106,7 +107,12 @@ These commands work outside the editor. Mark the block first: **`*`** at one end
 | **Shift-F2** | Delete the block | `lhiew delete` |
 | **Shift-F3** | Insert NUL bytes at the cursor; needs no block | `lhiew insert` |
 | **Shift-F5** | Copy the block, over the bytes at the destination or, after **Ins**, between them | `lhiew copy-block` |
-| **Shift-F6** | Move the block; the length stays the same | `lhiew move-block` |
+| **Shift-F6** | Move the block, in the same two ways | `lhiew move-block` |
+
+Moving over the bytes at the destination takes the block out of its old place, so the file
+gets shorter; after **Ins** it keeps its length, and the block goes before the byte at the
+destination. **Tab** or **Ins** in the prompt switches between the two. The destination is
+an offset in the file as it was, so a block that moves forward ends up before it.
 
 They secure the same `.backup`, write the new contents to a temporary file beside the
 original, flush it and rename it over the original. Unlike an F9 save, the change
@@ -208,7 +214,7 @@ article is now available.
 | Use relative/virtual goto or manual rebasing | F5 accepts `+`, `-` and `.address`; Ctrl-F5 rebases |
 | Insert/delete bytes, resize files, or operate on blocks | Shift-F2, Shift-F3, Shift-F5 and Shift-F6; F2, Ctrl-F2 and Alt-F2 write, read and fill blocks |
 | Assemble instructions or search instruction patterns | Tab while editing in the assembly view, x86 only; F7 twice searches for instructions |
-| Apply Crypt/XOR transforms | XOR in the F2 and Ctrl-F2 prompts; Crypt programs only as `lhiew crypt` |
+| Apply Crypt/XOR transforms | XOR in the F2 and Ctrl-F2 prompts; while editing, Ctrl-F7 writes a [Crypt program](cli.md#editing) and Alt-F3 runs it on the block |
 | Undo edits | Ctrl-U and Ctrl-R, within the limits above |
 | Repair structured headers | F8 edits some PE header fields; checksums are not updated |
 

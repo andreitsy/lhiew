@@ -14,6 +14,8 @@ typedef struct calcContext {
 
 /* Evaluate a 64-bit integer expression with C precedence, hex/dec/oct/bin/char
    literals, and live file-context variables (@b/@w/@d/@q, #b/#w/#d/#q, @o, @O).
+   The first character of a string is its highest byte. Division and comparison are
+   signed if a side is negated or a signed variable.
    Returns nonzero and stores *result on success; returns zero and writes a
    diagnostic into error (when non-NULL and error_size > 0) on failure. */
 int calc_eval(const calcContext *ctx, const char *expr, uint64_t *result,

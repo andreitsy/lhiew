@@ -21,8 +21,8 @@ the user's side. For what LHiew already does, see [README.md](README.md),
 
 ## Blocks
 
-- [ ] **Insert while reading and moving.** `Ins` sets `insert_mode`, but only copying a
-  block uses it. Reading a file into the block has to rebuild the file, as
+- [ ] **Insert while reading.** `Ins` sets `insert_mode`, but only copying and moving a
+  block use it. Reading a file into the block has to rebuild the file, as
   `block_ops_insert_zeros` does, instead of staging an overwrite.
 - [ ] **Blocks from other files.** Needs several open files, below.
 - [ ] **Transcoding.** Pass bytes through a character table on the way, with `xlat_map_out`
@@ -69,5 +69,5 @@ the user's side. For what LHiew already does, see [README.md](README.md),
 ## Suggested order
 
 1. Searches in other encodings.
-2. Replace and Crypt in the viewer, which only need prompts.
+2. Replace in the viewer, which only needs prompts.
 3. Several open files, which the navigator, file history and multi-file search wait for.

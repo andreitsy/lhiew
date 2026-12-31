@@ -97,8 +97,9 @@ to a file and **Ctrl-F2** reads one into it. **Shift-F4** saves it as a hex or a
 listing, or copies the listing if you type `*` as the path, and **Alt-M** colors it.
 
 Outside the editor, **Shift-F2** deletes the block, **Shift-F3** inserts zero bytes at the
-cursor, and **Shift-F5** and **Shift-F6** copy or move the block there. These four rebuild
-the file at once, also after making the backup, and **Ctrl-U** does not undo them.
+cursor, and **Shift-F5** and **Shift-F6** copy or move the block there, over the bytes at
+the cursor or, after **Ins**, between them. These four rebuild the file at once, also after
+making the backup, and **Ctrl-U** does not undo them.
 
 #### Search and analyze
 

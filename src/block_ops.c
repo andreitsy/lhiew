@@ -1242,7 +1242,13 @@ int block_ops_copy_range(size_t start, size_t end, size_t dest, int insert) {
     return 1;
 }
 
-int block_ops_move_range(size_t start, size_t end, size_t dest) {
+size_t block_ops_move_landing(size_t start, size_t end, size_t dest) {
+    if (dest <= start)
+        return dest;
+    return dest > end ? dest - (end - start + 1) : start;
+}
+
+int block_ops_move_range(size_t start, size_t end, size_t dest, int insert) {
     if (!global_cfg.fp || !global_cfg.filename) {
         editor_set_status_message("Open a regular file first");
         return 0;
@@ -1257,36 +1263,42 @@ int block_ops_move_range(size_t start, size_t end, size_t dest) {
         return 0;
     }
     size_t len = end - start + 1;
-    if (!byte_span(n, dest, len)) {
-        editor_set_status_message("Destination 0x%zx (%zu bytes) exceeds file size 0x%zx",
-                                  dest, len, n);
+    if (insert ? dest > n : !byte_span(n, dest, len)) {
+        editor_set_status_message("Destination 0x%zx (%zu bytes) exceeds file size 0x%zx%s",
+                                  dest, len, n, insert ? "" : " (use Insert)");
         return 0;
     }
-    if (dest == start) {
+    size_t landing = block_ops_move_landing(start, end, dest);
+    if (insert ? landing == start : dest == start) {
         if (!block_ops_can_modify())
             return 0;
         block_clear();
-        global_cfg.cur_byte = dest;
+        global_cfg.cur_byte = start;
         switch_mode();
-        editor_set_status_message("Block already at %zx", dest);
+        editor_set_status_message("Block already at %zx", start);
         return 1;
     }
+    /* What stays is the file without the block and without the bytes it covers. */
+    size_t resume = insert ? dest : dest + len;
     rebuildSegment segs[4];
     if (dest < start) {
+        size_t between = resume < start ? start - resume : 0;
         segs[0] = (rebuildSegment){REBUILD_SEG_COPY, 0, dest};
         segs[1] = (rebuildSegment){REBUILD_SEG_COPY, start, len};
-        segs[2] = (rebuildSegment){REBUILD_SEG_COPY, dest, start - dest};
+        segs[2] = (rebuildSegment){REBUILD_SEG_COPY, resume, between};
         segs[3] = (rebuildSegment){REBUILD_SEG_COPY, end + 1, n - (end + 1)};
     } else {
+        size_t between = dest > end ? dest - (end + 1) : 0;
         segs[0] = (rebuildSegment){REBUILD_SEG_COPY, 0, start};
-        segs[1] = (rebuildSegment){REBUILD_SEG_COPY, end + 1, dest - start};
+        segs[1] = (rebuildSegment){REBUILD_SEG_COPY, end + 1, between};
         segs[2] = (rebuildSegment){REBUILD_SEG_COPY, start, len};
-        segs[3] = (rebuildSegment){REBUILD_SEG_COPY, dest + len, n - (dest + len)};
+        segs[3] = (rebuildSegment){REBUILD_SEG_COPY, resume, n - resume};
     }
-    if (!rebuild_file_from_segments(segs, 4, dest, 1))
+    if (!rebuild_file_from_segments(segs, 4, landing, 1))
         return 0;
-    report_rebuild("Moved %zu byte%s to %zx (size %zu)",
-                              len, len == 1 ? "" : "s", dest, global_cfg.num_bytes);
+    report_rebuild("Moved %zu byte%s to %zx (%s, size %zu)",
+                              len, len == 1 ? "" : "s", landing,
+                              insert ? "insert" : "overwrite", global_cfg.num_bytes);
     return 1;
 }
 
@@ -1477,6 +1489,7 @@ void block_ops_open_move(void) {
         return;
     }
     open_prompt(BLOCK_OPS_PROMPT_MOVE);
+    global_cfg.block_ops_mode = global_cfg.insert_mode ? 1 : 0;
     prefill_prompt_offset(global_cfg.cur_byte);
 }
 
@@ -1754,7 +1767,7 @@ static void submit_move(void) {
         editor_set_status_message("Enter destination offset (0xHEX or dec)");
         return;
     }
-    if (!block_ops_move_range(start, end, dest))
+    if (!block_ops_move_range(start, end, dest, global_cfg.block_ops_mode != 0))
         return;
     global_cfg.block_ops_prompt = BLOCK_OPS_PROMPT_NONE;
 }
@@ -1779,7 +1792,8 @@ void block_ops_keypress(int key) {
         return;
     }
     if ((key == '\t' || key == INS_KEY) &&
-        global_cfg.block_ops_prompt == BLOCK_OPS_PROMPT_COPY) {
+        (global_cfg.block_ops_prompt == BLOCK_OPS_PROMPT_COPY ||
+         global_cfg.block_ops_prompt == BLOCK_OPS_PROMPT_MOVE)) {
         global_cfg.block_ops_mode = !global_cfg.block_ops_mode;
         global_cfg.statusmsg[0] = '\0';
         return;
@@ -1872,9 +1886,9 @@ void block_ops_draw_prompt(append_buffer *ab) {
         snprintf(help, sizeof(help), "Destination offset (0xHEX or dec) | Tab Overwrite/Insert");
     } else if (global_cfg.block_ops_prompt == BLOCK_OPS_PROMPT_MOVE) {
         size_t len = block_bounds(&start, &end) ? (end - start + 1) : 0;
-        snprintf(title, sizeof(title), "Move block 0x%zx..0x%zx (%zu bytes) to:",
-                 start, end, len);
-        snprintf(help, sizeof(help), "Destination offset (0xHEX or dec; preserves file length)");
+        snprintf(title, sizeof(title), "Move block [%s] 0x%zx..0x%zx (%zu bytes) to:",
+                 global_cfg.block_ops_mode ? "INSERT" : "OVERWRITE", start, end, len);
+        snprintf(help, sizeof(help), "Destination offset (0xHEX or dec) | Tab Overwrite/Insert");
     }
 
     editor_draw_prompt(ab, title, global_cfg.block_ops_input,
@@ -1899,8 +1913,8 @@ const char *block_ops_prompt_message(void) {
             return global_cfg.screencols < 48 ? "Tab Ovr/Ins | Enter copy | Esc cancel"
                 : "Tab Overwrite/Insert | Enter copy | Ctrl-U clear | Esc cancel";
         case BLOCK_OPS_PROMPT_MOVE:
-            return global_cfg.screencols < 40 ? "Enter move | Esc cancel"
-                : "Enter move block | Ctrl-U clear | Esc cancel";
+            return global_cfg.screencols < 48 ? "Tab Ovr/Ins | Enter move | Esc cancel"
+                : "Tab Overwrite/Insert | Enter move | Ctrl-U clear | Esc cancel";
         case BLOCK_OPS_PROMPT_PUT:
         case BLOCK_OPS_PROMPT_GET:
         case BLOCK_OPS_PROMPT_NONE:

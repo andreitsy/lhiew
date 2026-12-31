@@ -450,6 +450,54 @@ static void test_insn_comment_stripping_and_wildcard_matching(void) {
     ASSERT(!analysis_match_instruction_text("call *helper*", "call 0x401020 ; helper_fn"));
 }
 
+static void test_insn_matching_ignores_spacing_and_number_spelling(void) {
+    static const struct {
+        const char *pattern, *text;
+        int matches;
+    } cases[] = {
+        {"xor ecx,ecx", "xor ecx, ecx", 1},
+        {"XOR  ecx ,  ecx", "xor ecx, ecx", 1},
+        {"sub rsp,28", "sub rsp, 0x28", 1},
+        {"sub rsp,0028h", "sub rsp, 0x28", 1},
+        {"sub rsp,40t", "sub rsp, 0x28", 1},
+        {"sub rsp,40", "sub rsp, 0x28", 0},
+        {"sub rsp,0", "sub rsp, 0x00", 1},
+        {"sub rsp,0t", "sub rsp, 0x00", 1},
+        {"sub rsp,2", "sub rsp, 0x28", 0},
+        {"mov *,0C9", "mov eax, 0xC9", 1},
+        {"mov *,c9", "mov eax, 0xC9", 0},
+        {"mov [ rsp + 8 ],rbx", "mov [rsp+0x08], rbx", 1},
+        {"mov rsi,[14000D810]", "mov rsi, [0x000000014000D810]", 1},
+        {"call .401000", "call 0x0000000000401000", 1},
+        {"sub $28,%rsp", "sub $0x28, %rsp", 1},
+        {"add byte ptr [rax+rcx*8],al", "add byte ptr [rax+rcx*8], al", 1},
+        /* Patterns that already worked. */
+        {"mov eax, 0x*", "mov eax, 0x1234", 1},
+        {"mov eax, 0x*", "mov eax, ebx", 0},
+        {"mov eax,0x1?", "mov eax, 0x12", 1},
+        {"mov *8]", "mov eax, [rsp+0x18]", 1},
+        {"mov e{a-d}x, *", "mov ecx, 0x01", 1},
+        {"mov e{a-d}x, *", "mov esi, 0x01", 0},
+        {"mov xmm{1-9}*", "mov xmm3, xmm0", 1},
+        {"!mov *", "mov eax, ebx", 0},
+        {"!mov eax,5", "mov eax, 0x05", 0},
+        {"!mov *", "xor eax, eax", 1},
+        {"mov r8,st0", "mov r8, st0", 1},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        int matches = analysis_match_instruction_text(cases[i].pattern, cases[i].text);
+        if (!!matches != cases[i].matches)
+            fprintf(stderr, "  \"%s\" on \"%s\"\n", cases[i].pattern, cases[i].text);
+        ASSERT_EQ(!!matches, cases[i].matches);
+    }
+
+    /* Capstone writes small ARM numbers in decimal, so those stay as they are. */
+    global_cfg.architecture = ARCH_ARM;
+    ASSERT(analysis_match_instruction_text("add sp,sp,#0x10", "add sp, sp, #0x10"));
+    ASSERT(!analysis_match_instruction_text("add sp,sp,#10", "add sp, sp, #0x10"));
+    global_cfg.architecture = ARCH_X86;
+}
+
 static void test_disasm_sequence_search_matches_gaps_and_validation(void) {
     uint8_t elf[512];
     make_elf64_code_and_data(elf);
@@ -767,6 +815,7 @@ int main(void) {
     RUN_TEST(test_xrefs_raw_file);
     RUN_TEST(test_offtbl_raw_and_elf64_resolves_names_and_strings);
     RUN_TEST(test_insn_comment_stripping_and_wildcard_matching);
+    RUN_TEST(test_insn_matching_ignores_spacing_and_number_spelling);
     RUN_TEST(test_disasm_sequence_search_matches_gaps_and_validation);
     RUN_TEST(test_progress_early_abort_and_last_break_f7_f10);
     RUN_TEST(test_repeat_continues_after_the_matched_instruction);

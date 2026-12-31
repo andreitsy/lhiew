@@ -729,6 +729,16 @@ class EditingTests(CliTestCase):
         dis = self.json("disasm", elf_copy, "--syntax", "intel")["rows"]
         self.assertEqual([r["text"] for r in dis], ["mov eax, 0x3C", "mov edi, 0x07", "syscall"])
 
+        # What the disassembly shows for an address in the program assembles to the same bytes.
+        for text, code in (("mov eax, [0x0000000000400080]", "8b0502000000"),
+                           ("cmp byte ptr [0x0000000000400080], 0xFF", "803d01000000ff"),
+                           ("lea rcx,[.400080]", "488d0d01000000"),
+                           ("mov eax, fs:[0x28]", "6467a128000000")):
+            with self.subTest(text=text):
+                data = self.json("patch", elf_copy, "--offset", "0x78", "--asm", text, "--dry-run")
+                got = "".join(row["bytes"] for row in data["after"])
+                self.assertTrue(got.startswith(code), got)
+
         # PC-relative branch at ELF runtime address 0x400078 -> 0x400082 (eb 08).
         jmp_res = self.json("patch", elf_copy, "--offset", "0x78", "--asm", "jmp 0x400082")
         self.assertEqual(jmp_res["after"][0]["bytes"], "eb08")
@@ -740,7 +750,7 @@ class EditingTests(CliTestCase):
         self.assertEqual(avx["after"][0]["bytes"], "c5f5efc2")
         self.json("patch", raw, "--arch", "x86-32", "--offset", "0x10",
                   "--asm", 'mov eax, "sign"')
-        self.assertEqual(raw.read_bytes()[0x10:0x15], b"\xb8sign")
+        self.assertEqual(raw.read_bytes()[0x10:0x15], b"\xb8ngis")
         self.json("patch", raw, "--arch", "x86-16", "--offset", "0x20",
                   "--asm", "mov bx, [123+23-46h]")
         self.assertEqual(raw.read_bytes()[0x20:0x24], b"\x8b\x1e\x00\x01")
@@ -1270,8 +1280,9 @@ class CalcTests(CliTestCase):
         self.assertEqual(self.json("calc", "--expr", "0b10")["hex"], "0xb10")
         self.assertEqual(self.json("calc", "--expr", "101010i")["unsigned"], 42)
         self.assertEqual(self.json("calc", "--expr", "755o")["unsigned"], 0o755)
-        self.assertEqual(self.json("calc", "--expr", "'ABCD'")["hex"], "0x44434241")
-        self.assertEqual(self.json("calc", "--expr", '"sign"')["hex"], "0x6e676973")
+        self.assertEqual(self.json("calc", "--expr", "'ABCD'")["hex"], "0x41424344")
+        self.assertEqual(self.json("calc", "--expr", '"sign"')["hex"], "0x7369676e")
+        self.assertEqual(self.json("calc", "--expr", "-8 / 3")["signed"], -2)
         self.assertEqual(self.json("calc", "--expr", "-1 < 0")["unsigned"], 1)
         self.assertEqual(self.json("calc", "--expr", "0 && (1 / 0)")["unsigned"], 0)
         self.assertEqual(self.json("calc", "--expr", "1 || (1 / 0)")["unsigned"], 1)
@@ -1999,25 +2010,41 @@ class PeTablesAndFixupsTests(CliTestCase):
                          (True, 8, 11, True))
         self.assertEqual(path.read_bytes(), b"ABCBCDEHABC")
 
-        # 5. move-block overlapping forward and backward inverse
+        # 5. move-block --insert forward by one byte, and back
         mv_path = self.file(b"0123456789", "move.bin")
         mv_dry = self.json("move-block", mv_path, "--offset", "0x2", "--count", "3",
-                           "--dest-offset", "0x3", "--dry-run")
-        self.assertEqual(mv_dry, {"offset": "0x2", "count": 3, "dest_offset": "0x3",
+                           "--dest-offset", "0x6", "--insert", "--dry-run")
+        self.assertEqual(mv_dry, {"offset": "0x2", "count": 3, "dest_offset": "0x6",
+                                  "insert": True, "new_offset": "0x3",
                                   "old_size": 10, "new_size": 10, "saved": False})
         self.assertEqual(mv_path.read_bytes(), b"0123456789")
         self.assertFalse(Path(f"{mv_path}.backup").exists())
 
         mv_fwd = self.json("move-block", mv_path, "--offset", "0x2", "--count", "3",
-                           "--dest-offset", "0x3")
+                           "--dest-offset", "0x6", "--insert")
         self.assertEqual(mv_fwd["saved"], True)
         self.assertEqual(mv_path.read_bytes(), b"0152346789")
         self.assertEqual(Path(f"{mv_path}.backup").read_bytes(), b"0123456789")
 
         mv_back = self.json("move-block", mv_path, "--offset", "0x3", "--count", "3",
-                            "--dest-offset", "0x2")
+                            "--dest-offset", "0x2", "--insert")
         self.assertEqual(mv_back["saved"], True)
         self.assertEqual(mv_path.read_bytes(), b"0123456789")
+
+        # Without --insert, the block covers what is there and leaves its old place.
+        for dest, landing, expected in ((6, 3, b"0152349"), (3, 2, b"012346789"),
+                                        (0, 0, b"23456789"[:3] + b"56789")):
+            with self.subTest(dest=dest):
+                over = self.file(b"0123456789", f"over{dest}.bin")
+                arguments = ("move-block", over, "--offset", "0x2", "--count", "3",
+                             "--dest-offset", hex(dest))
+                preview = self.json(*arguments, "--dry-run")
+                self.assertEqual(over.read_bytes(), b"0123456789")
+                saved = self.json(*arguments)
+                self.assertEqual(over.read_bytes(), expected)
+                self.assertEqual((saved["new_offset"], saved["new_size"], saved["insert"]),
+                                 (hex(landing), len(expected), False))
+                self.assertEqual(preview, saved | {"saved": False})
 
         # Original backup on struct.bin stayed intact across all operations
         self.assertEqual(Path(f"{path}.backup").read_bytes(), orig)
@@ -2029,9 +2056,12 @@ class PeTablesAndFixupsTests(CliTestCase):
         self.assertIn("--insert",
                       self.error("copy-block", untouched, "--offset", "0x0", "--count", "4",
                                  "--dest-offset", "0x6"))
-        self.assertIn("exceeds the file size",
+        self.assertIn("--insert",
                       self.error("move-block", untouched, "--offset", "0x0", "--count", "4",
                                  "--dest-offset", "0x6"))
+        self.assertIn("Invalid offset",
+                      self.error("move-block", untouched, "--offset", "0x0", "--count", "4",
+                                 "--dest-offset", "0x9", "--insert"))
         untouched.chmod(0o444)
         self.assertIn("read-only",
                       self.error("insert", untouched, "--offset", "0", "--count", "4", "--dry-run"))
@@ -2076,14 +2106,14 @@ class PeTablesAndFixupsTests(CliTestCase):
             viewer.expect(lambda f: "Delete block" in f.lines[0], "Shift-F2 prompt")
             viewer.press(b"y\r")
             viewer.expect_mode("hex", 0, 12)
-            # Mark [0, 3] and Shift-F6 move to 0x8
-            viewer.press(b"*lll*g8\r" + SHIFT_F6)
-            viewer.expect(lambda f: "Move block" in f.lines[0], "Shift-F6 prompt")
+            # Mark [0, 3] and Shift-F6 (still inserting) move it before 0xa, to 0x6
+            viewer.press(b"*lll*ga\r" + SHIFT_F6)
+            viewer.expect(lambda f: "Move block [INSERT]" in f.lines[0], "Shift-F6 prompt")
             viewer.press(b"\r")
-            viewer.expect_mode("hex", 8, 12)
+            viewer.expect_mode("hex", 6, 12)
             viewer.quit()
         self.assertIn("41 42 43 44", printed.read_text())
-        self.assertEqual(path.read_bytes(), b"ABCDEFGHABCD")
+        self.assertEqual(path.read_bytes(), b"ABCDEFABCDGH")
         self.assertEqual(Path(f"{path}.backup").read_bytes(), orig)
 
 

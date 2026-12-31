@@ -983,6 +983,7 @@ static size_t decode_instruction(instructionDecoder *decoder, size_t offset,
     row->has_mem_target = 0;
     row->mem_is_call = 0;
     row->mem_is_jump = 0;
+    row->has_data_addr = 0;
     row->mem_target_addr = 0;
     row->mem_target_offset = SIZE_MAX;
     row->jump_key = '\0';
@@ -1075,7 +1076,7 @@ static size_t decode_instruction(instructionDecoder *decoder, size_t offset,
                 operands[op_i].mem.base == ZYDIS_REGISTER_EIP) {
                 has_addr = ZYAN_SUCCESS(ZydisCalcAbsoluteAddress(&instruction, &operands[op_i],
                                                                  row->address, &mem_addr));
-            } else if (is_ctrl_xfer && instruction.stack_width != 16 &&
+            } else if (instruction.stack_width != 16 &&
                        operands[op_i].mem.segment != ZYDIS_REGISTER_FS &&
                        operands[op_i].mem.segment != ZYDIS_REGISTER_GS &&
                        operands[op_i].mem.base == ZYDIS_REGISTER_NONE &&
@@ -1091,6 +1092,14 @@ static size_t decode_instruction(instructionDecoder *decoder, size_t offset,
                 has_addr = 1;
                 /* Of the object files, only Mach-O ones have addresses for their sections. */
                 has_place = !info || !info->is_object || info->format == BINARY_FORMAT_MACHO;
+                if (!is_ctrl_xfer) {
+                    /* Only for its name: a reference scan finds the address itself. */
+                    if (has_place && !is_placeholder(info, offset, instruction.length, 0)) {
+                        row->has_data_addr = 1;
+                        row->mem_target_addr = mem_addr;
+                    }
+                    break;
+                }
             }
             if (has_addr) {
                 size_t mem_off = SIZE_MAX;
@@ -1100,6 +1109,7 @@ static size_t decode_instruction(instructionDecoder *decoder, size_t offset,
                 if (!has_place || is_placeholder(info, offset, instruction.length, 0))
                     break;
                 row->has_mem_target = 1;
+                row->has_data_addr = !is_ctrl_xfer;
                 row->mem_target_addr = (uint64_t)mem_addr;
                 if (resolve_disasm_target((uint64_t)mem_addr, offset, &mem_off))
                     row->mem_target_offset = mem_off;
@@ -1324,9 +1334,45 @@ const char *disassembler_indirect_target_name(const disassemblerRow *row) {
                               architecture_is_object_file());
 }
 
+/* The import that a stub at this offset jumps to, or NULL if there is no such stub. A
+   linker makes one for calls that were compiled without knowing that they leave the file. */
+static const char *lookup_import_stub(size_t offset, uint64_t address) {
+    uint8_t code[16] = {0};
+    byteSource file = file_source_optional();
+    if (global_cfg.architecture != ARCH_X86 || offset >= file.size ||
+        (global_cfg.disassembler_mode != MODE_LONG_COMPAT_32 &&
+         global_cfg.disassembler_mode != MODE_LONG_COMPAT_64))
+        return NULL;
+    size_t available = file.size - offset < sizeof(code) ? file.size - offset : sizeof(code);
+    if (!source_read(&file, offset, code, available))
+        return NULL;
+    int code_64 = global_cfg.disassembler_mode == MODE_LONG_COMPAT_64;
+    size_t at = 0;
+    if (!memcmp(code, code_64 ? "\xF3\x0F\x1E\xFA" : "\xF3\x0F\x1E\xFB", 4))
+        at = 4;                         /* endbr64, endbr32 */
+    if (code[at] == 0xF2)
+        at++;                           /* bnd */
+    if (code_64 && code[at] == 0x48)
+        at++;                           /* REX.W, which changes nothing */
+    if (code[at] != 0xFF || code[at + 1] != 0x25 || at + 6 > available)
+        return NULL;
+    uint32_t operand = read_le32(code + at + 2);
+    uint64_t slot = code_64 ? address + at + 6 + (uint64_t)(int64_t)(int32_t)operand
+                            : addressing_stored_to_local(operand);
+    if (global_cfg.has_rebase)
+        slot -= (uint64_t)global_cfg.rebase_delta;
+    return executable_is_import_slot(slot) ? executable_symbol_at(slot) : NULL;
+}
+
 const char *disassembler_operand_name(const disassemblerRow *row) {
     if (!row)
         return NULL;
+    if (row->has_data_addr) {
+        size_t offset;
+        if (!resolve_disasm_target(row->mem_target_addr, row->start_byte, &offset))
+            offset = SIZE_MAX;
+        return lookup_target_name(offset, row->mem_target_addr, architecture_is_object_file());
+    }
     int memory = row->mem_is_call || row->mem_is_jump;
     if (!row->has_branch_addr && !memory)
         return NULL;
@@ -1338,8 +1384,10 @@ const char *disassembler_operand_name(const disassemblerRow *row) {
     int object = architecture_is_object_file();
     if (memory)
         return lookup_target_name(row->mem_target_offset, row->mem_target_addr, object);
-    return lookup_target_name(row->has_branch_target ? row->branch_target : SIZE_MAX,
+    name = lookup_target_name(row->has_branch_target ? row->branch_target : SIZE_MAX,
                               row->branch_target_addr, object);
+    return name || object || !row->has_branch_target
+        ? name : lookup_import_stub(row->branch_target, row->branch_target_addr);
 }
 
 void free_disassembler_buffer(void) {

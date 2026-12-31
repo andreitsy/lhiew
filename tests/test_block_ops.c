@@ -761,36 +761,46 @@ static void test_copy_range_overwrite_and_insert_overlapping(void) {
 static void test_move_range_forward_backward_and_overlapping(void) {
     /* Non-overlapping forward and backward inverse */
     open_active("0123456789AB", 12);
-    ASSERT(block_ops_move_range(0, 3, 8));
+    ASSERT(block_ops_move_range(0, 3, 10, 1));
     ASSERT_EQ(global_cfg.num_bytes, (size_t)12);
+    ASSERT_EQ(global_cfg.cur_byte, (size_t)6);
     uint8_t out[16];
     ASSERT(file_read(0, out, 12));
-    ASSERT(memcmp(out, "456789AB0123", 12) == 0);
+    ASSERT(memcmp(out, "4567890123AB", 12) == 0);
 
-    ASSERT(block_ops_move_range(8, 11, 0));
+    ASSERT(block_ops_move_range(6, 9, 0, 1));
     ASSERT_EQ(global_cfg.num_bytes, (size_t)12);
     ASSERT(file_read(0, out, 12));
     ASSERT(memcmp(out, "0123456789AB", 12) == 0);
 
-    /* Overlapping forward move: [2..4] ("234") -> dest 3 on "0123456789" */
+    /* Forward by one byte, and back: [2..4] ("234") goes before the 6 on "0123456789" */
     open_active("0123456789", 10);
-    ASSERT(block_ops_move_range(2, 4, 3));
+    ASSERT(block_ops_move_range(2, 4, 6, 1));
     ASSERT_EQ(global_cfg.num_bytes, (size_t)10);
     ASSERT(file_read(0, out, 10));
     ASSERT(memcmp(out, "0152346789", 10) == 0);
-
-    /* Overlapping backward inverse: [3..5] ("234") -> dest 2 */
-    ASSERT(block_ops_move_range(3, 5, 2));
+    ASSERT(block_ops_move_range(3, 5, 2, 1));
     ASSERT_EQ(global_cfg.num_bytes, (size_t)10);
     ASSERT(file_read(0, out, 10));
     ASSERT(memcmp(out, "0123456789", 10) == 0);
 
-    /* Self-move and invalid bounds */
-    ASSERT(block_ops_move_range(2, 4, 2));
+    /* Before itself, within itself and right behind itself is where the block already is. */
+    for (size_t dest = 2; dest <= 5; ++dest) {
+        ASSERT(block_ops_move_range(2, 4, dest, 1));
+        ASSERT_EQ(global_cfg.cur_byte, (size_t)2);
+        ASSERT(file_read(0, out, 10));
+        ASSERT(memcmp(out, "0123456789", 10) == 0);
+    }
+    ASSERT(block_ops_move_range(2, 4, 2, 0));
     ASSERT(file_read(0, out, 10));
     ASSERT(memcmp(out, "0123456789", 10) == 0);
-    ASSERT(!block_ops_move_range(2, 4, 8));
-    ASSERT(!block_ops_move_range(5, 2, 0));
+
+    /* To the end of the file, but no further */
+    ASSERT(!block_ops_move_range(2, 4, 11, 1));
+    ASSERT(!block_ops_move_range(5, 2, 0, 1));
+    ASSERT(block_ops_move_range(2, 4, 10, 1));
+    ASSERT(file_read(0, out, 10));
+    ASSERT(memcmp(out, "0156789234", 10) == 0);
 
     /* Multi-chunk (> 64 KiB) overlapping forward & backward move round-trip */
     const size_t big = 140000;
@@ -800,7 +810,7 @@ static void test_move_range_forward_backward_and_overlapping(void) {
         src[i] = (uint8_t)((i * 19 + 1) & 0xff);
     open_active(src, big);
 
-    ASSERT(block_ops_move_range(10000, 89999, 45000));
+    ASSERT(block_ops_move_range(10000, 89999, 125000, 1));
     ASSERT_EQ(global_cfg.num_bytes, big);
     uint8_t *disk = NULL;
     size_t disk_len = 0;
@@ -812,13 +822,47 @@ static void test_move_range_forward_backward_and_overlapping(void) {
     ASSERT(memcmp(disk + 125000, src + 125000, 15000) == 0);
     free(disk);
 
-    ASSERT(block_ops_move_range(45000, 124999, 10000));
+    ASSERT(block_ops_move_range(45000, 124999, 10000, 1));
     ASSERT(read_file_bytes(TMP_ACTIVE, &disk, &disk_len));
     ASSERT_EQ(disk_len, big);
     ASSERT(memcmp(disk, src, big) == 0);
     free(disk);
     free(src);
 
+    cleanup_files();
+}
+
+/* Hiew 8.71 does the same: the block covers the bytes at dest, and what is left of the
+   source goes away. */
+static void test_move_overwrites_and_leaves_out_the_source(void) {
+    static const struct {
+        size_t start, end, dest, landing;
+        const char *expected;
+    } cases[] = {
+        {2, 4, 8, 5, "01567234B"},
+        {5, 7, 1, 1, "0567489AB"},
+        {2, 5, 3, 2, "012345789AB"},    /* Overlaps. */
+        {3, 6, 2, 2, "013456789AB"},
+        {2, 4, 5, 2, "0123489AB"},      /* Right behind the block and right before it. */
+        {5, 7, 2, 2, "0156789AB"},
+        {2, 4, 9, 6, "015678234"},      /* Up to the end of the file. */
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        open_active("0123456789AB", 12);
+        ASSERT(block_ops_move_range(cases[i].start, cases[i].end, cases[i].dest, 0));
+        size_t size = strlen(cases[i].expected);
+        uint8_t out[16];
+        ASSERT_EQ(global_cfg.num_bytes, size);
+        ASSERT(file_read(0, out, size));
+        ASSERT(memcmp(out, cases[i].expected, size) == 0);
+        ASSERT_EQ(global_cfg.cur_byte, cases[i].landing);
+        ASSERT_EQ(block_ops_move_landing(cases[i].start, cases[i].end, cases[i].dest),
+                  cases[i].landing);
+    }
+    open_active("0123456789AB", 12);
+    ASSERT(!block_ops_move_range(2, 4, 10, 0));
+    ASSERT(strstr(global_cfg.statusmsg, "use Insert") != NULL);
+    ASSERT_EQ(global_cfg.num_bytes, (size_t)12);
     cleanup_files();
 }
 
@@ -837,7 +881,7 @@ static void test_structural_ops_safety_dirty_edits_backup_and_readonly(void) {
     ASSERT(!block_ops_insert_zeros(2, 4));
     ASSERT(!block_ops_copy_range(0, 2, 4, 0));
     ASSERT(!block_ops_copy_range(0, 2, 4, 1));
-    ASSERT(!block_ops_move_range(0, 2, 4));
+    ASSERT(!block_ops_move_range(0, 2, 4, 1));
     ASSERT_EQ(hex_edit_dirty_count(), (size_t)1);
     ASSERT_EQ(global_cfg.num_bytes, sizeof(orig));
 
@@ -865,7 +909,8 @@ static void test_structural_ops_safety_dirty_edits_backup_and_readonly(void) {
     ASSERT(strstr(global_cfg.statusmsg, ".backup") != NULL);
     ASSERT(!block_ops_insert_zeros(0, 2));
     ASSERT(!block_ops_copy_range(0, 1, 2, 0));
-    ASSERT(!block_ops_move_range(0, 1, 2));
+    ASSERT(!block_ops_move_range(0, 1, 2, 0));
+    ASSERT(!block_ops_move_range(0, 1, 4, 1));
     ASSERT_EQ(global_cfg.num_bytes, sizeof(orig));
     rmdir(TMP_BACKUP);
 
@@ -876,7 +921,8 @@ static void test_structural_ops_safety_dirty_edits_backup_and_readonly(void) {
     ASSERT(strstr(global_cfg.statusmsg, "read-only") != NULL);
     ASSERT(!block_ops_insert_zeros(0, 2));
     ASSERT(!block_ops_copy_range(0, 1, 2, 0));
-    ASSERT(!block_ops_move_range(0, 1, 2));
+    ASSERT(!block_ops_move_range(0, 1, 2, 0));
+    ASSERT(!block_ops_move_range(0, 1, 4, 1));
     ASSERT(access(TMP_BACKUP, F_OK) != 0);
     ASSERT_EQ(chmod(TMP_ACTIVE, 0644), 0);
 
@@ -969,21 +1015,39 @@ static void test_interactive_resize_print_prompts_and_ins_key(void) {
     ASSERT_EQ(global_cfg.block_ops_prompt, (int)BLOCK_OPS_PROMPT_NONE);
     ASSERT_EQ(global_cfg.num_bytes, (size_t)12);
 
-    /* Mark [0, 3] ("ABCD") and Shift-F6 move prompt to 0x8 */
+    /* Mark [0, 3] ("ABCD"): Shift-F6 takes the mode from Ins, and Tab switches it. */
+    int saved_insert_mode = global_cfg.insert_mode;
+    global_cfg.insert_mode = 1;
     global_cfg.cur_byte = 0;
     ASSERT(block_toggle_mark());
     global_cfg.cur_byte = 3;
     ASSERT(block_toggle_mark());
-    global_cfg.cur_byte = 8;
+    global_cfg.cur_byte = 10;
     switch_mode();
     editor_dispatch_key(SHIFT_F6);
     ASSERT_EQ(global_cfg.block_ops_prompt, (int)BLOCK_OPS_PROMPT_MOVE);
-    ASSERT_STR_EQ(global_cfg.block_ops_input, "0x8");
+    ASSERT_STR_EQ(global_cfg.block_ops_input, "0xa");
+    ASSERT_EQ(global_cfg.block_ops_mode, 1);
     block_ops_keypress('\r');
     ASSERT_EQ(global_cfg.block_ops_prompt, (int)BLOCK_OPS_PROMPT_NONE);
     ASSERT_EQ(global_cfg.num_bytes, (size_t)12);
     ASSERT(file_read(0, check, 12));
-    ASSERT(memcmp(check, "ABCDEFGHABCD", 12) == 0);
+    ASSERT(memcmp(check, "ABCDEFABCDGH", 12) == 0);
+
+    global_cfg.cur_byte = 0;
+    ASSERT(block_toggle_mark());
+    global_cfg.cur_byte = 1;
+    ASSERT(block_toggle_mark());
+    global_cfg.cur_byte = 4;
+    switch_mode();
+    editor_dispatch_key(SHIFT_F6);
+    block_ops_keypress('\t');
+    ASSERT_EQ(global_cfg.block_ops_mode, 0);
+    block_ops_keypress('\r');
+    ASSERT_EQ(global_cfg.num_bytes, (size_t)10);
+    ASSERT(file_read(0, check, 10));
+    ASSERT(memcmp(check, "CDABABCDGH", 10) == 0);
+    global_cfg.insert_mode = saved_insert_mode;
 
     cleanup_files();
 }
@@ -1076,13 +1140,21 @@ static void test_resize_moves_everything_that_refers_to_an_offset(void) {
 
     open_active("0123456789", 10);
     mark_offsets();
-    ASSERT(block_ops_move_range(8, 9, 0));      /* 8901234567 */
+    ASSERT(block_ops_move_range(8, 9, 0, 1));      /* 8901234567 */
     ASSERT_STR_EQ(names_get_comment(0), "after");
     ASSERT_STR_EQ(names_get_symbol(3), "before");
     ASSERT_STR_EQ(names_get_symbol(6), "inside");
     ASSERT_EQ(color_markers_color_at(0), 0x0Cu);
     ASSERT_EQ(color_markers_color_at(1), 0u);
     ASSERT_EQ(color_markers_color_at(9), 0x0Cu);
+
+    /* An overwriting move drops the marks of the bytes it covers. */
+    open_active("0123456789", 10);
+    mark_offsets();
+    ASSERT(block_ops_move_range(4, 5, 8, 0));   /* 01236745 */
+    ASSERT_STR_EQ(names_get_symbol(1), "before");
+    ASSERT_STR_EQ(names_get_symbol(6), "inside");
+    ASSERT(names_get_comment(6) == NULL && names_get_comment(8) == NULL);
 
     /* An overwriting copy moves nothing; an inserted one leaves marks on the original. */
     open_active("0123456789", 10);
@@ -1134,6 +1206,7 @@ int main(void) {
     RUN_TEST(test_insert_zeros_and_delete_truncate);
     RUN_TEST(test_copy_range_overwrite_and_insert_overlapping);
     RUN_TEST(test_move_range_forward_backward_and_overlapping);
+    RUN_TEST(test_move_overwrites_and_leaves_out_the_source);
     RUN_TEST(test_structural_ops_safety_dirty_edits_backup_and_readonly);
     RUN_TEST(test_interactive_resize_print_prompts_and_ins_key);
     RUN_TEST(test_exports_refuse_the_open_file);
