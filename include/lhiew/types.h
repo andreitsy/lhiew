@@ -135,6 +135,7 @@ typedef struct disassemblerRow {
                                     unless the linker has yet to fill it in. */
     int      mem_is_call;        /* Nonzero for a call through such an operand, final or not. */
     int      mem_is_jump;        /* Nonzero for a jump through such an operand, final or not. */
+    int      has_data_addr;      /* Nonzero for such an operand of any other instruction. */
     uint64_t mem_target_addr;    /* Target runtime/local address of memory operand. */
     size_t   mem_target_offset;  /* Mapped file offset of memory target, or SIZE_MAX. */
     char     jump_key;           /* One-touch jump key ('1'..'9', 'A'..'Z' excl. 'N'), or '\0'. */

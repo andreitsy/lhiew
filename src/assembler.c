@@ -24,6 +24,7 @@ typedef struct asmParser {
     ZydisMachineMode        machine_mode;
     const char             *pos;
     unsigned                depth;
+    int                     local_address;     /* Set after reading a ".401000" address. */
     int                     failed;
     char                   *error;
     size_t                  error_size;
@@ -496,7 +497,7 @@ static uint64_t parse_string_literal(asmParser *p) {
         if (count >= 8) {
             too_long = 1;
         } else {
-            val |= ((uint64_t)byte) << (count * 8u);
+            val = (val << 8) | byte;
             count++;
         }
     }
@@ -546,11 +547,19 @@ static uint64_t parse_dollar_or_symbol(asmParser *p) {
         return 0;
     }
     uint64_t addr = 0;
-    if (!resolve_symbol_addr(p, start, len, &addr)) {
-        set_error(p, "invalid operand");
-        return 0;
+    if (resolve_symbol_addr(p, start, len, &addr))
+        return addr;
+    /* Hiew marks a local address, the only kind there is here, with a dot. */
+    if (*start == '.' && len > 1) {
+        p->pos = start + 1;
+        addr = parse_number_literal(p);
+        if (!p->failed && p->pos == start + len) {
+            p->local_address = 1;
+            return addr;
+        }
     }
-    return addr;
+    set_error(p, "invalid operand");
+    return 0;
 }
 
 static uint64_t parse_const_expr(asmParser *p);
@@ -1058,6 +1067,7 @@ typedef struct parsedInstruction {
     ZydisEncoderRequest req;
     int                 branch_forced;
     int                 is_rip_rel_abs;
+    int                 try_rip_first;     /* The address may as well be relative to RIP. */
     int                 mem_index;         /* -1 if no memory operand */
     uint16_t            mem_explicit_size; /* 0 if omitted */
 } parsedInstruction;
@@ -1074,6 +1084,55 @@ static int consume_keyword(asmParser *p, const char *kw) {
         return 0;
     p->pos = save + klen;
     return 1;
+}
+
+/* Consume one of Hiew's memory sizes: a letter and a comma before the operand, as in
+   "mov b,[eax],1". An immediate never comes before a memory operand, so this cannot be
+   one. Returns the size in bytes, or zero. */
+static uint16_t consume_size_letter(asmParser *p) {
+    static const struct {
+        char     letter;
+        uint16_t size;
+    } sizes[] = {{'b', 1}, {'w', 2}, {'d', 4}, {'f', 6}, {'q', 8}, {'t', 10}};
+    const char *save = p->pos;
+    char letter = lower_ascii(*p->pos++);
+    skip_spaces(p);
+    if (*p->pos == ',') {
+        p->pos++;
+        skip_spaces(p);
+        const char *next = p->pos;
+        while (is_alpha_ascii((unsigned char)*next))
+            next++;
+        int segment = *next == ':' && segment_prefix_for(p->pos, (size_t)(next - p->pos));
+        for (size_t i = 0; (*p->pos == '[' || segment) && i < sizeof(sizes) / sizeof(sizes[0]); ++i)
+            if (sizes[i].letter == letter)
+                return sizes[i].size;
+    }
+    p->pos = save;
+    return 0;
+}
+
+static int find_lowest_address(const binaryRegion *region, void *context) {
+    uint64_t *lowest = context;
+    if (region->address < *lowest)
+        *lowest = region->address;
+    return 1;
+}
+
+/* Whether code that refers to this address most likely does so relative to RIP: the open
+   executable is loaded there, or no 32-bit displacement reaches it. */
+static int is_rip_relative_address(const parsedInstruction *ins, uint64_t address) {
+    if (ins->req.prefixes & (ZYDIS_ATTRIB_HAS_SEGMENT_FS | ZYDIS_ATTRIB_HAS_SEGMENT_GS))
+        return 0;
+    if (address > UINT32_MAX && address < UINT64_C(0xFFFFFFFF80000000))
+        return 1;
+    const binaryInfo *info = global_cfg.fp ? architecture_binary_info() : NULL;
+    if (!info || info->status != BINARY_DETECTED || info->is_object || !info->container_64)
+        return 0;
+    if (global_cfg.has_rebase)
+        address -= (uint64_t)global_cfg.rebase_delta;
+    uint64_t lowest = UINT64_MAX;
+    return architecture_enum_regions(find_lowest_address, &lowest) && address >= lowest;
 }
 
 static int parse_operand(asmParser *p, parsedInstruction *ins, size_t op_idx) {
@@ -1133,6 +1192,7 @@ static int parse_operand(asmParser *p, parsedInstruction *ins, size_t op_idx) {
                     skip_spaces(p);
             } else {
                 p->pos = save;
+                explicit_size = consume_size_letter(p);
             }
         }
     }
@@ -1187,19 +1247,33 @@ static int parse_operand(asmParser *p, parsedInstruction *ins, size_t op_idx) {
         }
 
         memExpr me = {ZYDIS_REGISTER_NONE, ZYDIS_REGISTER_NONE, 0, 0};
+        int code_64 = p->machine_mode == ZYDIS_MACHINE_MODE_LONG_64;
         if (consume_keyword(p, "rel")) {
             skip_spaces(p);
             uint64_t target = parse_const_expr(p);
             if (p->failed)
                 return 0;
-            me.base = (p->machine_mode == ZYDIS_MACHINE_MODE_LONG_64)
-                ? ZYDIS_REGISTER_RIP : ZYDIS_REGISTER_EIP;
+            me.base = code_64 ? ZYDIS_REGISTER_RIP : ZYDIS_REGISTER_EIP;
             me.disp = (int64_t)target;
             ins->is_rip_rel_abs = 1;
         } else {
+            int absolute = consume_keyword(p, "abs");
+            p->local_address = 0;
             me = parse_mem_expr(p);
             if (p->failed)
                 return 0;
+            if (absolute && !mem_is_const(&me)) {
+                set_error(p, "invalid operand");
+                return 0;
+            }
+            if (code_64 && !absolute && mem_is_const(&me)) {
+                if (p->local_address) {
+                    me.base = ZYDIS_REGISTER_RIP;
+                    ins->is_rip_rel_abs = 1;
+                } else {
+                    ins->try_rip_first = is_rip_relative_address(ins, (uint64_t)me.disp);
+                }
+            }
             if (!normalize_mem_expr(p, &ins->req, &me))
                 return 0;
         }
@@ -1402,52 +1476,51 @@ static uint16_t operand_width_bits(const ZydisEncoderRequest *req) {
     return 0;
 }
 
+static int run_encoder(ZydisEncoderRequest *req, int use_absolute, uint64_t runtime_address,
+                       uint8_t *out, size_t *out_len) {
+    ZyanUSize len = ASSEMBLER_MAX_BYTES;
+    ZyanStatus status = use_absolute
+        ? ZydisEncoderEncodeInstructionAbsolute(req, out, &len, runtime_address)
+        : ZydisEncoderEncodeInstruction(req, out, &len);
+    if (!ZYAN_SUCCESS(status))
+        return 0;
+    *out_len = (size_t)len;
+    return 1;
+}
+
 static int encode_once(const ZydisEncoderRequest *req, int use_absolute,
                        uint64_t runtime_address, uint8_t *out, size_t *out_len) {
     ZydisEncoderRequest copy = *req;
-    ZyanUSize len = ASSEMBLER_MAX_BYTES;
-    ZyanStatus status = use_absolute
-        ? ZydisEncoderEncodeInstructionAbsolute(&copy, out, &len, runtime_address)
-        : ZydisEncoderEncodeInstruction(&copy, out, &len);
-    if (ZYAN_SUCCESS(status)) {
-        *out_len = (size_t)len;
+    if (run_encoder(&copy, use_absolute, runtime_address, out, out_len))
         return 1;
-    }
 
     /* Retry 1: sign-extend unsigned immediate that matches an explicit 8/16/32-bit operand. */
-    if (!use_absolute) {
-        uint16_t width = operand_width_bits(req);
-        if (width == 8 || width == 16 || width == 32) {
-            int adjusted = 0;
-            copy = *req;
-            for (ZyanU8 i = 0; i < copy.operand_count; ++i) {
-                if (copy.operands[i].type != ZYDIS_OPERAND_TYPE_IMMEDIATE)
-                    continue;
-                uint64_t u = copy.operands[i].imm.u;
-                if (width == 8 && u >= 0x80u && u <= 0xFFu) {
-                    copy.operands[i].imm.s = (int64_t)(int8_t)(uint8_t)u;
-                    adjusted = 1;
-                } else if (width == 16 && u >= 0x8000u && u <= 0xFFFFu) {
-                    copy.operands[i].imm.s = (int64_t)(int16_t)(uint16_t)u;
-                    adjusted = 1;
-                } else if (width == 32 && u >= 0x80000000u && u <= 0xFFFFFFFFu) {
-                    copy.operands[i].imm.s = (int64_t)(int32_t)(uint32_t)u;
-                    adjusted = 1;
-                }
-            }
-            if (adjusted) {
-                len = ASSEMBLER_MAX_BYTES;
-                if (ZYAN_SUCCESS(ZydisEncoderEncodeInstruction(&copy, out, &len))) {
-                    *out_len = (size_t)len;
-                    return 1;
-                }
+    uint16_t width = operand_width_bits(req);
+    if (width == 8 || width == 16 || width == 32) {
+        int adjusted = 0;
+        copy = *req;
+        for (ZyanU8 i = 0; i < copy.operand_count; ++i) {
+            if (copy.operands[i].type != ZYDIS_OPERAND_TYPE_IMMEDIATE)
+                continue;
+            uint64_t u = copy.operands[i].imm.u;
+            if (width == 8 && u >= 0x80u && u <= 0xFFu) {
+                copy.operands[i].imm.s = (int64_t)(int8_t)(uint8_t)u;
+                adjusted = 1;
+            } else if (width == 16 && u >= 0x8000u && u <= 0xFFFFu) {
+                copy.operands[i].imm.s = (int64_t)(int16_t)(uint16_t)u;
+                adjusted = 1;
+            } else if (width == 32 && u >= 0x80000000u && u <= 0xFFFFFFFFu) {
+                copy.operands[i].imm.s = (int64_t)(int32_t)(uint32_t)u;
+                adjusted = 1;
             }
         }
+        if (adjusted && run_encoder(&copy, use_absolute, runtime_address, out, out_len))
+            return 1;
     }
 
     /* Retry 2: 3- or 4-operand VEX instructions whose last register uses IS4 encoding
        (e.g., vblendvps, vblendvpd, vpblendvb). */
-    if (!use_absolute && req->operand_count >= 3) {
+    if (req->operand_count >= 3) {
         ZyanU8 last = (ZyanU8)(req->operand_count - 1);
         if (req->operands[last].type == ZYDIS_OPERAND_TYPE_REGISTER &&
             !req->operands[last].reg.is4) {
@@ -1455,11 +1528,8 @@ static int encode_once(const ZydisEncoderRequest *req, int use_absolute,
             if (rc == ZYDIS_REGCLASS_XMM || rc == ZYDIS_REGCLASS_YMM) {
                 copy = *req;
                 copy.operands[last].reg.is4 = ZYAN_TRUE;
-                len = ASSEMBLER_MAX_BYTES;
-                if (ZYAN_SUCCESS(ZydisEncoderEncodeInstruction(&copy, out, &len))) {
-                    *out_len = (size_t)len;
+                if (run_encoder(&copy, use_absolute, runtime_address, out, out_len))
                     return 1;
-                }
             }
         }
     }
@@ -1481,18 +1551,12 @@ static int encode_once(const ZydisEncoderRequest *req, int use_absolute,
                 }
             }
         }
-        if (adjusted) {
-            len = ASSEMBLER_MAX_BYTES;
-            if (ZYAN_SUCCESS(ZydisEncoderEncodeInstruction(&copy, out, &len))) {
-                *out_len = (size_t)len;
-                return 1;
-            }
-        }
+        if (adjusted && run_encoder(&copy, use_absolute, runtime_address, out, out_len))
+            return 1;
     }
 
     /* Retry 4: EVEX vector instructions require implicit k0 mask operand at index 1 in Zydis. */
-    if (!use_absolute &&
-        (req->allowed_encodings == ZYDIS_ENCODABLE_ENCODING_DEFAULT ||
+    if ((req->allowed_encodings == ZYDIS_ENCODABLE_ENCODING_DEFAULT ||
          (req->allowed_encodings & ZYDIS_ENCODABLE_ENCODING_EVEX)) &&
         req->operand_count >= 2 && req->operand_count < ZYDIS_ENCODER_MAX_OPERANDS) {
         int has_vector = 0;
@@ -1517,11 +1581,8 @@ static int encode_once(const ZydisEncoderRequest *req, int use_absolute,
             copy.operands[1].type = ZYDIS_OPERAND_TYPE_REGISTER;
             copy.operands[1].reg.value = ZYDIS_REGISTER_K0;
             copy.operand_count++;
-            len = ASSEMBLER_MAX_BYTES;
-            if (ZYAN_SUCCESS(ZydisEncoderEncodeInstruction(&copy, out, &len))) {
-                *out_len = (size_t)len;
+            if (run_encoder(&copy, use_absolute, runtime_address, out, out_len))
                 return 1;
-            }
         }
     }
 
@@ -1773,6 +1834,67 @@ static void collect_nop_variants(disassemblerMode mode, assemblerResult *out) {
 
 /* --- Public encoding API --- */
 
+/* Add every encoding of a parsed instruction. On failure, *why says what is wrong. */
+static int encode_forms(const assemblerContext *active, parsedInstruction *ins,
+                        assemblerResult *out, const char **why) {
+    int is_rel_imm = is_relative_branch_mnemonic(ins->req.mnemonic) &&
+                     ins->req.operand_count == 1 &&
+                     ins->req.operands[0].type == ZYDIS_OPERAND_TYPE_IMMEDIATE;
+    int use_absolute = is_rel_imm || ins->is_rip_rel_abs;
+
+    *why = "invalid operand";
+    if (!resolve_memory_size(ins, use_absolute, active->runtime_address, why))
+        return 0;
+
+    uint8_t buf[ASSEMBLER_MAX_BYTES];
+    size_t len = 0;
+
+    if (is_rel_imm && !ins->branch_forced) {
+        /* Try all valid branch widths (short 8-bit, near 16-bit, near 32-bit). */
+        static const struct {
+            ZydisBranchType  type;
+            ZydisBranchWidth width;
+        } branch_forms[] = {
+            { ZYDIS_BRANCH_TYPE_SHORT, ZYDIS_BRANCH_WIDTH_8  },
+            { ZYDIS_BRANCH_TYPE_NEAR,  ZYDIS_BRANCH_WIDTH_16 },
+            { ZYDIS_BRANCH_TYPE_NEAR,  ZYDIS_BRANCH_WIDTH_32 },
+            { ZYDIS_BRANCH_TYPE_NONE,  ZYDIS_BRANCH_WIDTH_NONE },
+        };
+        int code_16 = to_zydis_stack_width(active->mode) == ZYDIS_STACK_WIDTH_16;
+        for (size_t i = 0; i < sizeof(branch_forms) / sizeof(branch_forms[0]); ++i) {
+            /* Elsewhere this form clears the upper half of the instruction pointer. */
+            if (branch_forms[i].width == ZYDIS_BRANCH_WIDTH_16 && !code_16)
+                continue;
+            ZydisEncoderRequest cand = ins->req;
+            cand.branch_type = branch_forms[i].type;
+            cand.branch_width = branch_forms[i].width;
+            if (encode_once(&cand, 1, active->runtime_address, buf, &len))
+                add_variant_unique(out, buf, len);
+        }
+    } else {
+        /* Try default encoding plus explicit LEGACY / VEX / EVEX families. */
+        static const ZydisEncodableEncoding families[] = {
+            ZYDIS_ENCODABLE_ENCODING_DEFAULT,
+            ZYDIS_ENCODABLE_ENCODING_LEGACY,
+            ZYDIS_ENCODABLE_ENCODING_VEX,
+            ZYDIS_ENCODABLE_ENCODING_EVEX,
+        };
+        for (size_t i = 0; i < sizeof(families) / sizeof(families[0]); ++i) {
+            ZydisEncoderRequest cand = ins->req;
+            cand.allowed_encodings = families[i];
+            if (encode_once(&cand, use_absolute, active->runtime_address, buf, &len)) {
+                add_variant_unique(out, buf, len);
+                if (i == 0) {
+                    add_direction_variant(&ins->req, active->mode, buf, len, out);
+                    add_xchg_variant(&ins->req, active->runtime_address, len, out);
+                }
+            }
+        }
+    }
+
+    return out->count > 0;
+}
+
 int assembler_encode_variants(const assemblerContext *ctx, const char *text,
                               assemblerResult *out, char *error, size_t error_size) {
     if (error && error_size)
@@ -1818,69 +1940,23 @@ int assembler_encode_variants(const assemblerContext *ctx, const char *text,
         }
     }
 
-    int is_rel_imm = is_relative_branch_mnemonic(ins.req.mnemonic) &&
-                     ins.req.operand_count == 1 &&
-                     ins.req.operands[0].type == ZYDIS_OPERAND_TYPE_IMMEDIATE;
-    int use_absolute = is_rel_imm || ins.is_rip_rel_abs;
-
-    const char *size_err = NULL;
-    if (!resolve_memory_size(&ins, use_absolute, active->runtime_address, &size_err)) {
+    const char *why = NULL;
+    int encoded = 0;
+    if (ins.try_rip_first) {
+        parsedInstruction relative = ins;
+        relative.req.operands[ins.mem_index].mem.base = ZYDIS_REGISTER_RIP;
+        relative.is_rip_rel_abs = 1;
+        encoded = encode_forms(active, &relative, out, &why);
+    }
+    if (!encoded && !encode_forms(active, &ins, out, &why)) {
         if (error && error_size)
-            snprintf(error, error_size, "%s", size_err ? size_err : "invalid operand");
+            snprintf(error, error_size, "%s", why);
         return 0;
     }
-
-    uint8_t buf[ASSEMBLER_MAX_BYTES];
-    size_t len = 0;
-
-    if (is_rel_imm && !ins.branch_forced) {
-        /* Try all valid branch widths (short 8-bit, near 16-bit, near 32-bit). */
-        static const struct {
-            ZydisBranchType  type;
-            ZydisBranchWidth width;
-        } branch_forms[] = {
-            { ZYDIS_BRANCH_TYPE_SHORT, ZYDIS_BRANCH_WIDTH_8  },
-            { ZYDIS_BRANCH_TYPE_NEAR,  ZYDIS_BRANCH_WIDTH_16 },
-            { ZYDIS_BRANCH_TYPE_NEAR,  ZYDIS_BRANCH_WIDTH_32 },
-            { ZYDIS_BRANCH_TYPE_NONE,  ZYDIS_BRANCH_WIDTH_NONE },
-        };
-        int code_16 = to_zydis_stack_width(active->mode) == ZYDIS_STACK_WIDTH_16;
-        for (size_t i = 0; i < sizeof(branch_forms) / sizeof(branch_forms[0]); ++i) {
-            /* Elsewhere this form clears the upper half of the instruction pointer. */
-            if (branch_forms[i].width == ZYDIS_BRANCH_WIDTH_16 && !code_16)
-                continue;
-            ZydisEncoderRequest cand = ins.req;
-            cand.branch_type = branch_forms[i].type;
-            cand.branch_width = branch_forms[i].width;
-            if (encode_once(&cand, 1, active->runtime_address, buf, &len))
-                add_variant_unique(out, buf, len);
-        }
-    } else {
-        /* Try default encoding plus explicit LEGACY / VEX / EVEX families. */
-        static const ZydisEncodableEncoding families[] = {
-            ZYDIS_ENCODABLE_ENCODING_DEFAULT,
-            ZYDIS_ENCODABLE_ENCODING_LEGACY,
-            ZYDIS_ENCODABLE_ENCODING_VEX,
-            ZYDIS_ENCODABLE_ENCODING_EVEX,
-        };
-        for (size_t i = 0; i < sizeof(families) / sizeof(families[0]); ++i) {
-            ZydisEncoderRequest cand = ins.req;
-            cand.allowed_encodings = families[i];
-            if (encode_once(&cand, use_absolute, active->runtime_address, buf, &len)) {
-                add_variant_unique(out, buf, len);
-                if (i == 0) {
-                    add_direction_variant(&ins.req, active->mode, buf, len, out);
-                    add_xchg_variant(&ins.req, active->runtime_address, len, out);
-                }
-            }
-        }
-    }
-
-    if (!out->count) {
-        if (error && error_size)
-            snprintf(error, error_size, "invalid operand");
-        return 0;
-    }
+    /* Interrupt 3 has an encoding of its own, which debuggers and compilers use. */
+    if (ins.req.mnemonic == ZYDIS_MNEMONIC_INT && !ins.req.prefixes &&
+        ins.req.operands[0].type == ZYDIS_OPERAND_TYPE_IMMEDIATE && ins.req.operands[0].imm.u == 3)
+        add_variant_unique(out, &(const uint8_t){0xCC}, 1);
 
     sort_variants(out);
     return 1;
@@ -2094,7 +2170,7 @@ void assembler_draw_prompt(append_buffer *ab) {
                 append_to_buffer(ab, &ch, 1);
             }
         } else if (!length && y == 2) {
-            append_line(ab, "Intel syntax; hex default, Nt dec, \"str\", $1..$8, jmps/jmpf/callf");
+            append_line(ab, "Intel syntax; hex default, Nt dec, \"str\", .addr, $1..$8, jmps/jmpf/callf");
         } else if (length && !valid && y == 2) {
             char line[ASSEMBLER_ERROR_MAX + 16];
             snprintf(line, sizeof(line), "Error: %s", err);

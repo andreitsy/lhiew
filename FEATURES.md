@@ -18,7 +18,7 @@ Last audited on 2026-12-28.
 
 Marking, coloring, writing, reading, filling, copying, moving and deleting blocks work as in Hiew. These do not:
 
-- **Insert mode** — `Ins` makes copy, move and read insert the block. In LHiew it affects `Shift-F5` only; `Ctrl-F2` always overwrites and stops at the end of the file.
+- **Insert mode** — `Ins` makes copy, move and read insert the block. In LHiew it affects `Shift-F5` and `Shift-F6`; `Ctrl-F2` always overwrites and stops at the end of the file, and so does an overwriting copy or move.
 - **Blocks from other files** — with nothing marked, Hiew uses the last file in its history that has a marked block. LHiew's `Ctrl-F2` asks for a path, offset and length.
 - **Transcoding** *(6.03)* — the write-block dialog has a `Table` (As Is, Windows-1251, Koi-8) that converts the encoding on the way.
 
@@ -32,6 +32,12 @@ Marking, coloring, writing, reading, filling, copying, moving and deleting block
 
 - **Sorting** — Hiew sorts imports by name, ordinal or library, exports by name, ordinal or offset, and resources by type, offset or size. LHiew keeps the order of the file.
 - **Import table rebuilding** — LHiew edits existing names and ordinals at their current byte width; it never adds or removes entries, and regenerates no checksums or signatures.
+
+## Crypt, assembler and calculator
+
+- **Crypt programs** — Hiew also runs programs without `loop`, and reads negative, binary (`101i`), octal (`17o`) and character (`"A"`) operands. LHiew refuses them with a message. Files that LHiew saves load in Hiew, without the comments.
+- **Numbers in branches** — `jmp 1000` goes to file offset 0x1000 in Hiew. In LHiew it goes to runtime address 0x1000, like the operands on screen; `.1000` means that in both.
+- **Signs in the calculator** — Hiew divides and compares everything as signed. LHiew does so if either side is negated or a signed variable, so `ffffffffffffffff/2` is a large number and not zero.
 
 ## Files, sessions and environment
 
@@ -52,7 +58,7 @@ Marking, coloring, writing, reading, filling, copying, moving and deleting block
 The three [workflow scenarios](https://lock.cmpxchg8b.com/hiew.html) show what is left:
 
 - **Exploring an unknown format** works, including names and comments on the fields and the block export.
-- **Patching an executable** works, including the assembler, comments, import/export/symbol names on call and jump operands, and one-touch jump labels on indirect calls and jumps through mapped pointers.
+- **Patching an executable** works, including the assembler, comments, import/export/symbol names on call, jump and fixed data operands, and one-touch jump labels on indirect calls and jumps through mapped pointers.
 - **Repairing a damaged file** has the pieces it needs: a macro can run `Shift-F2` to delete bytes.
 
 Searches in other encodings therefore come next.

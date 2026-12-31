@@ -96,7 +96,7 @@ static const cliOption option_table[OPT_LIMIT] = {
     [OPT_DEST_OFFSET] = {"--dest-offset", "OFFSET", "Destination offset (0x..., 0, or append for extract)"},
     [OPT_EXTRACT_OFFSET] = {"--extract-offset", "OFFSET", "Resource file offset to extract to --output"},
     [OPT_MODE] = {"--mode", "MODE", "Formatted export mode for print-block: hex (default) or disasm"},
-    [OPT_INSERT] = {"--insert", NULL, "Insert copied bytes instead of overwriting in copy-block"},
+    [OPT_INSERT] = {"--insert", NULL, "Insert the block instead of overwriting in copy-block and move-block"},
     [OPT_NOP] = {"--nop", NULL, "Fill with NOPs; without --count, the instruction at --offset"},
     [OPT_RANDOM] = {"--random", NULL, "Fill with random bytes"},
     [OPT_MIN_LEN] = {"--min-len", "N", "Minimum string length (default 4, minimum 4)"},
@@ -1167,33 +1167,37 @@ static int run_move_block(const cliOptions *options) {
     size_t offset = global_cfg.cur_byte;
     size_t count = options->count;
     size_t old_size = global_cfg.num_bytes;
+    int insert = options->values[OPT_INSERT] != NULL;
     if (!byte_span(old_size, offset, count))
         return report("the move-block source range at 0x%zx (%zu bytes) exceeds the file size 0x%zx",
                       offset, count, old_size);
     size_t dest = 0;
     if (!parse_file_offset_arg(options->values[OPT_DEST_OFFSET], &dest))
         return CLI_ERROR;
-    if (!byte_span(old_size, dest, count))
-        return report("destination range at 0x%zx (%zu bytes) exceeds the file size 0x%zx",
-                      dest, count, old_size);
+    if (insert ? dest > old_size : !byte_span(old_size, dest, count))
+        return report("destination range at 0x%zx (%zu bytes) exceeds the file size 0x%zx%s",
+                      dest, count, old_size, insert ? "" : " (use --insert)");
     size_t end = offset + count - 1;
+    size_t landing = block_ops_move_landing(offset, end, dest);
+    /* An overwriting move leaves out the source, except where the block now covers it. */
+    size_t apart = dest > offset ? dest - offset : offset - dest;
+    size_t new_size = insert ? old_size : old_size - (apart < count ? apart : count);
     int dry_run = options->values[OPT_DRY_RUN] != NULL;
     if (dry_run) {
         if (!block_ops_can_modify())
             return report_status();
-    } else if (!block_ops_move_range(offset, end, dest)) {
+    } else if (!block_ops_move_range(offset, end, dest, insert)) {
         return report_status();
     }
     if (json) {
-        put("{\"offset\":\"0x%zx\",\"count\":%zu,\"dest_offset\":\"0x%zx\","
-            "\"old_size\":%zu,\"new_size\":%zu,\"saved\":%s}\n",
-            offset, count, dest, old_size, old_size, dry_run ? "false" : "true");
-    } else if (dry_run) {
-        put("Dry run: would move %zu byte%s from 0x%zx to 0x%zx (size %zu)\n",
-            count, count == 1 ? "" : "s", offset, dest, old_size);
+        put("{\"offset\":\"0x%zx\",\"count\":%zu,\"dest_offset\":\"0x%zx\",\"insert\":%s,"
+            "\"new_offset\":\"0x%zx\",\"old_size\":%zu,\"new_size\":%zu,\"saved\":%s}\n",
+            offset, count, dest, insert ? "true" : "false", landing,
+            old_size, new_size, dry_run ? "false" : "true");
     } else {
-        put("Moved %zu byte%s from 0x%zx to 0x%zx (size %zu)\n",
-            count, count == 1 ? "" : "s", offset, dest, old_size);
+        put("%s %zu byte%s from 0x%zx to 0x%zx (%s, size %zu -> %zu)\n",
+            dry_run ? "Dry run: would move" : "Moved", count, count == 1 ? "" : "s",
+            offset, landing, insert ? "insert" : "overwrite", old_size, new_size);
     }
     return CLI_OK;
 }
@@ -1832,8 +1836,8 @@ static const cliCommand commands[] = {
      EDITING | BIT(OPT_COUNT) | BIT(OPT_DEST_OFFSET) | BIT(OPT_INSERT), 0,
      "Copy a byte range within FILE (overwrite or --insert, with FILE.backup)"},
     {"move-block", run_move_block, HEX_MODE,
-     EDITING | BIT(OPT_COUNT) | BIT(OPT_DEST_OFFSET), 0,
-     "Move a byte range within FILE preserving file size (with FILE.backup)"},
+     EDITING | BIT(OPT_COUNT) | BIT(OPT_DEST_OFFSET) | BIT(OPT_INSERT), 0,
+     "Move a byte range within FILE (overwrite or --insert, with FILE.backup)"},
     {"fill", run_fill, HEX_MODE,
      EDITING | DECODING | BIT(OPT_COUNT) | BIT(OPT_HEX) | BIT(OPT_TEXT) | BIT(OPT_NOP) |
      BIT(OPT_RANDOM), 0,

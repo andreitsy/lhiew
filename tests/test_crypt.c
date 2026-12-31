@@ -248,6 +248,40 @@ static void test_rol_ror_width_enforcement(void) {
     ASSERT_EQ((uint8_t)0x12, buf[1]);
 }
 
+/* Every expected byte here is what Hiew 8.71 writes for the same program and input. */
+static void test_registers_keep_what_a_write_leaves_alone(void) {
+    static const struct {
+        unsigned width;
+        const char *source;
+        uint8_t expected[16];
+    } cases[] = {
+        /* AH carries over from byte to byte. */
+        {1, "add al,ah\nmov ah,al\nloop 1\n",
+         {0x20, 0x41, 0x63, 0x86, 0xaa, 0xcf, 0xf5, 0x1c,
+          0x44, 0x6d, 0x97, 0xc2, 0xee, 0x1b, 0x49, 0x78}},
+        /* So does the part of RAX above a dword. */
+        {4, "rol rax,20\nadd rax,11\nmov rbx,rax\nrol rax,20\nxor rax,rbx\nloop 1\n",
+         {0x31, 0x21, 0x22, 0x23, 0x66, 0x04, 0x04, 0x04,
+          0x5f, 0x2d, 0x2e, 0x2f, 0x5c, 0x00, 0x00, 0x00}},
+        /* A 32-bit write does not clear the upper half. */
+        {1, "mov rbx,5\nrol rbx,20\nadd rbx,1\nmov ebx,1\nror rbx,20\nxor al,bl\nloop 1\n",
+         {0x25, 0x24, 0x27, 0x26, 0x21, 0x20, 0x23, 0x22,
+          0x2d, 0x2c, 0x2f, 0x2e, 0x29, 0x28, 0x2b, 0x2a}},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        cryptProgram program;
+        char err[128] = {0};
+        uint8_t data[16];
+        for (size_t k = 0; k < sizeof(data); ++k)
+            data[k] = (uint8_t)(0x20 + k);
+        ASSERT(crypt_compile(cases[i].source, strlen(cases[i].source), &program,
+                             err, sizeof(err)));
+        ASSERT(crypt_apply_buffer(&program, data, sizeof(data), cases[i].width,
+                                  err, sizeof(err)));
+        ASSERT(!memcmp(data, cases[i].expected, sizeof(data)));
+    }
+}
+
 static void test_round_trip_encrypt_decrypt(void) {
     /* Encrypt: rolling XOR + ROL 3 + ADD 0x1337 (dword width) */
     const char *enc_src =
@@ -577,7 +611,9 @@ static void test_viewer_save_load_cry_and_multichunk_undo(void) {
     /* Open Crypt editor, enter 2-line program: xor al, 5a / loop 1 */
     editor_dispatch_key(CTRL_F7);
     ASSERT(crypt_viewer_is_open());
-    dispatch_text("xor al, 5a");
+    dispatch_text("; key");
+    editor_dispatch_key('\r');
+    dispatch_text("1. xor al, 5a ; flip");
     editor_dispatch_key('\r');
     dispatch_text("loop 1");
 
@@ -592,6 +628,15 @@ static void test_viewer_save_load_cry_and_multichunk_undo(void) {
     dispatch_text(cry_path);
     editor_dispatch_key('\r');
     ASSERT(strstr(global_cfg.statusmsg, "Saved Crypt program") != NULL);
+
+    /* Hiew loads only this header, CRLF, and lines without numbers or leading comments. */
+    static const char expected[] = "[HiewCrypt 7.40]\r\nxor al, 5a\r\nloop 1\r\n";
+    char saved[128] = {0};
+    FILE *cry = fopen(cry_path, "rb");
+    ASSERT(cry != NULL);
+    ASSERT_EQ(fread(saved, 1, sizeof(saved) - 1, cry), sizeof(expected) - 1);
+    fclose(cry);
+    ASSERT_STR_EQ(saved, expected);
 
     cryptProgram disk_prog;
     char err[128] = {0};
@@ -654,6 +699,7 @@ int main(void) {
     RUN_TEST(test_mul_and_div_with_rdx_remainder);
     RUN_TEST(test_div_by_zero_detected);
     RUN_TEST(test_rol_ror_width_enforcement);
+    RUN_TEST(test_registers_keep_what_a_write_leaves_alone);
     RUN_TEST(test_round_trip_encrypt_decrypt);
     RUN_TEST(test_invalid_syntax_rejected);
     RUN_TEST(test_load_file);

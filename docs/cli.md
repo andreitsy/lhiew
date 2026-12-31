@@ -71,7 +71,7 @@ same edits.
 | Insert NUL bytes: `Shift-F3` | `insert --offset --count` |
 | Delete block & truncate: `Shift-F2` | `delete --offset --count` |
 | In-file block copy (`Ins` insert/overwrite): `Shift-F5` | `copy-block --offset --count --dest-offset [--insert]` |
-| In-file block move: `Shift-F6` | `move-block --offset --count --dest-offset` |
+| In-file block move (`Ins` insert/overwrite): `Shift-F6` | `move-block --offset --count --dest-offset [--insert]` |
 | Transform bytes with Crypt VM or XOR | `crypt --program`, `crypt --script`, `crypt --xor` |
 | Try an edit, then discard it: `d` | `--dry-run` |
 | Calculator: `Alt-=`, `=` | `calc --expr` |
@@ -98,6 +98,16 @@ JSON field `next_offset`, or a note on stderr with text output, says where the
 next one starts; `null` means that nothing is left. Listing from there repeats
 and skips nothing. `search` stops reading at the last match it was asked for, so
 there may be no further match from `next_offset` on.
+
+### Patterns of instructions
+
+`disasm-search` compares `--pattern` with the instructions as `disasm` prints them in the
+same `--syntax`, one instruction per part between slashes: `push * / sub rsp,28`. Case and
+the spaces beside punctuation do not matter. On x86, neither does the spelling of a number:
+`28`, `0x28`, `028h` and `40t` are the same, and so are `[.14000D810]` and
+`[0x000000014000D810]`. A number that starts with a letter needs a `0`, as in `mov *,0c9`.
+`*` stands for any text, `?` for one character, `{abc}` for one of a set, and `!` in front
+finds the instructions that do not match.
 
 ### Rows of the text view
 
@@ -127,7 +137,7 @@ does not make an empty row.
 | Command | Fields |
 |---|---|
 | `info` | `size`, `detected`, `architecture`, `selection`, `entry` or `null`; plus `slices` array (and selected `slice`) for universal Mach-O |
-| `text`, `hex`, `disasm`, `search` | `rows`, each with `offset`, `bytes`, `text` and, for `disasm`, `address` (plus `target_name` when a call/jump target has a resolved import, export or symbol name, and `target_address`, `target_offset` and `pointer_name` for a branch through a pointer into the file); `next_offset` |
+| `text`, `hex`, `disasm`, `search` | `rows`, each with `offset`, `bytes`, `text` and, for `disasm`, `address` (plus `target_name` when the target of a call or jump, or a data operand at a fixed address, has a resolved import, export or symbol name, and `target_address`, `target_offset` and `pointer_name` for a branch through a pointer into the file); `next_offset` |
 | `strings` | `rows`, each with `offset`, `length`, `byte_length`, `encoding` (`ascii` or `utf16le`), `text`; `next_offset` |
 | `xrefs` | `target_offset`, `target_address`, `rows` (`offset`, `address`, `kind` `CALL`/`JMP`/`PTR`, `text`), `truncated` |
 | `offtbl` | `offset`, `pointer_size`, `rows` (`offset`, `value`, `mapped`, `target_offset` or `null`, `kind`, `label`), `next_offset` |
@@ -142,7 +152,7 @@ does not make an empty row.
 | `print-block` | `offset`, `count`, `mode` (`"hex"` or `"disasm"`), `output` |
 | `insert`, `delete` | `offset`, `count`, `old_size`, `new_size`, `saved` |
 | `copy-block` | `offset`, `count`, `dest_offset`, `insert`, `old_size`, `new_size`, `saved` |
-| `move-block` | `offset`, `count`, `dest_offset`, `old_size`, `new_size`, `saved` |
+| `move-block` | `offset`, `count`, `dest_offset`, `insert`, `new_offset` (where the block ends up), `old_size`, `new_size`, `saved` |
 | `calc` | `hex`, `unsigned`, `signed`, `octal`, `binary` |
 | `devices` | `devices`, each with `name`, `path`, `major`, `minor`, `blocks`, `size`, `human_size`, `type` (`disk` or `partition`) |
 | `plugin` | `plugin`, `code`, `status`, `changed`, `saved`, `reloaded`, `offset` |
@@ -164,7 +174,8 @@ does not make an empty row.
   names that target and `pointer_name` the pointer, if they have names. They are missing
   if the pointer is null or leads out of the file, and where the file does not hold the
   final pointer: import slots, object files, NetWare modules, `fs`, `gs` and 16-bit code.
-  The name of an import slot is in `target_name`.
+  The name of an import slot is in `target_name`, also for a call to a stub that only
+  jumps through the slot.
 - `target_name` in an ELF, Mach-O or COFF object file is the symbol that the linker will put
   into the operand. It is missing if the operand refers to a place near a symbol, or if the
   relocations could not all be read. Until it is linked, such an operand is no reference for
@@ -200,9 +211,19 @@ Each `--hex`, `--text`, or `--asm` writes at the current position and moves past
 its bytes, as typing does; `--offset` moves that position. `--asm` assembles an
 Intel-syntax x86-16/32/64 or AVX instruction for the active `--arch` (or detected
 x86 mode) at the current local/runtime address (respecting `--base`), supporting
-hex-by-default literals, decimal `t` suffixes, string immediates, constant
-arithmetic, and `jmps`/`jmpf`/`callf`. All patches are checked before the first
-is written:
+hex-by-default literals, decimal `t` suffixes, constant arithmetic, and
+`jmps`/`jmpf`/`callf`. It also takes:
+
+- `b,` `w,` `d,` `q,` `t,` and `f,` before a memory operand for its size, as in
+  `mov b,[rax],5`; `byte ptr [rax]` works too.
+- `.401000` for a runtime address. The numbers in calls and jumps are runtime
+  addresses with or without the dot, as the disassembly shows them.
+- strings as numbers with the first character in the highest byte, so
+  `mov eax,"sign"` stores `ngis`. To store the text itself, use `--text`.
+
+In 64-bit code, `[0x14000D810]` becomes relative to `rip` if the address is in the
+program, starts with a dot or needs more than 32 bits. Write `[abs 0x7FFE0320]` for an
+absolute address. All patches are checked before the first is written:
 
 ```sh
 lhiew patch a.out --offset 0x10 --hex "90 90" --text ABC --offset 0x40 --hex ff
@@ -225,6 +246,16 @@ lhiew edit-import app.exe --offset 0x280 --name OtherSymbol
 lhiew crypt data.bin --offset 0x0 --count 16 --xor "de ad be ef"
 lhiew crypt data.bin --offset 0x10 --count 32 --script decode.cry --width 2 --dry-run
 ```
+
+A program runs once per unit, which arrives in and leaves from `al`, `ax`, `eax` or `rax`.
+As in Hiew, every other bit of the registers keeps its value from one unit to the next,
+including the upper part of `rax`, and writing `ebx` leaves the upper half of `rbx`
+alone. Put `mov ah,0` or the like first if a program needs a clear register. Hiew loads
+the `.cry` files that the viewer saves; those leave out comments, because Hiew
+refuses some of them.
+
+`calc` reads hexadecimal numbers unless they end in `t`. `/` and `%` are signed if either
+side is, as `-8/3` or `@d/2`, and unsigned otherwise. `"AB"` is `0x4142`.
 
 `extract` writes `--count` bytes starting at `--offset` to `--output`, at
 `--dest-offset` (default `0`, or `append`), with an optional repeating `--xor`
@@ -256,6 +287,12 @@ lhiew delete data.bin --offset 0x10 --count 32 --dry-run
 lhiew copy-block data.bin --offset 0x0 --count 16 --dest-offset 0x8 --insert
 lhiew move-block data.bin --offset 0x0 --count 16 --dest-offset 0x20
 ```
+
+`copy-block` and `move-block` write over the bytes at `--dest-offset`, or with `--insert`
+put the block before them. An overwriting `move-block` also takes the block out of its old
+place, so the file gets shorter; with `--insert` it keeps its length. `--dest-offset` is an
+offset in the file as it was: the last example puts the block at `0x10`, over the bytes
+that were at `0x20`. Neither writes over the end of the file.
 
 `fill` overwrites `--count` bytes starting at `--offset` with a repeating
 `--hex` or `--text` pattern, `--random` bytes or, with `--nop`, the NOP of the CPU

@@ -119,7 +119,8 @@ const char *analysis_offtbl_kind_name(offTblKind kind);
 size_t analysis_strip_comment(const char *text, char *out, size_t out_size);
 
 /* Match a single formatted instruction string (ignoring trailing "; comment")
-   against a single Hiew wildcard pattern (case-insensitive). */
+   against a single Hiew wildcard pattern. Case and spacing make no difference, and in x86
+   code neither does the spelling of a number: 28, 028, 28h, 0x28 and 40t are the same. */
 int analysis_match_instruction_text(const char *pattern, const char *insn_text);
 
 /* Split pattern on '/' into 1..ANALYSIS_SEQ_MAX_PARTS consecutive instruction

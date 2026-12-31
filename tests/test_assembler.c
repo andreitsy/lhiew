@@ -148,10 +148,10 @@ static void test_x86_32_encodings(void) {
     const uint8_t mov_al_10t[] = {0xb0, 0x0a};
     assert_asm_bytes(MODE_LONG_COMPAT_32, 0, "mov al, 10t", mov_al_10t, sizeof(mov_al_10t));
 
-    /* String immediate: mov eax, "sign" => b8 's' 'i' 'g' 'n' */
-    const uint8_t mov_sign[] = {0xb8, 's', 'i', 'g', 'n'};
+    /* As in Hiew, the first character is the highest byte: mov eax, "sign" stores it last. */
+    const uint8_t mov_sign[] = {0xb8, 'n', 'g', 'i', 's'};
     assert_asm_bytes(MODE_LONG_COMPAT_32, 0, "mov eax, \"sign\"", mov_sign, sizeof(mov_sign));
-    const uint8_t mov_ax_ab[] = {0x66, 0xb8, 'A', 'B'};
+    const uint8_t mov_ax_ab[] = {0x66, 0xb8, 'B', 'A'};
     assert_asm_bytes(MODE_LONG_COMPAT_32, 0, "mov ax, 'AB'", mov_ax_ab, sizeof(mov_ax_ab));
 
     /* Constant arithmetic with parentheses and decimal/hex mixing */
@@ -196,7 +196,7 @@ static void test_x86_32_encodings(void) {
 static void test_x86_64_encodings(void) {
     /* 64-bit string immediate */
     const uint8_t mov_rax_str[] = {
-        0x48, 0xb8, '1', '2', '3', '4', '5', '6', '7', '8'
+        0x48, 0xb8, '8', '7', '6', '5', '4', '3', '2', '1'
     };
     assert_asm_bytes(MODE_LONG_COMPAT_64, 0, "mov rax, \"12345678\"",
                      mov_rax_str, sizeof(mov_rax_str));
@@ -415,6 +415,69 @@ static void test_nop_and_instruction_variants(void) {
     assert_asm_bytes(MODE_LONG_COMPAT_64, 0, "xchg eax, eax", xchg_eax_eax, sizeof(xchg_eax_eax));
 }
 
+#define ASSERT_ASM(mode, address, text, ...) do { \
+        const uint8_t bytes_[] = {__VA_ARGS__}; \
+        assert_asm_bytes(mode, address, text, bytes_, sizeof(bytes_)); \
+    } while (0)
+
+/* The bytes are those of Hiew 8.71, but for the shorter jump. */
+static void test_hiew_sizes_and_local_addresses(void) {
+    ASSERT_ASM(MODE_LONG_COMPAT_64, 0, "mov b,[rax],-1", 0xc6, 0x00, 0xff);
+    ASSERT_ASM(MODE_LONG_COMPAT_64, 0, "mov B , [rax],5", 0xc6, 0x00, 0x05);
+    ASSERT_ASM(MODE_LONG_COMPAT_64, 0, "cmp w,[rax],5", 0x66, 0x83, 0x38, 0x05);
+    ASSERT_ASM(MODE_LONG_COMPAT_64, 0, "lock inc d,[rax]", 0xf0, 0xff, 0x00);
+    ASSERT_ASM(MODE_LONG_COMPAT_64, 0, "call q,[rax]", 0xff, 0x10);
+    ASSERT_ASM(MODE_LONG_COMPAT_64, 0, "movzx eax,b,[rcx]", 0x0f, 0xb6, 0x01);
+    ASSERT_ASM(MODE_LONG_COMPAT_32, 0, "fld t,[eax]", 0xdb, 0x28);
+    ASSERT_ASM(MODE_LONG_COMPAT_32, 0, "les eax,f,[ebx]", 0xc4, 0x03);
+    ASSERT_ASM(MODE_LONG_COMPAT_32, 0, "inc d,gs:[eax]", 0x65, 0xff, 0x00);
+    assert_asm_error(MODE_LONG_COMPAT_64, 0, "mov b[rax],5", "invalid operand");
+    assert_asm_error(MODE_LONG_COMPAT_64, 0, "mov b,5", "invalid operand");
+    assert_asm_error(MODE_LONG_COMPAT_64, 0, "mov z,[rax],5", "invalid operand");
+    assert_asm_error(MODE_LONG_COMPAT_64, 0, "mov eax,b,[rax]", "missing/invalid size");
+
+    ASSERT_ASM(MODE_LONG_COMPAT_32, 0x401000, "call .401000", 0xe8, 0xfb, 0xff, 0xff, 0xff);
+    ASSERT_ASM(MODE_LONG_COMPAT_32, 0x401000, "jmp .401000", 0xeb, 0xfe);
+    ASSERT_ASM(MODE_LONG_COMPAT_32, 0x401000, "jcxz .401020", 0x67, 0xe3, 0x1d);
+    ASSERT_ASM(MODE_LONG_COMPAT_32, 0x401000, "push .401000", 0x68, 0x00, 0x10, 0x40, 0x00);
+    ASSERT_ASM(MODE_LONG_COMPAT_32, 0x401000, "mov eax,[.401000]", 0xa1, 0x00, 0x10, 0x40, 0x00);
+    ASSERT_ASM(MODE_LONG_COMPAT_64, 0x140001000, "mov rax,.140001000",
+               0x48, 0xb8, 0x00, 0x10, 0x00, 0x40, 0x01, 0x00, 0x00, 0x00);
+    assert_asm_error(MODE_LONG_COMPAT_64, 0, "mov eax,.zz", "syntax error");
+    assert_asm_error(MODE_LONG_COMPAT_64, 0, "mov eax,.", "invalid operand");
+
+    ASSERT_ASM(MODE_LONG_COMPAT_32, 0, "int 3", 0xcc);
+    ASSERT_ASM(MODE_LONG_COMPAT_64, 0, "int 03", 0xcc);
+    ASSERT_ASM(MODE_LONG_COMPAT_32, 0, "int 13", 0xcd, 0x13);
+}
+
+/* 64-bit code reaches most data relative to RIP, and the disassembly shows the address. */
+static void test_addresses_in_64_bit_code(void) {
+    /* No 32-bit displacement reaches these. */
+    ASSERT_ASM(MODE_LONG_COMPAT_64, 0x140001000, "mov rsi, [0x000000014000D810]",
+               0x48, 0x8b, 0x35, 0x09, 0xc8, 0x00, 0x00);
+    ASSERT_ASM(MODE_LONG_COMPAT_64, 0x140001000, "cmp byte ptr [0x000000014000D810], 0xFF",
+               0x80, 0x3d, 0x09, 0xc8, 0x00, 0x00, 0xff);
+    ASSERT_ASM(MODE_LONG_COMPAT_64, 0x140001000, "mov eax, [0x000000014000D810]",
+               0x8b, 0x05, 0x0a, 0xc8, 0x00, 0x00);
+    /* A dot says that this is an address in the program. */
+    ASSERT_ASM(MODE_LONG_COMPAT_64, 0x1000, "lea rcx, [.2000]",
+               0x48, 0x8d, 0x0d, 0xf9, 0x0f, 0x00, 0x00);
+    /* Without a file, nothing says so about these. */
+    ASSERT_ASM(MODE_LONG_COMPAT_64, 0x1000, "lea rcx, [0x2000]",
+               0x48, 0x8d, 0x0c, 0x25, 0x00, 0x20, 0x00, 0x00);
+    ASSERT_ASM(MODE_LONG_COMPAT_64, 0x1000, "mov ecx, gs:[30]",
+               0x65, 0x8b, 0x0c, 0x25, 0x30, 0x00, 0x00, 0x00);
+    ASSERT_ASM(MODE_LONG_COMPAT_64, 0x1000, "mov ecx, [abs 0x7ffe0320]",
+               0x8b, 0x0c, 0x25, 0x20, 0x03, 0xfe, 0x7f);
+    assert_asm_error(MODE_LONG_COMPAT_64, 0x1000, "mov ecx, [abs rax]", "invalid operand");
+    /* Out of reach both ways, except for the accumulator. */
+    assert_asm_error(MODE_LONG_COMPAT_64, 0x1000, "mov ecx, [0x000000014000D810]",
+                     "invalid operand");
+    ASSERT_ASM(MODE_LONG_COMPAT_64, 0x1000, "mov eax, [0x000000014000D810]",
+               0xa1, 0x10, 0xd8, 0x00, 0x40, 0x01, 0x00, 0x00, 0x00);
+}
+
 static void test_error_messages(void) {
     /* invalid command */
     assert_asm_error(MODE_LONG_COMPAT_64, 0, "foobar", "invalid command");
@@ -537,6 +600,8 @@ int main(void) {
     RUN_TEST(test_pc_relative_branches_and_jmps);
     RUN_TEST(test_bookmarks_and_symbols);
     RUN_TEST(test_nop_and_instruction_variants);
+    RUN_TEST(test_hiew_sizes_and_local_addresses);
+    RUN_TEST(test_addresses_in_64_bit_code);
     RUN_TEST(test_error_messages);
     RUN_TEST(test_interactive_prompt_and_variant_patching);
     TEST_REPORT();

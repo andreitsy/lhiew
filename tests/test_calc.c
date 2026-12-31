@@ -114,12 +114,28 @@ static void test_number_literals(void) {
     assert_eval("'\\\"'", '"');
     assert_eval("\"\\\"\"", '"');
     assert_eval("\"'\"", '\'');
-    assert_eval("'ABCD'", 0x44434241ULL);
-    assert_eval("\"sign\"", 0x6e676973ULL);
-    assert_eval("\"\\x01\\x02\"", 0x0201ULL);
-    assert_eval("'\\x7f\\x80\\xff'", 0xff807fULL);
-    assert_eval("\"12345678\"", 0x3837363534333231ULL);
-    assert_eval("\"A\\0B\"", 0x420041ULL);
+    /* As in Hiew, the first character is the highest byte. */
+    assert_eval("'ABCD'", 0x41424344ULL);
+    assert_eval("\"AB\" + 1", 0x4143ULL);
+    assert_eval("\"sign\"", 0x7369676eULL);
+    assert_eval("\"\\x01\\x02\"", 0x0102ULL);
+    assert_eval("'\\x7f\\x80\\xff'", 0x7f80ffULL);
+    assert_eval("\"12345678\"", 0x3132333435363738ULL);
+    assert_eval("\"A\\0B\"", 0x410042ULL);
+}
+
+static void test_signed_division(void) {
+    assert_eval("-8 / 3", (uint64_t)INT64_C(-2));
+    assert_eval("-8 % 3", (uint64_t)INT64_C(-2));
+    assert_eval("8 / -3", (uint64_t)INT64_C(-2));
+    assert_eval("8 % -3", 2);
+    assert_eval("-8 % -3", (uint64_t)INT64_C(-2));
+    assert_eval("(2 - 0a) / 4", 0x3ffffffffffffffeULL);     /* No sign in sight. */
+    assert_eval("(-6 + 0) / 2", (uint64_t)INT64_C(-3));
+    /* The quotient that does not fit wraps around instead of trapping. */
+    assert_eval("8000000000000000 / -1", UINT64_C(0x8000000000000000));
+    assert_eval("8000000000000000 % -1", 0);
+    assert_eval("0ffffffffffffffff / 2", UINT64_C(0x7fffffffffffffff));
 }
 
 static void test_comparisons_and_logical(void) {
@@ -525,6 +541,7 @@ int main(void) {
     RUN_TEST(test_precedence_and_parentheses);
     RUN_TEST(test_unary_operators);
     RUN_TEST(test_number_literals);
+    RUN_TEST(test_signed_division);
     RUN_TEST(test_comparisons_and_logical);
     RUN_TEST(test_division_and_modulo_by_zero);
     RUN_TEST(test_shifts_and_wrapping);

@@ -940,6 +940,121 @@ size_t analysis_strip_comment(const char *text, char *out, size_t out_size) {
     return len;
 }
 
+static int is_word_char(char c) {
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || c == '_';
+}
+
+static int is_hex_digit(char c) {
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+}
+
+/* Decimal digits followed by t, as in 10t. */
+static int parse_decimal(const char *text, size_t length, uint64_t *value) {
+    *value = 0;
+    if (length < 2 || text[length - 1] != 't')
+        return 0;
+    for (size_t i = 0; i + 1 < length; ++i) {
+        unsigned digit = (unsigned)(text[i] - '0');
+        if (digit > 9 || *value > (UINT64_MAX - digit) / 10)
+            return 0;
+        *value = *value * 10 + digit;
+    }
+    return 1;
+}
+
+/* Bytes that rewriting a text of this length can take, with the terminator. */
+#define CANONICAL_SIZE(length) (3 * (length) + 1)
+
+/* Rewrite the text or the pattern of an instruction so that spacing and the spelling of
+   numbers make no difference: lower case, no spaces beside punctuation, and x86 numbers,
+   which are hexadecimal with or without 0x, as 0x and digits without leading zeros. */
+static size_t canonical_instruction(const char *text, size_t length, int is_pattern, char *out) {
+    static const char open[] = "[(,+-:", close[] = "]),+-:";
+    int numbers = global_cfg.architecture == ARCH_X86;
+    size_t size = 0;
+    for (size_t i = 0; i < length;) {
+        char last = size ? out[size - 1] : ' ';
+        char c = (char)tolower((unsigned char)text[i]);
+        if (is_ascii_space((unsigned char)c)) {
+            while (i < length && is_ascii_space((unsigned char)text[i]))
+                i++;
+            if (i < length && !strchr(close, text[i]) && !strchr(open, last) && last != ' ')
+                out[size++] = ' ';
+            continue;
+        }
+        if (is_pattern && c == '{') {                   /* A set is not a number. */
+            const char *end = memchr(text + i, '}', length - i);
+            size_t set = end ? (size_t)(end - (text + i)) + 1 : 1;
+            memcpy(out + size, text + i, set);
+            size += set;
+            i += set;
+            continue;
+        }
+        /* Hiew writes a local address with a dot. */
+        if (numbers && c == '.' && !is_word_char(last) && i + 1 < length &&
+            isdigit((unsigned char)text[i + 1])) {
+            i++;
+            continue;
+        }
+        if (!is_word_char(c)) {
+            out[size++] = c;
+            i++;
+            continue;
+        }
+        char *word = out + size;
+        size_t count = 0;
+        while (i < length && is_word_char((char)tolower((unsigned char)text[i])))
+            word[count++] = (char)tolower((unsigned char)text[i++]);
+        size += count;
+        /* After a wildcard, the digits can be the end of a longer number. */
+        int is_part = is_pattern && size > count && strchr("*?}", last);
+        if (!numbers || !isdigit((unsigned char)word[0]) || is_part)
+            continue;
+        uint64_t decimal;
+        if (parse_decimal(word, count, &decimal)) {
+            char digits[20];
+            count = 0;
+            do {
+                digits[count++] = "0123456789abcdef"[decimal % 16];
+            } while (decimal /= 16);
+            word[0] = '0';
+            word[1] = 'x';
+            for (size_t k = 0; k < count; ++k)
+                word[2 + k] = digits[count - 1 - k];
+            size = (size_t)(word - out) + 2 + count;
+            continue;
+        }
+        size_t from = count > 1 && word[1] == 'x' && word[0] == '0' ? 2 : 0;
+        size_t end = count > 2 && !from && word[count - 1] == 'h' ? count - 1 : count;
+        size_t valid = from;
+        while (valid < end && is_hex_digit(word[valid]))
+            valid++;
+        if (valid != end || from == end)
+            continue;
+        while (from + 1 < end && word[from] == '0')
+            from++;
+        memmove(word + 2, word + from, end - from);
+        word[0] = '0';
+        word[1] = 'x';
+        size = (size_t)(word - out) + 2 + (end - from);
+    }
+    out[size] = '\0';
+    return size;
+}
+
+/* A pattern in the form that canonical_instruction() gives. */
+typedef struct patternPart {
+    const char *ptr;
+    size_t      len;
+} patternPart;
+
+static int pattern_matches(const patternPart *part, const char *insn_text) {
+    char clean[DISASSEMBLED_BUFFER_SIZE], text[CANONICAL_SIZE(DISASSEMBLED_BUFFER_SIZE)];
+    size_t length = analysis_strip_comment(insn_text, clean, sizeof(clean));
+    length = canonical_instruction(clean, length, 0, text);
+    return wildcard_match_n(part->ptr, part->len, text, length, 1);
+}
+
 int analysis_match_instruction_text(const char *pattern, const char *insn_text) {
     if (!pattern || !insn_text)
         return 0;
@@ -953,17 +1068,17 @@ int analysis_match_instruction_text(const char *pattern, const char *insn_text) 
         plen--;
     if (!plen)
         return 0;
-    char clean[DISASSEMBLED_BUFFER_SIZE];
-    size_t clen = analysis_strip_comment(insn_text, clean, sizeof(clean));
-    return wildcard_match_n(p, plen, clean, clen, 1);
+    char *canonical = malloc(CANONICAL_SIZE(plen));
+    if (!canonical)
+        return 0;
+    patternPart part = {canonical, canonical_instruction(p, plen, 1, canonical)};
+    int matched = pattern_matches(&part, insn_text);
+    free(canonical);
+    return matched;
 }
 
-typedef struct patternPart {
-    const char *ptr;
-    size_t      len;
-} patternPart;
-
-static int split_insn_pattern(const char *pattern,
+/* The parts point into storage, which needs CANONICAL_SIZE bytes for the pattern. */
+static int split_insn_pattern(const char *pattern, char *storage,
                               patternPart parts[ANALYSIS_SEQ_MAX_PARTS],
                               size_t *part_count) {
     *part_count = 0;
@@ -982,7 +1097,9 @@ static int split_insn_pattern(const char *pattern,
             len--;
         if (!len || *part_count >= ANALYSIS_SEQ_MAX_PARTS)
             return 0;
-        parts[(*part_count)++] = (patternPart){seg, len};
+        patternPart part = {storage, canonical_instruction(seg, len, 1, storage)};
+        storage += part.len + 1;
+        parts[(*part_count)++] = part;
         if (!slash)
             break;
         cur = slash + 1;
@@ -1047,9 +1164,7 @@ static int insn_search_visit(const disassemblerRow *row, void *ctx) {
         int all_match = 1;
         for (size_t k = 0; k < s->part_count; ++k) {
             const disassemblerRow *r = &s->ring[(s->ring_next + k) % s->part_count];
-            char clean[DISASSEMBLED_BUFFER_SIZE];
-            size_t clen = analysis_strip_comment(r->diss_str, clean, sizeof(clean));
-            if (!wildcard_match_n(s->parts[k].ptr, s->parts[k].len, clean, clen, 1)) {
+            if (!pattern_matches(&s->parts[k], r->diss_str)) {
                 all_match = 0;
                 break;
             }
@@ -1112,10 +1227,7 @@ static int match_from_pos_visit(const disassemblerRow *row, void *ctx) {
     insnByteStepCtx *m = ctx;
     if (row->start_byte >= m->region_end || row->end_byte > m->region_end)
         return 0;
-    char clean[DISASSEMBLED_BUFFER_SIZE];
-    size_t clen = analysis_strip_comment(row->diss_str, clean, sizeof(clean));
-    if (!wildcard_match_n(m->parts[m->matched].ptr, m->parts[m->matched].len,
-                          clean, clen, 1))
+    if (!pattern_matches(&m->parts[m->matched], row->diss_str))
         return 0;
     m->rows[m->matched++] = *row;
     if (m->matched >= m->part_count || row->end_byte >= m->region_end)
@@ -1137,15 +1249,24 @@ int analysis_search_instructions(size_t from, const char *pattern,
         .progress = progress,
         .progress_ctx = ctx,
     };
-    if (!split_insn_pattern(pattern, sctx.parts, &sctx.part_count))
+    if (!pattern)
         return 0;
-    if (!global_cfg.fp || !global_cfg.num_bytes || from >= global_cfg.num_bytes)
+    char *storage = malloc(CANONICAL_SIZE(strlen(pattern)));
+    if (!storage || !split_insn_pattern(pattern, storage, sctx.parts, &sctx.part_count)) {
+        free(storage);
+        return 0;
+    }
+    if (!global_cfg.fp || !global_cfg.num_bytes || from >= global_cfg.num_bytes) {
+        free(storage);
         return 1;
+    }
 
     binaryRegion *regions = NULL;
     size_t region_count = 0;
-    if (!collect_scan_regions(1, &regions, &region_count))
+    if (!collect_scan_regions(1, &regions, &region_count)) {
+        free(storage);
         return 0;
+    }
 
     int saved_nops = global_cfg.pack_nops;
     int saved_int3 = global_cfg.pack_int3;
@@ -1222,6 +1343,7 @@ int analysis_search_instructions(size_t from, const char *pattern,
     global_cfg.pack_nops = saved_nops;
     global_cfg.pack_int3 = saved_int3;
     free(regions);
+    free(storage);
 
     if (sctx.oom) {
         analysis_insn_match_list_free(out);

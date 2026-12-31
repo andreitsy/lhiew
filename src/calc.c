@@ -134,7 +134,7 @@ static calcVal parse_string_literal(calcParser *p) {
         if (count >= 8) {
             too_long = 1;
         } else {
-            val |= ((uint64_t)byte) << (count * 8u);
+            val = (val << 8) | byte;
             count++;
         }
     }
@@ -315,6 +315,18 @@ static calcVal parse_unary(calcParser *p) {
     return parse_primary(p);
 }
 
+/* Divide by a nonzero value, rounding toward zero. Like a comparison, this is signed if
+   either side is. */
+static calcVal divide(calcVal lhs, calcVal rhs, int remainder) {
+    if (!lhs.is_signed && !rhs.is_signed)
+        return make_val(remainder ? lhs.v % rhs.v : lhs.v / rhs.v, 0);
+    /* The one quotient that does not fit wraps around; in C it is undefined. */
+    if (rhs.v == UINT64_MAX)
+        return make_val(remainder ? 0 : (uint64_t)0 - lhs.v, 1);
+    int64_t a = (int64_t)lhs.v, b = (int64_t)rhs.v;
+    return make_val((uint64_t)(remainder ? a % b : a / b), 1);
+}
+
 static calcVal parse_multiplicative(calcParser *p) {
     calcVal lhs = parse_unary(p);
     while (!p->failed) {
@@ -337,7 +349,7 @@ static calcVal parse_multiplicative(calcParser *p) {
                 set_error(p, "Division by zero");
                 return make_val(0, 0);
             }
-            lhs = make_val(lhs.v / rhs.v, lhs.is_signed || rhs.is_signed);
+            lhs = divide(lhs, rhs, 0);
         } else {
             if (!rhs.v) {
                 if (p->suppress_eval) {
@@ -347,7 +359,7 @@ static calcVal parse_multiplicative(calcParser *p) {
                 set_error(p, "Modulo by zero");
                 return make_val(0, 0);
             }
-            lhs = make_val(lhs.v % rhs.v, lhs.is_signed || rhs.is_signed);
+            lhs = divide(lhs, rhs, 1);
         }
     }
     return lhs;

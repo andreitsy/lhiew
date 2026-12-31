@@ -96,8 +96,8 @@ static void write_reg(uint64_t regs[16], cryptReg reg, uint64_t value) {
         regs[reg.index] = (regs[reg.index] & ~0xFFFFULL) | (value & 0xFFFFULL);
         break;
     case CRYPT_REG_32:
-        /* Standard x86-64: writing a 32-bit GPR zero-extends to 64 bits. */
-        regs[reg.index] = value & 0xFFFFFFFFULL;
+        /* Hiew keeps the upper half, which an x86-64 CPU would clear. */
+        regs[reg.index] = (regs[reg.index] & ~0xFFFFFFFFULL) | (value & 0xFFFFFFFFULL);
         break;
     case CRYPT_REG_64:
         regs[reg.index] = value;
@@ -608,13 +608,29 @@ static int valid_compiled_program(const cryptProgram *program) {
            program->instrs[program->count - 1].imm < program->count - 1;
 }
 
+static uint64_t width_mask(unsigned width) {
+    switch (width) {
+    case 1: return 0xFFULL;
+    case 2: return 0xFFFFULL;
+    case 4: return 0xFFFFFFFFULL;
+    case 8: return 0xFFFFFFFFFFFFFFFFULL;
+    }
+    return 0xFFFFFFFFFFFFFFFFULL;
+}
+
+/* A unit replaces only its own part of RAX. As in Hiew, the rest carries over from the
+   unit before. */
+static void load_unit_register(uint64_t regs[16], uint64_t unit, unsigned width) {
+    regs[0] = (regs[0] & ~width_mask(width)) | unit;
+}
+
 static int exec_units(const cryptProgram *program, uint64_t regs[16], size_t *pc_io,
                       uint8_t *buf, size_t units, unsigned width,
                       char *errbuf, size_t errbuf_size) {
     size_t pc = *pc_io;
     for (size_t u = 0; u < units; ++u) {
         uint8_t *slot = buf + u * width;
-        regs[0] = load_unit(slot, width);
+        load_unit_register(regs, load_unit(slot, width), width);
         for (;;) {
             const cryptInstr *ins = &program->instrs[pc];
             if (ins->op == CRYPT_OP_LOOP) {
@@ -936,16 +952,6 @@ static uint64_t read_trace_unit_at(size_t offset) {
     return load_unit(unit, prog_width);
 }
 
-static uint64_t width_mask(unsigned width) {
-    switch (width) {
-    case 1: return 0xFFULL;
-    case 2: return 0xFFFFULL;
-    case 4: return 0xFFFFFFFFULL;
-    case 8: return 0xFFFFFFFFFFFFFFFFULL;
-    }
-    return 0xFFFFFFFFFFFFFFFFULL;
-}
-
 static int trace_init(void) {
     char err[192] = {0};
     if (!compile_editor_program(&trace_prog, err, sizeof(err))) {
@@ -955,7 +961,7 @@ static int trace_init(void) {
     }
     memset(trace_regs, 0, sizeof(trace_regs));
     trace_offset = trace_initial_offset();
-    trace_regs[0] = read_trace_unit_at(trace_offset);
+    load_unit_register(trace_regs, read_trace_unit_at(trace_offset), prog_width);
     trace_pc = 0;
     trace_loop_count = 0;
     trace_active = 1;
@@ -987,7 +993,7 @@ static void trace_step_cmd(void) {
             size_t next = trace_offset + prog_width;
             trace_offset = (next <= bend && bend - next + 1 >= prog_width) ? next : bstart;
         }
-        trace_regs[0] = read_trace_unit_at(trace_offset);
+        load_unit_register(trace_regs, read_trace_unit_at(trace_offset), prog_width);
         trace_pc = (size_t)ins->imm;
         trace_loop_count++;
         if (trace_pc < trace_prog.count && trace_prog.instrs[trace_pc].src_line > 0 &&
@@ -1012,6 +1018,18 @@ static void trace_step_cmd(void) {
         cur_line = (size_t)(trace_prog.instrs[trace_pc].src_line - 1);
     editor_set_status_message("Trace #%u -> RAX=0x%016" PRIx64 " RDX=0x%016" PRIx64,
                               ran_line, trace_regs[0], trace_regs[2]);
+}
+
+/* Drop the "12." that a listing puts before an instruction. */
+static void skip_line_number(const char **text, size_t *length) {
+    size_t digits = 0;
+    while (digits < *length && isdigit((unsigned char)(*text)[digits]))
+        digits++;
+    if (!digits || digits == *length || (*text)[digits] != '.')
+        return;
+    *text += digits + 1;
+    *length -= digits + 1;
+    trim_span(text, length);
 }
 
 static void save_cry_file(const char *raw_path) {
@@ -1041,29 +1059,19 @@ static void save_cry_file(const char *raw_path) {
         return;
     }
 
-    int write_ok = fprintf(fp, "[HiewCrypt 6.70]\n") >= 0;
-    unsigned instr_no = 1;
+    /* Hiew refuses other headers, numbered lines and comment lines, limits the length of
+       the others, and reads nothing from a file without CRLF. */
+    int write_ok = fprintf(fp, "[HiewCrypt 7.40]\r\n") >= 0;
+    int left_out = 0;
     for (size_t i = 0; i < prog_line_count && write_ok; ++i) {
         const char *ls = prog_lines[i];
-        size_t ln = strlen(ls);
+        const char *comment = strchr(ls, ';');
+        size_t ln = comment ? (size_t)(comment - ls) : strlen(ls);
+        left_out |= comment != NULL;
         trim_span(&ls, &ln);
-        if (ln == 0)
-            continue;
-        if (ls[0] == ';' || ls[0] == '[') {
-            write_ok = fprintf(fp, "%.*s\n", (int)ln, ls) >= 0;
-            continue;
-        }
-        size_t p = 0;
-        while (p < ln && isdigit((unsigned char)ls[p]))
-            p++;
-        if (p > 0 && p < ln && ls[p] == '.') {
-            ls += p + 1;
-            ln -= p + 1;
-            trim_span(&ls, &ln);
-        }
-        if (ln > 0) {
-            write_ok = fprintf(fp, "%u. %.*s\n", instr_no++, (int)ln, ls) >= 0;
-        }
+        skip_line_number(&ls, &ln);
+        if (ln > 0 && ls[0] != '[')
+            write_ok = fprintf(fp, "%.*s\r\n", (int)ln, ls) >= 0;
     }
 
     if (fflush(fp) != 0 || ferror(fp))
@@ -1081,7 +1089,8 @@ static void save_cry_file(const char *raw_path) {
     }
 
     file_prompt = CRYPT_PROMPT_NONE;
-    editor_set_status_message("Saved Crypt program to %s", path);
+    editor_set_status_message("Saved Crypt program to %s%s", path,
+                              left_out ? " without its comments" : "");
 }
 
 static void load_cry_file(const char *raw_path) {
@@ -1144,14 +1153,7 @@ static void load_cry_file(const char *raw_path) {
         if (code_len == 0 || ls[0] == '[')
             continue;
 
-        size_t p = 0;
-        while (p < code_len && isdigit((unsigned char)ls[p]))
-            p++;
-        if (p > 0 && p < code_len && ls[p] == '.') {
-            ls += p + 1;
-            code_len -= p + 1;
-            trim_span(&ls, &code_len);
-        }
+        skip_line_number(&ls, &code_len);
         if (code_len == 0)
             continue;
         if (code_len > CRYPT_LINE_EDIT_MAX)
